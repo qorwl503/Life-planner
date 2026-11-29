@@ -35656,6 +35656,9 @@ body{margin:0;background:var(--bg);color:var(--ink);font-family:-apple-system,sa
 .dd{font-size:12px}
 .list{margin-top:14px;background:var(--card);border-radius:12px;padding:12px 14px;font-size:14px;line-height:1.7}
 .list h4{margin:0 0 4px;font-size:13px;color:var(--p)}.none{color:var(--soft)}
+.add{display:flex;gap:6px;margin-top:10px}.add input{font:inherit;font-size:15px;border:1px solid var(--soft);border-radius:9px;padding:8px;background:var(--bg);color:var(--ink);min-width:0}
+.add .tx{flex:1}.add .tm{width:92px}.add button{border:none;background:var(--p);color:#fff;font-weight:700;border-radius:9px;padding:0 12px;font-size:15px}
+.msg{font-size:12px;color:var(--g);margin-top:6px;min-height:14px}
 </style></head><body>
 <div class="h"><button class="nav" onclick="go(-1)">◀</button><b id="ttl"></b><button class="nav" onclick="go(1)">▶</button></div>
 <div class="g" id="g"></div><div class="list" id="l"></div>
@@ -35676,13 +35679,46 @@ function draw(){
       (x.dd?'<div class="dd">'+x.dd+'</div>':'<div class="dots">'+(x.n?"•".repeat(Math.min(3,x.n)):"")+'</div>')+(x.wo?'<div class="wo"></div>':'')+'</div>';}
   document.getElementById("g").innerHTML=h;
   const l=document.getElementById("l");
-  if(sel){const x=arr[sel-1]||{};l.innerHTML='<h4>'+m+'월 '+sel+'일</h4>'+((x.t&&x.t.length)?x.t.map(v=>'<div>• '+v.replace(/</g,"&lt;")+'</div>').join(""):'<div class="none">일정 없음</div>')+(x.wo?'<div>🏃 운동했어요</div>':'');}
-  else{const cnt=arr.reduce((s,x)=>s+(x.n||0),0),wo=arr.filter(x=>x.wo).length;l.innerHTML='<div class="none">날짜를 누르면 그날 일정이 나와요</div><div>📅 일정 '+cnt+'개 · 🏃 운동 '+wo+'일</div>';}
+  if(sel){const x=arr[sel-1]||{};l.innerHTML='<h4>'+m+'월 '+sel+'일</h4>'+((x.t&&x.t.length)?x.t.map(v=>'<div>• '+v.replace(/</g,"&lt;")+'</div>').join(""):'<div class="none">일정 없음</div>')+(x.wo?'<div>🏃 운동했어요</div>':'')+
+    '<div class="add"><input class="tx" id="tx" placeholder="＋ 일정 추가" enterkeyhint="done" onkeydown="if(event.keyCode===13)add()"><input class="tm" id="tm" type="time"><button onclick="add()">추가</button></div><div class="msg" id="msg">'+(msg||'')+'</div>';}
+  else{const cnt=arr.reduce((s,x)=>s+(x.n||0),0),wo=arr.filter(x=>x.wo).length;l.innerHTML='<div class="none">날짜를 누르면 그날 일정이 나오고, 바로 추가할 수 있어요</div><div>📅 일정 '+cnt+'개 · 🏃 운동 '+wo+'일</div>';}
 }
-function pick(dd){sel=sel===dd?0:dd;draw();}
+let msg="",busy=false;
+function pick(dd){sel=sel===dd?0:dd;msg="";draw();}
+// 넣기 — Scriptable 이 이 주소를 가로채 서버로 보낸다 (실제로 어디로 가지 않는다)
+function add(){if(busy)return;const t=(document.getElementById("tx").value||"").trim();if(!t){document.getElementById("tx").focus();return;}
+  const tm=document.getElementById("tm").value||"";const key=keys[i];const date=key+"-"+String(sel).padStart(2,"0");
+  busy=true;document.getElementById("msg").textContent="넣는 중…";
+  location.href="https://myplanner-add.invalid/?d="+date+"&h="+encodeURIComponent(tm)+"&t="+encodeURIComponent(t);}
+function added(date,label,err){busy=false;
+  if(err){msg="⚠️ "+err;draw();return;}
+  const key=date.slice(0,7),dd=Number(date.slice(8,10));const arr=D.months[key]||(D.months[key]=[]);
+  const x=arr[dd-1]||(arr[dd-1]={d:dd});x.t=(x.t||[]).concat([label]);x.n=(x.n||0)+1;
+  msg="✅ 넣었어요 · 앱을 열면 할 일에도 들어가요";draw();}
 draw();
 </${S}></body></html>`;
   const wv = new WebView();
+  // 달력 화면의 '추가' 를 가로챈다 — 서버에 넣고, 결과를 화면에 돌려준다
+  wv.shouldAllowRequest = (req) => {
+    const u = String((req && req.url) || "");
+    if (u.indexOf("https://myplanner-add.invalid/") !== 0) return true;
+    const q = {};
+    u.split("?")[1].split("&").forEach(kv => { const [k, v] = kv.split("="); q[k] = decodeURIComponent(v || ""); });
+    const text = String(q.t || "").trim().slice(0, 60);
+    const time = /^\d{2}:\d{2}$/.test(q.h || "") ? q.h : "";
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(q.d || "") ? q.d : "";
+    (async () => {
+      let err = "";
+      if (!text || !date) err = "내용을 적어주세요";
+      else {
+        const res = await send({ op: "add", text, time, date });
+        if (!res || res.error) err = (res && res.error) || "서버에 못 닿았어요";
+      }
+      const label = (time ? time + " " : "") + text;
+      try { await wv.evaluateJavaScript("added(" + JSON.stringify(date) + "," + JSON.stringify(label) + "," + JSON.stringify(err) + ")"); } catch (e) {}
+    })();
+    return false;
+  };
   await wv.loadHTML(html);
   await wv.present(true);
 }

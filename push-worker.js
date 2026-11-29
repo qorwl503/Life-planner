@@ -40,7 +40,7 @@
 // CORS 헤더를 만들 때 쓰려고 이번 요청의 env 를 잠깐 들고 있는다.
 // ALLOWED_ORIGIN 은 배포마다 고정된 값이라, 요청이 겹쳐도 결과가 달라지지 않는다.
 // 배포가 실제로 반영됐는지 주소창에서 확인하려고 둔다. 코드를 고칠 때마다 올린다.
-const WORKER_VERSION = '2026-11-26.2';
+const WORKER_VERSION = '2026-11-30.1';
 const ROUTE_LIST = ['/push/subscribe', '/push/unsubscribe', '/push/test', '/push/send',
   '/push/plan', '/push/status', '/relay/workout', '/relay/expense', '/relay/ping', '/widget', '/version', '/keys/status', '/keys/issue', '/keys/revoke', '/account/delete', '/widget/todo'];
 
@@ -1063,10 +1063,26 @@ function widgetView(plan, date) {
   }
   todos.sort((a, b) => (a.done - b.done) || String(a.at || '99').localeCompare(String(b.at || '99')));
   const done = todos.filter(t => t.done).length;
+  // 📆 달력에서 넣은 일정 — 앱이 열리기 전에도 그 날짜 칸에 보이게
+  const months = {};
+  for (const k of Object.keys(w.months || {})) months[k] = (w.months[k] || []).map(x => ({ ...x, t: (x.t || []).slice() }));
+  let month = (w.month || []).map(x => ({ ...x, t: (x.t || []).slice() }));
+  for (const o of (plan.pendingOps || [])) {
+    if (o.op !== 'add' || !/^\d{4}-\d{2}-\d{2}$/.test(String(o.date || ''))) continue;
+    const mk = o.date.slice(0, 7), dd = Number(o.date.slice(8, 10));
+    const label = (o.time ? o.time + ' ' : '') + o.text;
+    for (const arr of [months[mk], mk === w.mon ? month : null]) {
+      if (!arr) continue;
+      const cell = arr.find(x => x && x.d === dd);
+      if (!cell || cell.t.includes(label)) continue;
+      cell.n = (cell.n || 0) + 1;
+      cell.t.push(label);
+    }
+  }
   return {
     todos, count: { done, total: todos.length },
     workout: w.workout || null, spent: w.spent || 0, living: w.living || null, goals: w.goals || null,
-    upcoming: w.upcoming || [], asset: w.asset || null, week: w.week || [], mon: w.mon || '', month: w.month || [], months: w.months || {},
+    upcoming: w.upcoming || [], asset: w.asset || null, week: w.week || [], mon: w.mon || '', month, months,
     // 남은 날은 오늘(한국 시간) 기준으로 센다 — 지난 것은 음수(D+). 다가오는 것 가까운 순, 그다음 지난 것 최근 순
     ddays: (w.ddays || []).map(x => ({ t: x.t, e: x.e, n: Math.round((Date.parse(x.date + 'T00:00:00Z') - Date.parse(date + 'T00:00:00Z')) / 86400000) }))
       .sort((a, b) => ((a.n < 0) - (b.n < 0)) || (a.n < 0 ? b.n - a.n : a.n - b.n)).slice(0, 4),
@@ -1093,7 +1109,12 @@ async function handleWidgetTodo(request, env, url) {
 
   const op = String(body.op || '');
   if (!['done', 'undo', 'add'].includes(op)) return json({ error: '할 일을 알 수 없어요' }, 400);
-  const date = kstNow().date;
+  const today = kstNow().date;
+  // 달력에서 날짜를 골라 넣으면 그 날짜로 (1년 전 ~ 2년 뒤까지). 체크·되돌리기는 늘 오늘.
+  const want = String(body.date || '');
+  const wantMs = Date.parse(want + 'T00:00:00Z'), todayMs = Date.parse(today + 'T00:00:00Z');
+  const date = (op === 'add' && /^\d{4}-\d{2}-\d{2}$/.test(want) && isFinite(wantMs)
+    && wantMs >= todayMs - 366 * 86400000 && wantMs <= todayMs + 731 * 86400000) ? want : today;
   const at = Date.now();
   let id = String(body.id || '').slice(0, 40);
   const text = String(body.text || '').trim().slice(0, 60);
@@ -1114,7 +1135,7 @@ async function handleWidgetTodo(request, env, url) {
 
   plan.pendingOps = (plan.pendingOps || []).filter(o => !(o.id === id && o.op !== 'add')).concat([{ op, id, date, text, time, at }]).slice(-60);
   await env.PUSH_KV.put(planKey(uid), JSON.stringify(plan));
-  return json({ ok: true, id, ...widgetView(plan, date) });
+  return json({ ok: true, id, date, ...widgetView(plan, today) });
 }
 
 async function handlePlan(request, env) {
