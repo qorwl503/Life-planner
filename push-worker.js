@@ -40,7 +40,7 @@
 // CORS 헤더를 만들 때 쓰려고 이번 요청의 env 를 잠깐 들고 있는다.
 // ALLOWED_ORIGIN 은 배포마다 고정된 값이라, 요청이 겹쳐도 결과가 달라지지 않는다.
 // 배포가 실제로 반영됐는지 주소창에서 확인하려고 둔다. 코드를 고칠 때마다 올린다.
-const WORKER_VERSION = '2026-11-30.2';
+const WORKER_VERSION = '2026-11-30.3';
 const ROUTE_LIST = ['/push/subscribe', '/push/unsubscribe', '/push/test', '/push/send',
   '/push/plan', '/push/status', '/relay/workout', '/relay/expense', '/relay/ping', '/widget', '/version', '/keys/status', '/keys/issue', '/keys/revoke', '/account/delete', '/widget/todo', '/holidays'];
 
@@ -1068,9 +1068,12 @@ function cleanWidgetData(w) {
   out.mon = /^\d{4}-\d{2}$/.test(String(w.mon || '')) ? w.mon : '';
   const cleanMonth = (arr) => (Array.isArray(arr) ? arr : []).slice(0, 31).map(x => ({
     d: num(x && x.d), n: Math.min(9, num(x && x.n)), wo: !!(x && x.wo), dd: str(x && x.dd, 4),
-    t: (Array.isArray(x && x.t) ? x.t : []).slice(0, 4).map(v => str(v, 30)).filter(Boolean),
+    t: (Array.isArray(x && x.t) ? x.t : []).slice(0, 4).map(v => str(v, 40)).filter(Boolean),
   }));
   out.month = cleanMonth(w.month);
+  // 할 일 분류 (앱과 같은 목록) — 위젯 달력에서 일정 넣을 때 고른다
+  out.cats = (Array.isArray(w.cats) ? w.cats : []).slice(0, 40)
+    .filter(c => Array.isArray(c) && c[0]).map(c => [str(c[0], 12), str(c[1], 8)]);
   out.months = {};
   if (w.months && typeof w.months === 'object') {
     for (const k of Object.keys(w.months).filter(k => /^\d{4}-\d{2}$/.test(k)).sort().slice(0, 14)) out.months[k] = cleanMonth(w.months[k]);
@@ -1109,20 +1112,24 @@ function widgetView(plan, date) {
   let month = (w.month || []).map(x => ({ ...x, t: (x.t || []).slice() }));
   for (const o of (plan.pendingOps || [])) {
     if (o.op !== 'add' || !/^\d{4}-\d{2}-\d{2}$/.test(String(o.date || ''))) continue;
-    const mk = o.date.slice(0, 7), dd = Number(o.date.slice(8, 10));
-    const label = (o.time ? o.time + ' ' : '') + o.text;
-    for (const arr of [months[mk], mk === w.mon ? month : null]) {
-      if (!arr) continue;
-      const cell = arr.find(x => x && x.d === dd);
-      if (!cell || cell.t.includes(label)) continue;
-      cell.n = (cell.n || 0) + 1;
-      cell.t.push(label);
+    const label = (o.emoji ? o.emoji + ' ' : '') + (o.time ? o.time + ' ' : '') + o.text;
+    const last = o.endDate && o.endDate > o.date ? o.endDate : o.date;
+    for (let k = 0, cur = o.date; k < 62 && cur <= last; k++) {
+      const mk = cur.slice(0, 7), dd = Number(cur.slice(8, 10));
+      for (const arr of [months[mk], mk === w.mon ? month : null]) {
+        if (!arr) continue;
+        const cell = arr.find(x => x && x.d === dd);
+        if (!cell || cell.t.includes(label)) continue;
+        cell.n = (cell.n || 0) + 1;
+        cell.t.push(label);
+      }
+      cur = new Date(Date.parse(cur + 'T00:00:00Z') + 86400000).toISOString().slice(0, 10);
     }
   }
   return {
     todos, count: { done, total: todos.length },
     workout: w.workout || null, spent: w.spent || 0, living: w.living || null, goals: w.goals || null,
-    upcoming: w.upcoming || [], asset: w.asset || null, week: w.week || [], mon: w.mon || '', month, months,
+    upcoming: w.upcoming || [], asset: w.asset || null, week: w.week || [], mon: w.mon || '', month, months, cats: w.cats || [],
     // 남은 날은 오늘(한국 시간) 기준으로 센다 — 지난 것은 음수(D+). 다가오는 것 가까운 순, 그다음 지난 것 최근 순
     ddays: (w.ddays || []).map(x => ({ t: x.t, e: x.e, n: Math.round((Date.parse(x.date + 'T00:00:00Z') - Date.parse(date + 'T00:00:00Z')) / 86400000) }))
       .sort((a, b) => ((a.n < 0) - (b.n < 0)) || (a.n < 0 ? b.n - a.n : a.n - b.n)).slice(0, 4),
@@ -1156,9 +1163,17 @@ async function handleWidgetTodo(request, env, url) {
   const date = (op === 'add' && /^\d{4}-\d{2}-\d{2}$/.test(want) && isFinite(wantMs)
     && wantMs >= todayMs - 366 * 86400000 && wantMs <= todayMs + 731 * 86400000) ? want : today;
   const at = Date.now();
+  const ed = String(body.endDate || '');
+  const endDate = (op === 'add' && /^\d{4}-\d{2}-\d{2}$/.test(ed) && ed > date
+    && Date.parse(ed + 'T00:00:00Z') - Date.parse(date + 'T00:00:00Z') <= 366 * 86400000) ? ed : '';
   let id = String(body.id || '').slice(0, 40);
   const text = String(body.text || '').trim().slice(0, 60);
   const time = /^\d{2}:\d{2}$/.test(String(body.time || '')) ? String(body.time) : '';
+  // 앱에서 넣는 것과 같은 모양으로 — 분류·끝 시간·여러 날·메모
+  const tag = String(body.tag || '').trim().slice(0, 12);
+  const emoji = String(body.emoji || '').trim().slice(0, 8);
+  const endTime = /^\d{2}:\d{2}$/.test(String(body.endTime || '')) && String(body.endTime) > time && time ? String(body.endTime) : '';
+  const memo = String(body.memo || '').trim().slice(0, 200);
   if (op === 'add') {
     if (!text) return json({ error: '내용을 적어주세요' }, 400);
     id = 'w' + at;   // 앱이 반영할 때 이 번호로 만든다 (두 번 들어와도 하나만)
@@ -1169,11 +1184,12 @@ async function handleWidgetTodo(request, env, url) {
   const doc = { fields: {
     op: { stringValue: op }, id: { stringValue: id }, date: { stringValue: date },
     text: { stringValue: text }, time: { stringValue: time }, at: { integerValue: String(at) },
+    tag: { stringValue: tag }, endTime: { stringValue: endTime }, endDate: { stringValue: endDate }, memo: { stringValue: memo },
   } };
   const res = await adminInboxWrite(env, uid, 'todoInbox', JSON.stringify(doc));
   if (!res.ok) return json({ error: '저장하지 못했어요 (' + res.status + ')' }, 502);
 
-  plan.pendingOps = (plan.pendingOps || []).filter(o => !(o.id === id && o.op !== 'add')).concat([{ op, id, date, text, time, at }]).slice(-60);
+  plan.pendingOps = (plan.pendingOps || []).filter(o => !(o.id === id && o.op !== 'add')).concat([{ op, id, date, text, time, at, emoji, endDate }]).slice(-60);
   await env.PUSH_KV.put(planKey(uid), JSON.stringify(plan));
   return json({ ok: true, id, date, ...widgetView(plan, today) });
 }

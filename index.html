@@ -8833,7 +8833,8 @@ function widgetData() {
       for (let i = 1; i <= n0; i++) {
         const dk = `${key}-${String(i).padStart(2, '0')}`;
         const list = (todos || []).filter(t => t && !(t.repeat && t.repeat.type) && todoOnDay(t, dk) && !todoSkippedOn(t, dk));
-        const titles = list.slice(0, 3).map(t => (t.time ? t.time + ' ' : '') + String(t.title || '').slice(0, 24));
+        // 앱 목록처럼 분류 이모지를 앞에
+        const titles = list.slice(0, 3).map(t => catMeta(catKey(t.tag)).emoji + ' ' + (t.time ? t.time + ' ' : '') + String(t.title || '').slice(0, 24));
         if (ddMap[dk]) titles.unshift(ddMap[dk] + ' ' + (ddName[dk] || 'D-day'));
         arr.push({ d: i, n: list.length, wo: dk <= tk && dayWorkedOut(dk), dd: ddMap[dk] || '', t: titles });
       }
@@ -8842,6 +8843,7 @@ function widgetData() {
     const [k0, a0] = monthOf(yy, mm);
     out.mon = k0;
     out.month = a0;
+    out.cats = CATEGORIES.filter(c => c.todo).map(c => [c.key, c.emoji]);
     // ◀ ▶ 로 넘겨볼 수 있게 지난달 ~ 11달 뒤 (1년치)
     out.months = {};
     for (let off = -1; off <= 11; off++) {
@@ -8879,11 +8881,17 @@ function applyWidgetTodoOp(it) {
     const wid = String(it.id || '');
     if ((todos || []).some(t => String(t.fromWidget || '') === wid)) return false;   // 이미 넣음
     const time = /^\d{2}:\d{2}$/.test(String(it.time || '')) ? it.time : '';
-    todos.unshift({
-      id: Date.now() + Math.floor(Math.random() * 1000), title: text, tag: '업무', dateKey: date,
-      flag: false, priority: 3, subtasks: [], time, memo: '', done: false,
+    // 앱에서 넣은 것과 같은 모양 — 분류·끝 시간·여러 날·메모
+    const tg = it.tag ? catKey(it.tag) : '업무';
+    const tag = TODO_CATS.includes(tg) ? tg : '업무';
+    const nt = {
+      id: Date.now() + Math.floor(Math.random() * 1000), title: text, tag, dateKey: date,
+      flag: false, priority: 3, subtasks: [], time, memo: String(it.memo || '').trim().slice(0, 200), done: false,
       alarmBefore: -1, fromWidget: wid,
-    });
+    };
+    if (time && /^\d{2}:\d{2}$/.test(String(it.endTime || '')) && it.endTime > time) nt.endTime = it.endTime;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(String(it.endDate || '')) && it.endDate > date) nt.endDateKey = it.endDate;
+    todos.unshift(nt);
     return true;
   }
   const t = (todos || []).find(x => String(x.id) === String(it.id));
@@ -35205,7 +35213,7 @@ function buildMonth(d, offset) {
       num.setPadding(1, 5, 1, 5);
       num.centerAlignContent();
       if (today) { num.backgroundColor = C.blueBg; num.cornerRadius = 9; }
-      const nt = txt(num, String(day), 13, today ? Color.white() : numColor(c, x, hd), today || !!x.n || !!x.dd);
+      const nt = txt(num, String(day), 13, today ? Color.white() : numColor(c, x, hd), true);
       nt.minimumScaleFactor = 0.8;
       top.addSpacer();
       // 🎌 공휴일 이름 (빨강) · 기념일 (회색)
@@ -35215,7 +35223,7 @@ function buildMonth(d, offset) {
       if (titles.length) {
         for (const tt of titles) {
           const tl = cell.addStack(); tl.addSpacer();
-          const tx = txt(tl, tt.replace(/^\d{1,2}:\d{2}\s*/, ""), 8, tt.indexOf(x.dd || "\u0000") === 0 && x.dd ? C.pink : C.purple);
+          const tx = txt(tl, tt.replace(/(^|\s)\d{1,2}:\d{2}\s+/, "$1"), 8, tt.indexOf(x.dd || "\u0000") === 0 && x.dd ? C.pink : C.purple);
           tx.minimumScaleFactor = 1;
           tl.addSpacer();
         }
@@ -35286,7 +35294,7 @@ function buildMonthMedium(d, offset) {
         const today = isThis && day === now.getDate();
         const n = cell.addStack(); n.setPadding(1, today ? 3 : 0, 1, today ? 3 : 0);
         if (today) { n.backgroundColor = C.blueBg; n.cornerRadius = 8; }
-        const nt = txt(n, String(day), 13, today ? Color.white() : numColor(c, x, holOf(d, yy, mm, day)), today || !!x.n || !!x.dd);
+        const nt = txt(n, String(day), 13, today ? Color.white() : numColor(c, x, holOf(d, yy, mm, day)), true);
         nt.minimumScaleFactor = 1;
         // 점은 뺐다 — 일정 있는 날은 굵은 숫자로만 (옆 목록·위 위젯에 다 나온다)
       } else {
@@ -35319,7 +35327,7 @@ function buildMonthMedium(d, offset) {
   if (!items.length) txt(R, "일정 없음", 11, soft);
   for (const it of items.slice(0, 4)) {
     txt(R, it.d + "일 " + DOW[new Date(yy, mm - 1, it.d).getDay()], 9, it.hol ? C.red : isThis && it.d === now.getDate() ? C.blue : C.purple, true);
-    txt(R, it.t.replace(/^\d{1,2}:\d{2}\s*/, ""), 9, it.hol ? C.red : C.ink);
+    txt(R, it.t.replace(/(^|\s)\d{1,2}:\d{2}\s+/, "$1"), 9, it.hol ? C.red : C.ink);
     R.addSpacer(3);
   }
   R.addSpacer();
@@ -35676,7 +35684,8 @@ async function showApp(d, banner) {
 
 // 📆 넘겨보는 달력 — 위젯 달력을 누르면 열린다. ◀ ▶ 로 지난달~두 달 뒤, 날짜를 누르면 그날 일정
 async function showMonthView(d, start) {
-  const data = { months: d.months || {}, cur: d.mon || "", start: start || d.mon || "", hol: d.hol || {} };
+  const cats = (Array.isArray(d.cats) && d.cats.length) ? d.cats : [["업무", "💼"], ["미팅·약속", "🤝"], ["병원·약", "🏥"], ["운동", "🏋️"], ["여행", "✈️"], ["기타", "📦"]];
+  const data = { months: d.months || {}, cur: d.mon || "", start: start || d.mon || "", hol: d.hol || {}, cats };
   if (!Object.keys(data.months).length && d.mon) data.months[d.mon] = d.month || [];
   const S = "scr" + "ipt";
   const html = `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
@@ -35697,8 +35706,13 @@ body{margin:0;background:var(--bg);color:var(--ink);font-family:-apple-system,sa
 .dd{font-size:12px}
 .list{margin-top:14px;background:var(--card);border-radius:12px;padding:12px 14px;font-size:14px;line-height:1.7}
 .list h4{margin:0 0 4px;font-size:13px;color:var(--p)}.none{color:var(--soft)}
-.add{display:flex;gap:6px;margin-top:10px}.add input{font:inherit;font-size:15px;border:1px solid var(--soft);border-radius:9px;padding:8px;background:var(--bg);color:var(--ink);min-width:0}
-.add .tx{flex:1}.add .tm{width:92px}.add button{border:none;background:var(--p);color:#fff;font-weight:700;border-radius:9px;padding:0 12px;font-size:15px}
+.add{margin-top:12px;border-top:1px solid var(--bg);padding-top:10px}
+.add input{font:inherit;font-size:15px;border:1px solid var(--soft);border-radius:9px;padding:8px;background:var(--bg);color:var(--ink);min-width:0;box-sizing:border-box}
+.add .tx{width:100%}.add .row{display:flex;gap:6px;align-items:center;margin-top:8px;font-size:12px;color:var(--soft)}.add .row input{flex:1;font-size:14px;padding:6px}
+.cats{display:flex;gap:6px;overflow-x:auto;margin-top:8px;padding-bottom:4px;-webkit-overflow-scrolling:touch}
+.cat{flex:0 0 auto;border:1px solid var(--soft);background:var(--bg);color:var(--ink);border-radius:999px;padding:6px 10px;font-size:13px;white-space:nowrap}
+.cat.on{background:var(--p);border-color:var(--p);color:#fff;font-weight:700}
+.add .go{width:100%;margin-top:10px;border:none;background:var(--p);color:#fff;font-weight:700;border-radius:10px;padding:11px;font-size:15px}
 .msg{font-size:12px;color:var(--g);margin-top:6px;min-height:14px}
 </style></head><body>
 <div class="h"><button class="nav" onclick="go(-1)">◀</button><b id="ttl"></b><button class="nav" onclick="go(1)">▶</button></div>
@@ -35726,20 +35740,31 @@ function draw(){
   document.getElementById("g").innerHTML=h;
   const l=document.getElementById("l");
   if(sel){const x=arr[sel-1]||{};const hs=HD(key,sel);l.innerHTML='<h4>'+m+'월 '+sel+'일</h4>'+(hs?'<div style="color:var('+(hs.h?'--r':'--soft')+')">🎌 '+esc(hs.n)+'</div>':'')+((x.t&&x.t.length)?x.t.map(v=>'<div>• '+v.replace(/</g,"&lt;")+'</div>').join(""):'<div class="none">일정 없음</div>')+(x.wo?'<div>🏃 운동했어요</div>':'')+
-    '<div class="add"><input class="tx" id="tx" placeholder="＋ 일정 추가" enterkeyhint="done" onkeydown="if(event.keyCode===13)add()"><input class="tm" id="tm" type="time"><button onclick="add()">추가</button></div><div class="msg" id="msg">'+(msg||'')+'</div>';}
+    '<div class="add"><input class="tx" id="tx" placeholder="＋ 일정 추가" enterkeyhint="done">'+
+    '<div class="cats">'+D.cats.map((c,j)=>'<button class="cat'+(j===cat?' on':'')+'" onclick="setCat('+j+')">'+c[1]+' '+esc(c[0])+'</button>').join("")+'</div>'+
+    '<div class="row">시간<input id="tm" type="time">~<input id="te" type="time"></div>'+
+    '<div class="row">끝나는 날<input id="ed" type="date" min="'+key+'-'+String(sel).padStart(2,"0")+'"></div>'+
+    '<div class="row"><input id="mm" placeholder="메모 (선택)"></div>'+
+    '<button class="go" onclick="add()">추가</button></div><div class="msg" id="msg">'+(msg||'')+'</div>';}
   else{const cnt=arr.reduce((s,x)=>s+(x.n||0),0),wo=arr.filter(x=>x.wo).length;l.innerHTML='<div class="none">날짜를 누르면 그날 일정이 나오고, 바로 추가할 수 있어요</div><div>📅 일정 '+cnt+'개 · 🏃 운동 '+wo+'일</div>';}
 }
-let msg="",busy=false;
+let msg="",busy=false,cat=Math.max(0,D.cats.findIndex(c=>c[0]==="업무"));
+function setCat(j){cat=j;document.querySelectorAll(".cat").forEach((b,k)=>b.className="cat"+(k===j?" on":""));}
 function pick(dd){sel=sel===dd?0:dd;msg="";draw();}
 // 넣기 — Scriptable 이 이 주소를 가로채 서버로 보낸다 (실제로 어디로 가지 않는다)
 function add(){if(busy)return;const t=(document.getElementById("tx").value||"").trim();if(!t){document.getElementById("tx").focus();return;}
-  const tm=document.getElementById("tm").value||"";const key=keys[i];const date=key+"-"+String(sel).padStart(2,"0");
+  const v=id=>(document.getElementById(id)||{}).value||"";
+  const tm=v("tm"),te=v("te"),ed=v("ed"),mm=v("mm").trim();const key=keys[i];const date=key+"-"+String(sel).padStart(2,"0");
+  const c=D.cats[cat]||["업무","💼"];
   busy=true;document.getElementById("msg").textContent="넣는 중…";
-  location.href="https://myplanner-add.invalid/?d="+date+"&h="+encodeURIComponent(tm)+"&t="+encodeURIComponent(t);}
-function added(date,label,err){busy=false;
+  location.href="https://myplanner-add.invalid/?d="+date+"&h="+encodeURIComponent(tm)+"&he="+encodeURIComponent(te)+"&ed="+encodeURIComponent(ed)+
+    "&g="+encodeURIComponent(c[0])+"&e="+encodeURIComponent(c[1])+"&m="+encodeURIComponent(mm)+"&t="+encodeURIComponent(t);}
+function added(date,label,err,end){busy=false;
   if(err){msg="⚠️ "+err;draw();return;}
-  const key=date.slice(0,7),dd=Number(date.slice(8,10));const arr=D.months[key]||(D.months[key]=[]);
-  const x=arr[dd-1]||(arr[dd-1]={d:dd});x.t=(x.t||[]).concat([label]);x.n=(x.n||0)+1;
+  const last=end&&end>date?end:date;let [y,mo,dd]=date.split("-").map(Number);
+  for(let k=0;k<62;k++){const t=new Date(y,mo-1,dd+k);const ds=t.getFullYear()+"-"+String(t.getMonth()+1).padStart(2,"0")+"-"+String(t.getDate()).padStart(2,"0");if(ds>last)break;
+    const key=ds.slice(0,7),d2=t.getDate();const arr=D.months[key]||(D.months[key]=[]);
+    const x=arr[d2-1]||(arr[d2-1]={d:d2});x.t=(x.t||[]).concat([label]);x.n=(x.n||0)+1;}
   msg="✅ 넣었어요 · 앱을 열면 할 일에도 들어가요";draw();}
 draw();
 </${S}></body></html>`;
@@ -35752,16 +35777,19 @@ draw();
     u.split("?")[1].split("&").forEach(kv => { const [k, v] = kv.split("="); q[k] = decodeURIComponent(v || ""); });
     const text = String(q.t || "").trim().slice(0, 60);
     const time = /^\d{2}:\d{2}$/.test(q.h || "") ? q.h : "";
+    const endTime = time && /^\d{2}:\d{2}$/.test(q.he || "") && q.he > time ? q.he : "";
     const date = /^\d{4}-\d{2}-\d{2}$/.test(q.d || "") ? q.d : "";
+    const endDate = /^\d{4}-\d{2}-\d{2}$/.test(q.ed || "") && q.ed > date ? q.ed : "";
+    const tag = String(q.g || "").slice(0, 12), emoji = String(q.e || "").slice(0, 8), memo = String(q.m || "").slice(0, 200);
     (async () => {
       let err = "";
       if (!text || !date) err = "내용을 적어주세요";
       else {
-        const res = await send({ op: "add", text, time, date });
+        const res = await send({ op: "add", text, time, date, tag, emoji, endTime, endDate, memo });
         if (!res || res.error) err = (res && res.error) || "서버에 못 닿았어요";
       }
-      const label = (time ? time + " " : "") + text;
-      try { await wv.evaluateJavaScript("added(" + JSON.stringify(date) + "," + JSON.stringify(label) + "," + JSON.stringify(err) + ")"); } catch (e) {}
+      const label = (emoji ? emoji + " " : "") + (time ? time + " " : "") + text;
+      try { await wv.evaluateJavaScript("added(" + JSON.stringify(date) + "," + JSON.stringify(label) + "," + JSON.stringify(err) + "," + JSON.stringify(endDate) + ")"); } catch (e) {}
     })();
     return false;
   };
