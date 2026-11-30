@@ -341,6 +341,10 @@ const firebaseConfig = {
   .cal-day.selected { background: var(--bg-info); color: var(--text-info); }
   .cal-day.sun { color: var(--text-danger); }
   .cal-day.sat { color: var(--text-info); }
+  .cal-day.hol { color: var(--text-danger); }
+  .cal-day .hn { font-size: 8px; line-height: 9px; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text-danger); padding: 0 1px; }
+  .cal-day .hn.o { color: var(--text-tertiary); }
+  .cal-day.today .hn { color: white; }
   .cal-day .num { font-size: 13px; }
   .cal-day .dots { display: flex; gap: 2px; height: 5px; align-items: center; justify-content: center; }
   .cal-day .dot { width: 5px; height: 5px; border-radius: 50%; }
@@ -2336,6 +2340,29 @@ function dateKey(year, month, day) {
 }
 function dayKey(d) { return dateKey(viewYear, viewMonth, d); }
 
+// 🎌 공휴일 — 서버가 구글 대한민국 공휴일 달력에서 하루 한 번 받아 둔 것. 이 폰에도 하루 보관.
+//   h:1 = 쉬는 날(빨강), h:0 = 기념일(회색). 대체공휴일·임시공휴일·선거일도 들어온다.
+let HOLIDAYS = (() => { try { return (JSON.parse(localStorage.getItem('mp_holidays') || 'null') || {}).days || {}; } catch (e) { return {}; } })();
+function holidayOf(k) { return HOLIDAYS[k] || null; }
+async function loadHolidays() {
+  if (window._holLoading) return;
+  try {
+    const c = JSON.parse(localStorage.getItem('mp_holidays') || 'null');
+    if (c && c.days && Object.keys(c.days).length && Date.now() - (Number(c.at) || 0) < 86400000) return;
+  } catch (e) {}
+  window._holLoading = true;
+  try {
+    const base = (pushServerUrl() || 'https://myplanner-push.qorwl503.workers.dev').replace(/\/+$/, '');
+    const j = await fetch(base + '/holidays').then(r => r.json());
+    if (j && j.days && Object.keys(j.days).length) {
+      HOLIDAYS = j.days;
+      try { localStorage.setItem('mp_holidays', JSON.stringify({ at: Date.now(), days: j.days })); } catch (e) {}
+      if (currentTab === 'calendar') renderCalendar();
+    }
+  } catch (e) { console.warn('공휴일 불러오기 실패:', e); }
+  window._holLoading = false;
+}
+
 // 캘린더가 현재 보는 월인지 (오늘이 포함된 월?)
 function isViewingCurrentMonth() {
   return viewYear === currentYear && viewMonth === currentMonth;
@@ -2900,6 +2927,7 @@ function renderTodayBoard() {
 }
 
 function renderCalendar() {
+  loadHolidays();   // 하루 한 번만 실제로 받는다
   // 현재 보는 월 기준 계산
   const daysInMonth = new Date(viewYear, viewMonth + 1, 0).getDate();
   const monthStart = new Date(viewYear, viewMonth, 1);
@@ -3044,8 +3072,9 @@ function renderCalendar() {
       const isSun = i % 7 === 0;
       const isSat = i % 7 === 6;
       const dots = getDots(dayNum).slice(0, 4).map(d => `<span class="dot" style="background:${dotColor[d]}"></span>`).join('');
-      const cls = `cal-day ${isToday ? 'today' : ''} ${isSelected ? 'selected' : ''} ${isSun ? 'sun' : ''} ${isSat ? 'sat' : ''}`;
-      html += `<button class="${cls}" onclick="selectDay(${dayNum})"><span class="num">${dayNum}</span><div class="dots">${dots}</div></button>`;
+      const hd = holidayOf(dateKey(viewYear, viewMonth, dayNum));
+      const cls = `cal-day ${isToday ? 'today' : ''} ${isSelected ? 'selected' : ''} ${isSun ? 'sun' : ''} ${isSat ? 'sat' : ''} ${hd && hd.h ? 'hol' : ''}`;
+      html += `<button class="${cls}" onclick="selectDay(${dayNum})"><span class="num">${dayNum}</span>${hd ? `<span class="hn${hd.h ? '' : ' o'}">${escapeHTML(hd.n)}</span>` : ''}<div class="dots">${dots}</div></button>`;
     }
     html += `</div>`;
   }
@@ -3063,7 +3092,7 @@ function renderCalendar() {
     <div style="display:flex; align-items:center; justify-content:space-between; padding:12px 14px; background:var(--bg-secondary); border-radius:var(--radius-md); margin-bottom:10px;">
       <div>
         <div style="font-size:11px; color:var(--text-tertiary);">선택한 날</div>
-        <div style="font-size:14px; font-weight:600;">${monthLabels[viewMonth]} ${selectedDay}일 (${dayLabels[dow]})</div>
+        <div style="font-size:14px; font-weight:600;">${monthLabels[viewMonth]} ${selectedDay}일 (${dayLabels[dow]})${(() => { const hd = holidayOf(dateKey(viewYear, viewMonth, selectedDay)); return hd ? ` <span style="font-size:12px; color:${hd.h ? 'var(--text-danger)' : 'var(--text-tertiary)'};">🎌 ${escapeHTML(hd.n)}</span>` : ''; })()}</div>
       </div>
       <button onclick="quickAdd(${selectedDay})" style="border:none; background:var(--text-info); color:white; padding:6px 12px; border-radius:999px; font-size:11px; font-weight:500; cursor:pointer; font-family:inherit;">+ 추가</button>
     </div>
@@ -8813,9 +8842,9 @@ function widgetData() {
     const [k0, a0] = monthOf(yy, mm);
     out.mon = k0;
     out.month = a0;
-    // ◀ ▶ 로 넘겨볼 수 있게 지난달 ~ 두 달 뒤
+    // ◀ ▶ 로 넘겨볼 수 있게 지난달 ~ 11달 뒤 (1년치)
     out.months = {};
-    for (let off = -1; off <= 2; off++) {
+    for (let off = -1; off <= 11; off++) {
       const dt = new Date(yy, mm - 1 + off, 1);
       const [k, a] = monthOf(dt.getFullYear(), dt.getMonth() + 1);
       out.months[k] = a;
@@ -35097,12 +35126,16 @@ function weekCard(parent, d) {
   k.setPadding(6, 8, 6, 8);
   k.centerAlignContent();
   const days = d.week || [];
+  const b0 = d.date ? new Date(d.date + "T00:00:00") : new Date();
   days.forEach((x, i) => {
+    const dt = new Date(b0.getFullYear(), b0.getMonth(), b0.getDate() + i);
+    const hd = holOf(d, dt.getFullYear(), dt.getMonth() + 1, dt.getDate());
+    const off = x.sun || (hd && hd.h);
     const col = k.addStack();
     col.layoutVertically();
     col.centerAlignContent();
-    const top = col.addStack(); top.addSpacer(); txt(top, x.w, 10, x.sun ? C.red : soft); top.addSpacer();
-    const mid = col.addStack(); mid.addSpacer(); txt(mid, x.d, 13, i === 0 ? C.blue : C.ink, i === 0); mid.addSpacer();
+    const top = col.addStack(); top.addSpacer(); txt(top, x.w, 10, off ? C.red : soft); top.addSpacer();
+    const mid = col.addStack(); mid.addSpacer(); txt(mid, x.d, 13, i === 0 ? C.blue : off ? C.red : C.ink, i === 0); mid.addSpacer();
     const bot = col.addStack(); bot.addSpacer();
     txt(bot, x.n ? "●".repeat(Math.min(3, x.n)) : " ", 7, C.purple);
     bot.addSpacer();
@@ -35112,6 +35145,9 @@ function weekCard(parent, d) {
 }
 
 // 📆 월 달력 (큰 위젯) — 날짜마다 일정 점(보라)·운동(초록 밑줄)·D-day 이모지, 오늘은 파란 동그라미
+// 🎌 공휴일 (서버가 넣어 준다) — h:1 쉬는 날, h:0 기념일
+function holOf(d, y, m, day) { const h = (d && d.hol) || {}; return h[y + "-" + String(m).padStart(2, "0") + "-" + String(day).padStart(2, "0")] || null; }
+function numColor(c, x, hd) { return x.dd ? C.pink : (hd && hd.h) || c === 0 ? C.red : c === 6 ? C.blue : C.ink; }
 function monKey(y, m) { const dt = new Date(y, m - 1, 1); return dt.getFullYear() + "-" + String(dt.getMonth() + 1).padStart(2, "0"); }
 function buildMonth(d, offset) {
   const w = new ListWidget();
@@ -35162,17 +35198,20 @@ function buildMonth(d, offset) {
       if (c < 6) row.addSpacer();
       if (day < 1 || day > dim) continue;
       const x = days[day] || {};
+      const hd = holOf(d, yy, mm, day);
       const today = isThis && day === now.getDate();
       const top = cell.addStack(); top.addSpacer();
       const num = top.addStack();
       num.setPadding(1, 5, 1, 5);
       num.centerAlignContent();
       if (today) { num.backgroundColor = C.blueBg; num.cornerRadius = 9; }
-      const nt = txt(num, String(day), 13, today ? Color.white() : x.dd ? C.pink : (c === 0 ? C.red : c === 6 ? C.blue : C.ink), today || !!x.n || !!x.dd);
+      const nt = txt(num, String(day), 13, today ? Color.white() : numColor(c, x, hd), today || !!x.n || !!x.dd);
       nt.minimumScaleFactor = 0.8;
       top.addSpacer();
+      // 🎌 공휴일 이름 (빨강) · 기념일 (회색)
+      if (hd) { const hl = cell.addStack(); hl.addSpacer(); const ht = txt(hl, hd.n, 8, hd.h ? C.red : soft, !!hd.h); ht.lineLimit = 1; hl.addSpacer(); }
       // 그날 일정 제목 (작게, 한두 줄) — 없으면 점
-      const titles = (x.t || []).slice(0, RH >= 52 ? 2 : 1);
+      const titles = (x.t || []).slice(0, (RH >= 52 ? 2 : 1) - (hd ? 1 : 0));
       if (titles.length) {
         for (const tt of titles) {
           const tl = cell.addStack(); tl.addSpacer();
@@ -35247,7 +35286,7 @@ function buildMonthMedium(d, offset) {
         const today = isThis && day === now.getDate();
         const n = cell.addStack(); n.setPadding(1, today ? 3 : 0, 1, today ? 3 : 0);
         if (today) { n.backgroundColor = C.blueBg; n.cornerRadius = 8; }
-        const nt = txt(n, String(day), 13, today ? Color.white() : x.dd ? C.pink : (c === 0 ? C.red : c === 6 ? C.blue : C.ink), today || !!x.n || !!x.dd);
+        const nt = txt(n, String(day), 13, today ? Color.white() : numColor(c, x, holOf(d, yy, mm, day)), today || !!x.n || !!x.dd);
         nt.minimumScaleFactor = 1;
         // 점은 뺐다 — 일정 있는 날은 굵은 숫자로만 (옆 목록·위 위젯에 다 나온다)
       } else {
@@ -35271,15 +35310,16 @@ function buildMonthMedium(d, offset) {
   const DOW = ["일", "월", "화", "수", "목", "금", "토"];
   const fromDay = isThis ? now.getDate() : 1;
   const items = [];
-  for (const x of arr) {
-    if (x.d < fromDay || !(x.t && x.t.length)) continue;
-    for (const tt of x.t) { items.push({ d: x.d, t: tt }); if (items.length >= 5) break; }
-    if (items.length >= 5) break;
+  for (let dd = fromDay; dd <= dim && items.length < 5; dd++) {
+    const hd = holOf(d, yy, mm, dd);
+    if (hd && hd.h) items.push({ d: dd, t: "🎌 " + hd.n, hol: true });   // 쉬는 날도 목록에
+    const x = days[dd];
+    for (const tt of ((x && x.t) || [])) { if (items.length >= 5) break; items.push({ d: dd, t: tt }); }
   }
   if (!items.length) txt(R, "일정 없음", 11, soft);
   for (const it of items.slice(0, 4)) {
-    txt(R, it.d + "일 " + DOW[new Date(yy, mm - 1, it.d).getDay()], 9, isThis && it.d === now.getDate() ? C.blue : C.purple, true);
-    txt(R, it.t.replace(/^\d{1,2}:\d{2}\s*/, ""), 9, C.ink);
+    txt(R, it.d + "일 " + DOW[new Date(yy, mm - 1, it.d).getDay()], 9, it.hol ? C.red : isThis && it.d === now.getDate() ? C.blue : C.purple, true);
+    txt(R, it.t.replace(/^\d{1,2}:\d{2}\s*/, ""), 9, it.hol ? C.red : C.ink);
     R.addSpacer(3);
   }
   R.addSpacer();
@@ -35636,7 +35676,7 @@ async function showApp(d, banner) {
 
 // 📆 넘겨보는 달력 — 위젯 달력을 누르면 열린다. ◀ ▶ 로 지난달~두 달 뒤, 날짜를 누르면 그날 일정
 async function showMonthView(d, start) {
-  const data = { months: d.months || {}, cur: d.mon || "", start: start || d.mon || "" };
+  const data = { months: d.months || {}, cur: d.mon || "", start: start || d.mon || "", hol: d.hol || {} };
   if (!Object.keys(data.months).length && d.mon) data.months[d.mon] = d.month || [];
   const S = "scr" + "ipt";
   const html = `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
@@ -35652,7 +35692,8 @@ body{margin:0;background:var(--bg);color:var(--ink);font-family:-apple-system,sa
 .c.e{background:transparent}.c.t .n{background:var(--b);color:#fff;border-radius:50%;display:inline-block;width:24px;line-height:24px}
 .c.s{outline:2px solid var(--p)}
 .n{font-weight:600}.dots{color:var(--p);font-size:10px;line-height:12px;min-height:12px}.wo{height:3px;width:16px;margin:2px auto 0;border-radius:2px;background:var(--g)}
-.sun .n{color:var(--r)}.sat .n{color:var(--b)}.c.t .n{color:#fff}
+.sun .n{color:var(--r)}.sat .n{color:var(--b)}.hol .n{color:var(--r)}
+.hn{font-size:9px;line-height:11px;color:var(--r);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0 1px}.hn.o{color:var(--soft)}.c.t .n{color:#fff}
 .dd{font-size:12px}
 .list{margin-top:14px;background:var(--card);border-radius:12px;padding:12px 14px;font-size:14px;line-height:1.7}
 .list h4{margin:0 0 4px;font-size:13px;color:var(--p)}.none{color:var(--soft)}
@@ -35664,8 +35705,12 @@ body{margin:0;background:var(--bg);color:var(--ink);font-family:-apple-system,sa
 <div class="g" id="g"></div><div class="list" id="l"></div>
 <${S}>
 const D=${JSON.stringify(data).replace(/</g, String.fromCharCode(92) + "u003c")};
-const keys=Object.keys(D.months).sort();let i=Math.max(0,keys.indexOf(D.start));let sel=0;
 const now=new Date();const todayKey=now.getFullYear()+"-"+String(now.getMonth()+1).padStart(2,"0");
+// 지난달부터 2년 넘게 넘겨볼 수 있다 (일정 자료가 없는 먼 달도 공휴일은 보인다)
+const keys=[];{const k0=Object.keys(D.months).sort()[0]||D.cur||todayKey;const [y0,m0]=k0.split("-").map(Number);for(let n=0;n<30;n++){const t=new Date(y0,m0-1+n,1);keys.push(t.getFullYear()+"-"+String(t.getMonth()+1).padStart(2,"0"));}}
+let i=Math.max(0,keys.indexOf(D.start));let sel=0;
+function HD(key,dd){return D.hol[key+"-"+String(dd).padStart(2,"0")]||null;}
+const esc=v=>String(v).replace(/</g,"&lt;");
 function go(k){if(i+k<0||i+k>=keys.length)return;i+=k;sel=0;draw();}
 function draw(){
   const key=keys[i];const [y,m]=key.split("-").map(Number);const arr=D.months[key]||[];
@@ -35675,11 +35720,12 @@ function draw(){
   for(let k=0;k<first;k++)h+='<div class="c e"></div>';
   for(let dd=1;dd<=dim;dd++){const x=arr[dd-1]||{};const dow=(first+dd-1)%7;
     const t=key===todayKey&&dd===now.getDate();
-    h+='<div class="c'+(t?' t':'')+(sel===dd?' s':'')+(dow===0?' sun':dow===6?' sat':'')+'" onclick="pick('+dd+')"><span class="n">'+dd+'</span>'+
+    const hd=HD(key,dd);
+    h+='<div class="c'+(t?' t':'')+(sel===dd?' s':'')+(dow===0?' sun':dow===6?' sat':'')+(hd&&hd.h?' hol':'')+'" onclick="pick('+dd+')"><span class="n">'+dd+'</span>'+(hd?'<div class="hn'+(hd.h?'':' o')+'">'+esc(hd.n)+'</div>':'')+
       (x.dd?'<div class="dd">'+x.dd+'</div>':'<div class="dots">'+(x.n?"•".repeat(Math.min(3,x.n)):"")+'</div>')+(x.wo?'<div class="wo"></div>':'')+'</div>';}
   document.getElementById("g").innerHTML=h;
   const l=document.getElementById("l");
-  if(sel){const x=arr[sel-1]||{};l.innerHTML='<h4>'+m+'월 '+sel+'일</h4>'+((x.t&&x.t.length)?x.t.map(v=>'<div>• '+v.replace(/</g,"&lt;")+'</div>').join(""):'<div class="none">일정 없음</div>')+(x.wo?'<div>🏃 운동했어요</div>':'')+
+  if(sel){const x=arr[sel-1]||{};const hs=HD(key,sel);l.innerHTML='<h4>'+m+'월 '+sel+'일</h4>'+(hs?'<div style="color:var('+(hs.h?'--r':'--soft')+')">🎌 '+esc(hs.n)+'</div>':'')+((x.t&&x.t.length)?x.t.map(v=>'<div>• '+v.replace(/</g,"&lt;")+'</div>').join(""):'<div class="none">일정 없음</div>')+(x.wo?'<div>🏃 운동했어요</div>':'')+
     '<div class="add"><input class="tx" id="tx" placeholder="＋ 일정 추가" enterkeyhint="done" onkeydown="if(event.keyCode===13)add()"><input class="tm" id="tm" type="time"><button onclick="add()">추가</button></div><div class="msg" id="msg">'+(msg||'')+'</div>';}
   else{const cnt=arr.reduce((s,x)=>s+(x.n||0),0),wo=arr.filter(x=>x.wo).length;l.innerHTML='<div class="none">날짜를 누르면 그날 일정이 나오고, 바로 추가할 수 있어요</div><div>📅 일정 '+cnt+'개 · 🏃 운동 '+wo+'일</div>';}
 }

@@ -40,9 +40,9 @@
 // CORS 헤더를 만들 때 쓰려고 이번 요청의 env 를 잠깐 들고 있는다.
 // ALLOWED_ORIGIN 은 배포마다 고정된 값이라, 요청이 겹쳐도 결과가 달라지지 않는다.
 // 배포가 실제로 반영됐는지 주소창에서 확인하려고 둔다. 코드를 고칠 때마다 올린다.
-const WORKER_VERSION = '2026-11-30.1';
+const WORKER_VERSION = '2026-11-30.2';
 const ROUTE_LIST = ['/push/subscribe', '/push/unsubscribe', '/push/test', '/push/send',
-  '/push/plan', '/push/status', '/relay/workout', '/relay/expense', '/relay/ping', '/widget', '/version', '/keys/status', '/keys/issue', '/keys/revoke', '/account/delete', '/widget/todo'];
+  '/push/plan', '/push/status', '/relay/workout', '/relay/expense', '/relay/ping', '/widget', '/version', '/keys/status', '/keys/issue', '/keys/revoke', '/account/delete', '/widget/todo', '/holidays'];
 
 let ENV = null;
 
@@ -64,6 +64,7 @@ export default {
       if (url.pathname === '/relay/ping') return await handleRelayPing(request, env);
       if (url.pathname === '/account/delete' && request.method === 'POST') return await handleAccountDelete(request, env);
       if (url.pathname.startsWith('/keys/') && request.method === 'POST') return await handleKeys(request, env, url);
+      if (url.pathname === '/holidays') return json({ days: await getHolidays(env) });
       if (url.pathname === '/version') return json({ version: WORKER_VERSION, routes: ROUTE_LIST, relayReady: !!env.FIREBASE_SA });
       if (url.pathname === '/widget' && request.method === 'GET') return await handleWidget(env, url);
       if (url.pathname === '/widget/todo' && request.method === 'POST') return await handleWidgetTodo(request, env, url);
@@ -999,7 +1000,46 @@ async function handleWidget(env, url) {
     agenda: today.slice(0, 8),
     updated,
     ...widgetView(plan, now.date),
+    hol: await getHolidays(env),
   });
+}
+
+// 🎌 대한민국 공휴일 — 구글 공개 휴일 달력(키 필요 없음)을 하루 한 번 받아 둔다.
+//   임시공휴일·대체공휴일·선거일도 들어온다. h:1 = 쉬는 날, h:0 = 기념일(어버이날 등)
+const HOL_ICS = 'https://calendar.google.com/calendar/ical/ko.south_korea%23holiday%40group.v.calendar.google.com/public/basic.ics';
+async function getHolidays(env) {
+  let cached = null;
+  try { cached = JSON.parse((env.PUSH_KV && await env.PUSH_KV.get('hol:v1')) || 'null'); } catch (e) {}
+  if (cached && cached.days && Date.now() - (Number(cached.at) || 0) < 86400000) return cached.days;
+  try {
+    const r = await fetch(HOL_ICS);
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const days = parseHolidayIcs(await r.text(), Number(kstNow().date.slice(0, 4)));
+    if (Object.keys(days).length >= 10) {
+      if (env.PUSH_KV) await env.PUSH_KV.put('hol:v1', JSON.stringify({ at: Date.now(), days }));
+      return days;
+    }
+  } catch (e) { console.warn('공휴일 받기 실패:', e && e.message); }
+  return (cached && cached.days) || {};   // 못 받으면 예전 것이라도
+}
+
+function parseHolidayIcs(txt, year) {
+  const s = String(txt || '').replace(/\r\n[ \t]/g, '').replace(/\r/g, '');
+  const days = {};
+  for (const ev of s.split('BEGIN:VEVENT').slice(1)) {
+    const d = (ev.match(/DTSTART;VALUE=DATE:(\d{8})/) || [])[1];
+    if (!d) continue;
+    const y = Number(d.slice(0, 4));
+    if (y < year - 1 || y > year + 2) continue;
+    const n = ((ev.match(/\nSUMMARY:([^\n]*)/) || [])[1] || '').replace(/\\([,;\\])/g, '$1').trim().slice(0, 20);
+    if (!n) continue;
+    const desc = ((ev.match(/\nDESCRIPTION:([^\n]*)/) || [])[1] || '').trim();
+    const h = /^공휴일/.test(desc) ? 1 : 0;
+    const k = d.slice(0, 4) + '-' + d.slice(4, 6) + '-' + d.slice(6, 8);
+    if (days[k] && days[k].h && !h) continue;   // 같은 날 공휴일이 기념일보다 우선
+    days[k] = { n, h };
+  }
+  return days;
 }
 
 // 앱이 보낸 위젯 내용을 정리해 둔다 (길이·개수 제한 — 남이 큰 값을 밀어넣지 못하게)
@@ -1033,7 +1073,7 @@ function cleanWidgetData(w) {
   out.month = cleanMonth(w.month);
   out.months = {};
   if (w.months && typeof w.months === 'object') {
-    for (const k of Object.keys(w.months).filter(k => /^\d{4}-\d{2}$/.test(k)).slice(0, 6)) out.months[k] = cleanMonth(w.months[k]);
+    for (const k of Object.keys(w.months).filter(k => /^\d{4}-\d{2}$/.test(k)).sort().slice(0, 14)) out.months[k] = cleanMonth(w.months[k]);
   }
   out.week = (Array.isArray(w.week) ? w.week : []).slice(0, 7).map(x => ({
     d: num(x && x.d), w: str(x && x.w, 2), n: Math.min(99, num(x && x.n)), sun: !!(x && x.sun), sat: !!(x && x.sat),
