@@ -34902,6 +34902,8 @@ const C = {
   gBlue: new Color("#6FA8E8"),
   gOrange: new Color("#EBA05A"),
   blueBg: new Color("#5A8FD6"),
+  // 일정 있는 날 숫자 바탕 (연보라) — 굵기 대신 색으로 구분
+  evBg: Color.dynamic(new Color("#7B61C4", 0.16), new Color("#B9A6F2", 0.26)),
 };
 const widgetBg = Color.dynamic(new Color("#F2F2F7"), new Color("#1C1C1E"));
 
@@ -35213,6 +35215,7 @@ function buildMonth(d, offset) {
       num.setPadding(1, 5, 1, 5);
       num.centerAlignContent();
       if (today) { num.backgroundColor = C.blueBg; num.cornerRadius = 9; }
+      else if (x.n) { num.backgroundColor = C.evBg; num.cornerRadius = 9; }   // 일정 있는 날
       const nt = txt(num, String(day), 13, today ? Color.white() : numColor(c, x, hd), true);
       nt.minimumScaleFactor = 0.8;
       top.addSpacer();
@@ -35292,8 +35295,10 @@ function buildMonthMedium(d, offset) {
       if (day >= 1 && day <= dim) {
         const x = days[day] || {};
         const today = isThis && day === now.getDate();
-        const n = cell.addStack(); n.setPadding(1, today ? 3 : 0, 1, today ? 3 : 0);
+        const mark = today || !!x.n;
+        const n = cell.addStack(); n.setPadding(1, mark ? 3 : 0, 1, mark ? 3 : 0);
         if (today) { n.backgroundColor = C.blueBg; n.cornerRadius = 8; }
+        else if (x.n) { n.backgroundColor = C.evBg; n.cornerRadius = 8; }   // 일정 있는 날 — 연보라 바탕
         const nt = txt(n, String(day), 13, today ? Color.white() : numColor(c, x, holOf(d, yy, mm, day)), true);
         nt.minimumScaleFactor = 1;
         // 점은 뺐다 — 일정 있는 날은 굵은 숫자로만 (옆 목록·위 위젯에 다 나온다)
