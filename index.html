@@ -1165,7 +1165,7 @@ const SYNC = { state: 'ok', reason: '', tries: 0, retryTimer: null };
 const PENDING_KEY = 'mp_unsynced_v1';
 const RESCUE_KEY = 'mp_rescue_v1';
 const LAST_OK_KEY = 'mp_sync_last_ok';
-const RESCUE_DAYS = 14;   // 보관본은 14일 뒤 지운다 (건강·금융 정보가 기기에 오래 남지 않게)
+const RESCUE_DAYS = 14;   // 14일이 지난 보관본은 '확인해 주세요' 경고를 띄운다 (저절로 지우지는 않음 — 서버에 없는 기록일 수 있다)
 
 function cleanForFirebase() {
   // Firebase는 undefined 값을 거부함(저장 전체 실패) → JSON 왕복으로 undefined 제거
@@ -1210,6 +1210,7 @@ async function cloudWrite(payload) {
   const { doc, setDoc, db } = window._fb;
   const base = Number(window._dataVersion) || 0;
   markPending(base);                 // 앱이 중간에 꺼져도 '저장 못 한 변경 있음' 이 남게
+  window._lastAttempt = { base, updatedAt: payload.updatedAt };   // 서버엔 저장됐는데 응답만 잃은 경우를 가려내려고
   setSync('saving');
   const slow = setTimeout(() => { if (SYNC.state === 'saving') setSync('pending', 'network'); }, 8000);
   try {
@@ -1239,6 +1240,16 @@ async function handleSaveError(e) {
       const { doc, getDoc, db } = window._fb;
       const snap = await getDoc(doc(db, 'users', currentUser.uid));
       const cv = snap.exists() ? (Number(snap.data().dataVersion) || 0) : 0;
+      const la = window._lastAttempt;
+      if (snap.exists() && la && cv === la.base + 1 && Number(snap.data().updatedAt) === Number(la.updatedAt)) {
+        // 지난번 내 저장은 사실 서버에 들어가 있었다 (응답만 잃음) → 성공으로 처리, 보관본 만들지 않음
+        window._dataVersion = cv;
+        window._lastSavedAt = Date.now();
+        clearPending();
+        setSync('ok');
+        saveData();   // 그 뒤에 바뀐 게 있으면 이어서 저장
+        return;
+      }
       if (snap.exists() && cv !== (Number(window._dataVersion) || 0)) { adoptCloud(snap.data(), 'conflict'); return; }
     } catch (e2) { console.warn('최신 상태 확인 실패:', e2); }
     setSync('failed', 'permission');
@@ -1284,18 +1295,45 @@ function rescueLocal(why, data) {
   try {
     const list = readRescues();
     list.unshift({ at: Date.now(), why: why || '', data: data || JSON.parse(JSON.stringify({ todos, budget, workoutLog, assets, settings, userChannels, economySites, challenges, watchlist })) });
-    localStorage.setItem(RESCUE_KEY, JSON.stringify(list.slice(0, 2)));
+    localStorage.setItem(RESCUE_KEY, JSON.stringify(list));   // 개수 제한으로 지우지 않는다
   } catch (e) {
+    // 기기 저장공간이 모자라면 지우는 대신 바로 내려받게 한다
     console.warn('보관본 저장 실패(기기 저장공간):', e);
+    try { downloadJson('myplanner-보관본-' + Date.now() + '.json', data || JSON.parse(JSON.stringify({ todos, budget, workoutLog, assets, settings, userChannels, economySites, challenges, watchlist }))); } catch (e2) {}
+    showToast('⚠️ 기기 저장공간이 부족해 보관본을 파일로 내려받았어요');
   }
+  refreshRescueBadge();
 }
 function readRescues() {
-  try {
-    const list = JSON.parse(localStorage.getItem(RESCUE_KEY) || '[]');
-    const keep = list.filter(x => x && Date.now() - Number(x.at) < RESCUE_DAYS * 86400000);
-    if (keep.length !== list.length) localStorage.setItem(RESCUE_KEY, JSON.stringify(keep));
-    return keep;
-  } catch (e) { return []; }
+  try { return JSON.parse(localStorage.getItem(RESCUE_KEY) || '[]').filter(Boolean); } catch (e) { return []; }
+}
+function downloadJson(name, obj) {
+  const blob = new Blob([JSON.stringify(obj, null, 1)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.appendChild(a); a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+}
+function downloadRescue(i) {
+  const r = readRescues()[i];
+  if (r) downloadJson('myplanner-보관본-' + new Date(r.at).toISOString().slice(0, 16).replace(/[:T]/g, '') + '.json', r.data);
+}
+function dismissRescue(i) {
+  if (!confirm('이 보관본을 지울까요? 내려받지 않았다면 되돌릴 수 없어요.')) return;
+  const list = readRescues(); list.splice(i, 1);
+  try { localStorage.setItem(RESCUE_KEY, JSON.stringify(list)); } catch (e) {}
+  refreshRescueBadge(); openSyncDetails();
+}
+// 보관본이 남아 있으면 저장 상태 자리에 '확인 필요' 를 띄운다 (오래된 건 더 눈에 띄게)
+function refreshRescueBadge() {
+  if (SYNC.state === 'pending' || SYNC.state === 'failed') return;
+  const el = document.getElementById('sync-alert');
+  const list = readRescues();
+  if (!el) return;
+  if (!list.length) { el.className = 'sync-alert'; return; }
+  const old = list.some(x => Date.now() - Number(x.at) > RESCUE_DAYS * 86400000);
+  el.className = 'sync-alert show ' + (old ? 'failed' : 'pending');
+  el.textContent = '🗂 저장 못 한 보관본 ' + list.length + '개 · 확인 필요';
 }
 
 const SYNC_TEXT = {
@@ -1316,6 +1354,7 @@ function setSync(state, reason) {
     el.textContent = (state === 'failed' ? '⚠️ 저장 실패 · ' : '⏳ 동기화 대기 · ') + '눌러서 보기';
   } else {
     el.className = 'sync-alert';
+    refreshRescueBadge();
   }
 }
 
@@ -1334,8 +1373,15 @@ function openSyncDetails() {
         <div style="font-size:12.5px; line-height:1.9; color:var(--text-secondary);">
           마지막 서버 저장 성공: <b>${last ? fmt(last) : '기록 없음'}</b><br>
           이 기기에만 있는 변경: <b>${pend ? fmt(pend.since) + '부터 있음' : '없음'}</b><br>
-          충돌로 따로 남긴 보관본: <b>${rescues.length ? rescues.map(r => fmt(r.at)).join(', ') : '없음'}</b> <span style="color:var(--text-tertiary);">(14일 뒤 자동 삭제)</span>
+          충돌로 따로 남긴 보관본: <b>${rescues.length ? rescues.length + '개' : '없음'}</b>
         </div>
+        ${rescues.map((r, i) => `
+          <div style="display:flex; align-items:center; gap:6px; margin-top:8px; padding:8px 10px; border:0.5px solid var(--border-tertiary); border-radius:9px; font-size:12px;">
+            <span style="flex:1;">${fmt(r.at)} 보관${Date.now() - r.at > RESCUE_DAYS * 86400000 ? ' <b style="color:var(--text-danger);">· 오래됨</b>' : ''}</span>
+            <button onclick="downloadRescue(${i})" style="padding:5px 9px; border:1px solid var(--border-tertiary); background:var(--bg-secondary); border-radius:7px; font-size:11.5px; font-family:inherit;">내려받기</button>
+            <button onclick="dismissRescue(${i})" style="padding:5px 9px; border:none; background:transparent; color:var(--text-tertiary); font-size:11.5px; font-family:inherit;">지우기</button>
+          </div>`).join('')}
+        ${rescues.length ? '<div style="font-size:11px; color:var(--text-tertiary); margin-top:6px;">보관본은 서버에 없는 기록일 수 있어요. 필요하면 내려받아 두고, 확인한 뒤 지워 주세요. 저절로 지워지지 않아요.</div>' : ''}
         <div style="display:flex; gap:8px; margin-top:14px;">
           <button onclick="closeModal()" style="flex:1; padding:11px; border:1px solid var(--border-tertiary); background:var(--bg-secondary); border-radius:10px; font-family:inherit;">닫기</button>
           ${pend ? `<button onclick="closeModal(); SYNC.tries = 0; saveData(true);" style="flex:2; padding:11px; border:none; background:var(--accent-tab, #3D8168); color:#fff; font-weight:700; border-radius:10px; font-family:inherit;">지금 다시 저장</button>` : ''}
@@ -34332,6 +34378,7 @@ function initAuth() {
       }
 
       startApp();
+      setTimeout(refreshRescueBadge, 1500);
 
       // localStorage에서 AI 캐시 복원 (즉시 표시용)
       try {
