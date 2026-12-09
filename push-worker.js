@@ -40,9 +40,9 @@
 // CORS 헤더를 만들 때 쓰려고 이번 요청의 env 를 잠깐 들고 있는다.
 // ALLOWED_ORIGIN 은 배포마다 고정된 값이라, 요청이 겹쳐도 결과가 달라지지 않는다.
 // 배포가 실제로 반영됐는지 주소창에서 확인하려고 둔다. 코드를 고칠 때마다 올린다.
-const WORKER_VERSION = '2026-11-30.3';
+const WORKER_VERSION = '2026-12-09.1';
 const ROUTE_LIST = ['/push/subscribe', '/push/unsubscribe', '/push/test', '/push/send',
-  '/push/plan', '/push/status', '/relay/workout', '/relay/expense', '/relay/ping', '/widget', '/version', '/keys/status', '/keys/issue', '/keys/revoke', '/account/delete', '/widget/todo', '/holidays'];
+  '/push/plan', '/push/status', '/relay/workout', '/relay/expense', '/relay/ping', '/widget', '/version', '/keys/status', '/keys/issue', '/keys/revoke', '/account/delete', '/widget/todo', '/holidays', '/backup/now', '/backup/list', '/backup/get'];
 
 let ENV = null;
 
@@ -64,6 +64,7 @@ export default {
       if (url.pathname === '/relay/ping') return await handleRelayPing(request, env);
       if (url.pathname === '/account/delete' && request.method === 'POST') return await handleAccountDelete(request, env);
       if (url.pathname.startsWith('/keys/') && request.method === 'POST') return await handleKeys(request, env, url);
+      if (url.pathname.startsWith('/backup/') && request.method === 'POST') return await handleBackup(request, env, url);
       if (url.pathname === '/holidays') return json({ days: await getHolidays(env) });
       if (url.pathname === '/version') return json({ version: WORKER_VERSION, routes: ROUTE_LIST, relayReady: !!env.FIREBASE_SA });
       if (url.pathname === '/widget' && request.method === 'GET') return await handleWidget(env, url);
@@ -1270,6 +1271,79 @@ function kstNow() {
   };
 }
 
+// ===== 💾 매일 자동 백업 =====
+// 앱 데이터(users/{uid} 문서)를 하루 한 번 서버 출입증으로 '읽기만' 해서, 암호화해 KV 에 35일 보관한다.
+//   · 암호화 열쇠(BACKUP_KEY)는 Worker Secret — 백업이 든 KV 와 따로 있다
+//   · 원본 그대로(Firestore 형식) 남겨 두어 그대로 되돌려 넣을 수 있다
+//   · 사진(workoutPhotos)·수신함은 빼고 본 데이터만 (사진은 크고, 수신함은 잠깐 머무는 것)
+//   · 하루 중 처음 도는 cron(04시 이후)에 한 번. 놓쳐도 그날 안에 다음 cron 이 한다
+const BACKUP_DAYS = 35;
+const bkKey = (uid, date) => 'bk:' + uid + ':' + date;
+
+async function backupCryptoKey(env) {
+  const raw = b64urlDecode(String(env.BACKUP_KEY || ''));
+  if (raw.length !== 32) throw new Error('BACKUP_KEY 가 없거나 길이가 맞지 않아요');
+  return crypto.subtle.importKey('raw', raw, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+}
+
+async function backupNow(env, uid) {
+  if (!/^[A-Za-z0-9_-]{8,128}$/.test(String(uid))) throw new Error('uid 가 이상해요');
+  if (!env.FIREBASE_SA || !env.BACKUP_KEY) throw new Error('백업 준비가 안 됐어요');
+  const token = await adminAccessToken(env);
+  const res = await fetch('https://firestore.googleapis.com/v1/projects/' + env.FIREBASE_PROJECT_ID
+    + '/databases/(default)/documents/users/' + encodeURIComponent(uid), { headers: { Authorization: 'Bearer ' + token } });
+  if (!res.ok) throw new Error('읽기 실패 ' + res.status);
+  const docText = await res.text();
+  if (docText.length < 50) throw new Error('데이터가 비어 있어요');   // 빈 것을 백업으로 덮지 않는다
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await backupCryptoKey(env), enc(docText)));
+  const date = kstNow().date;
+  const meta = { at: Date.now(), bytes: docText.length };
+  await env.PUSH_KV.put(bkKey(uid, date), JSON.stringify({ v: 1, iv: b64url(iv), ct: b64url(ct) }),
+    { expirationTtl: BACKUP_DAYS * 86400, metadata: meta });
+  await env.PUSH_KV.put('bklast:' + uid, date);
+  return { date, ...meta };
+}
+
+async function runBackupFor(env, uid) {
+  if (!env.BACKUP_KEY || !env.FIREBASE_SA) return;
+  const now = kstNow();
+  if (now.minutes < 4 * 60) return;                                     // 새벽 4시 이후
+  if ((await env.PUSH_KV.get('bklast:' + uid)) === now.date) return;    // 오늘 이미 함
+  await backupNow(env, uid);
+}
+
+// /backup/now · /backup/list · /backup/get — 로그인 토큰으로만 (본인 것만)
+async function handleBackup(request, env, url) {
+  const body = await request.json().catch(() => ({}));
+  const who = await requireUser(request, env, body);
+  if (who.via !== 'token') return json({ error: '로그인이 필요해요. 앱을 껐다 켜주세요' }, 401);
+  const uid = who.uid;
+  const op = url.pathname.slice('/backup/'.length);
+  if (op === 'now') return json({ ok: true, ...(await backupNow(env, uid)) });
+  if (op === 'list') {
+    const out = [];
+    let cursor;
+    do {
+      const page = await env.PUSH_KV.list({ prefix: 'bk:' + uid + ':', cursor });
+      for (const k of page.keys) out.push({ date: k.name.slice(('bk:' + uid + ':').length), ...(k.metadata || {}) });
+      cursor = page.list_complete ? null : page.cursor;
+    } while (cursor);
+    out.sort((a, b) => b.date.localeCompare(a.date));
+    return json({ ok: true, backups: out });
+  }
+  if (op === 'get') {
+    const date = String(body.date || '');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return json({ error: '날짜가 이상해요' }, 400);
+    const raw = await env.PUSH_KV.get(bkKey(uid, date));
+    if (!raw) return json({ error: '그날 백업이 없어요' }, 404);
+    const b = JSON.parse(raw);
+    const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64urlDecode(b.iv) }, await backupCryptoKey(env), b64urlDecode(b.ct));
+    return json({ ok: true, date, firestoreDoc: JSON.parse(new TextDecoder().decode(pt)) });
+  }
+  return json({ error: '모르는 요청이에요' }, 404);
+}
+
 // Cron 이 부를 때마다 등록된 사람을 훑는다.
 // 사람마다 정한 시각이 다르므로 각자의 plan 을 따로 본다.
 async function runPlan(env) {
@@ -1284,6 +1358,7 @@ async function runPlan(env) {
       try { await runPlanFor(env, uid); } catch (e) { /* 다음 사람으로 */ }
       try { await runTodoAlertsFor(env, uid); } catch (e) { console.log('할일 알림 실패', uid, e && e.message); }
       try { await runMonthlyFor(env, uid); } catch (e) { console.log('월말 결산 실패', uid, e && e.message); }
+      try { await runBackupFor(env, uid); } catch (e) { console.log('자동 백업 실패', uid, e && e.message); }
     }
     cursor = page.list_complete ? null : page.cursor;
   } while (cursor);
