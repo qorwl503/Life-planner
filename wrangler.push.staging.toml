@@ -1,0 +1,12 @@
+# 시험 환경 전용 Worker — 운영(myplanner-push)과 이름·저장소·비밀값이 모두 다르다
+name = "myplanner-push-staging"
+main = "push-worker.js"
+compatibility_date = "2026-06-30"
+
+[[kv_namespaces]]
+binding = "PUSH_KV"
+id = "0720baede35c4ee99577fa2db7c5f378"
+
+[vars]
+FIREBASE_PROJECT_ID = "myplanner-staging"
+STAGE = "staging"

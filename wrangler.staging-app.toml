@@ -1,0 +1,6 @@
+# 시험 앱 화면 (정적 파일) — 운영 앱(GitHub Pages)과 주소가 달라 브라우저 저장공간이 섞이지 않는다
+name = "myplanner-staging-app"
+compatibility_date = "2026-06-30"
+
+[assets]
+directory = "./staging-dist"
