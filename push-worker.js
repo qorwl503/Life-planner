@@ -40,9 +40,9 @@
 // CORS 헤더를 만들 때 쓰려고 이번 요청의 env 를 잠깐 들고 있는다.
 // ALLOWED_ORIGIN 은 배포마다 고정된 값이라, 요청이 겹쳐도 결과가 달라지지 않는다.
 // 배포가 실제로 반영됐는지 주소창에서 확인하려고 둔다. 코드를 고칠 때마다 올린다.
-const WORKER_VERSION = '2026-12-09.2';
+const WORKER_VERSION = '2026-12-10.2';
 const ROUTE_LIST = ['/push/subscribe', '/push/unsubscribe', '/push/test', '/push/send',
-  '/push/plan', '/push/status', '/relay/workout', '/relay/expense', '/relay/ping', '/widget', '/version', '/keys/status', '/keys/issue', '/keys/revoke', '/account/delete', '/widget/todo', '/holidays', '/backup/now', '/backup/list', '/backup/get'];
+  '/push/plan', '/push/status', '/relay/workout', '/relay/expense', '/relay/ping', '/widget', '/version', '/keys/status', '/keys/issue', '/keys/revoke', '/account/delete', '/widget/todo', '/holidays', '/backup/now', '/backup/list', '/backup/get', '/backup/restore'];
 
 let ENV = null;
 
@@ -1286,12 +1286,17 @@ async function backupCryptoKey(env) {
   return crypto.subtle.importKey('raw', raw, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
 }
 
-async function backupNow(env, uid) {
+// userToken 이 있으면 '그 사람 본인 권한'으로만 읽는다 (서버 만능 출입증을 쓰지 않음 — 운영자도 남의 데이터에 못 닿게).
+// 없으면(매일 자동 백업) 서버 출입증을 쓴다.
+function userDocUrl(env, uid) {
+  return 'https://firestore.googleapis.com/v1/projects/' + env.FIREBASE_PROJECT_ID
+    + '/databases/(default)/documents/users/' + encodeURIComponent(uid);
+}
+async function backupNow(env, uid, userToken, suffix) {
   if (!/^[A-Za-z0-9_-]{8,128}$/.test(String(uid))) throw new Error('uid 가 이상해요');
-  if (!env.FIREBASE_SA || !env.BACKUP_KEY) throw new Error('백업 준비가 안 됐어요');
-  const token = await adminAccessToken(env);
-  const res = await fetch('https://firestore.googleapis.com/v1/projects/' + env.FIREBASE_PROJECT_ID
-    + '/databases/(default)/documents/users/' + encodeURIComponent(uid), { headers: { Authorization: 'Bearer ' + token } });
+  if (!env.BACKUP_KEY || (!userToken && !env.FIREBASE_SA)) throw new Error('백업 준비가 안 됐어요');
+  const token = userToken || await adminAccessToken(env);
+  const res = await fetch(userDocUrl(env, uid), { headers: { Authorization: 'Bearer ' + token } });
   if (!res.ok) throw new Error('읽기 실패 ' + res.status);
   // 무료 요금제는 한 번에 쓸 수 있는 계산 시간이 아주 짧다(약 10ms).
   //   그래서 글자로 바꾸는 일(base64·JSON)을 하지 않고, 받은 바이트를 그대로 암호화해 바이너리로 저장한다.
@@ -1299,10 +1304,10 @@ async function backupNow(env, uid) {
   if (plain.length < 50) throw new Error('데이터가 비어 있어요');   // 빈 것을 백업으로 덮지 않는다
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await backupCryptoKey(env), plain);
-  const date = kstNow().date;
+  const date = kstNow().date + (suffix || '');
   const meta = { v: 2, at: Date.now(), bytes: plain.length, iv: b64url(iv) };
   await env.PUSH_KV.put(bkKey(uid, date), ct, { expirationTtl: BACKUP_DAYS * 86400, metadata: meta });
-  await env.PUSH_KV.put('bklast:' + uid, date);
+  if (!suffix) await env.PUSH_KV.put('bklast:' + uid, date);
   return { date, ...meta };
 }
 
@@ -1319,9 +1324,32 @@ async function handleBackup(request, env, url) {
   const body = await request.json().catch(() => ({}));
   const who = await requireUser(request, env, body);
   if (who.via !== 'token') return json({ error: '로그인이 필요해요. 앱을 껐다 켜주세요' }, 401);
-  const uid = who.uid;
+  const uid = who.uid;   // 요청 본문의 값이 아니라 검증된 로그인 토큰에서만 정한다
+  const idToken = (request.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '').trim();
   const op = url.pathname.slice('/backup/'.length);
-  if (op === 'now') return json({ ok: true, ...(await backupNow(env, uid)) });
+  const BK_DATE = /^\d{4}-\d{2}-\d{2}(T\d{4}-pre|T\d{6}[a-z0-9]{3}-pre)?$/;
+  if (op === 'now') return json({ ok: true, ...(await backupNow(env, uid, idToken)) });
+  if (op === 'restore') {
+    // 되돌리기 전에 '지금 상태'를 먼저 백업해 둔다 → 복원도 다시 되돌릴 수 있다
+    const date = String(body.date || '');
+    if (!BK_DATE.test(date)) return json({ error: '날짜가 이상해요' }, 400);
+    if (body.confirm !== 'RESTORE') return json({ error: '확인 값이 없어요' }, 400);
+    const got = await env.PUSH_KV.getWithMetadata(bkKey(uid, date), { type: 'arrayBuffer' });
+    if (!got || !got.value || !got.metadata || !got.metadata.iv) return json({ error: '그날 백업이 없어요' }, 404);
+    const now = new Date(Date.now() + 9 * 3600 * 1000).toISOString();
+    // 이름이 절대 겹치지 않게 (초 + 무작위 3글자) — 같은 분에 두 번 복원하면 앞 스냅숏을 덮어쓰던 문제
+    const rnd = Array.from(crypto.getRandomValues(new Uint8Array(3)), b => 'abcdefghijklmnopqrstuvwxyz0123456789'[b % 36]).join('');
+    const pre = await backupNow(env, uid, idToken, 'T' + now.slice(11, 13) + now.slice(14, 16) + now.slice(17, 19) + rnd + '-pre');
+    const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64urlDecode(got.metadata.iv) }, await backupCryptoKey(env), got.value);
+    const doc = JSON.parse(new TextDecoder().decode(pt));
+    if (!doc || !doc.fields) return json({ error: '백업 내용이 이상해요' }, 500);
+    const res = await fetch(userDocUrl(env, uid), {
+      method: 'PATCH', headers: { Authorization: 'Bearer ' + idToken, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fields: doc.fields }),
+    });
+    if (!res.ok) return json({ error: '복원 저장 실패 (' + res.status + ')', preBackup: pre.date }, 502);
+    return json({ ok: true, restored: date, preBackup: pre.date });
+  }
   if (op === 'list') {
     const out = [];
     let cursor;
@@ -1335,7 +1363,7 @@ async function handleBackup(request, env, url) {
   }
   if (op === 'get') {
     const date = String(body.date || '');
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return json({ error: '날짜가 이상해요' }, 400);
+    if (!BK_DATE.test(date)) return json({ error: '날짜가 이상해요' }, 400);
     const got = await env.PUSH_KV.getWithMetadata(bkKey(uid, date), { type: 'arrayBuffer' });
     if (!got || !got.value || !got.metadata || !got.metadata.iv) return json({ error: '그날 백업이 없어요' }, 404);
     const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64urlDecode(got.metadata.iv) }, await backupCryptoKey(env), got.value);
