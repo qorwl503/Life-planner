@@ -918,6 +918,11 @@ const firebaseConfig = {
     box-shadow: 0 2px 8px rgba(0,0,0,0.08);
   }
   .sync-status.show { opacity: 1; }
+  .sync-alert { display: none; position: fixed; top: calc(env(safe-area-inset-top, 0) + 8px); right: 10px; z-index: 60;
+    padding: 6px 12px; border-radius: 999px; font-size: 11.5px; font-weight: 700; cursor: pointer; box-shadow: 0 2px 8px rgba(0,0,0,0.12); }
+  .sync-alert.show { display: block; }
+  .sync-alert.pending { background: #FFF3D6; color: #8A5A00; }
+  .sync-alert.failed { background: #FBE3E0; color: #9B2C20; }
   .loading-screen {
     position: fixed;
     inset: 0;
@@ -988,6 +993,7 @@ const firebaseConfig = {
     </div>
   </div>
 
+  <div class="sync-alert" id="sync-alert" onclick="openSyncDetails()"></div>
   <div class="sync-status" id="sync-status">
     <i class="ti ti-check" style="font-size:11px; vertical-align:-1px;"></i> 저장됨
   </div>
@@ -1146,6 +1152,29 @@ if (document.body) {
 }
 
 // Firebase에 저장 (디바운스 적용)
+// ===== ☁️ 클라우드 저장 (버전 확인 · 실패를 숨기지 않음) =====
+// 예전: setDoc 실패를 개발자 기록에만 남겨서, 용량 초과·로그인 만료로 저장이 안 돼도 사용자는 몰랐다.
+// 지금:
+//   · 문서에 dataVersion(저장할 때마다 +1)을 붙인다. 서버 규칙이 '지금 버전+1' 만 받는다
+//     → 다른 기기나 백업 복원으로 바뀐 뒤에 옛 데이터로 덮어쓰는 일이 서버에서 막힌다
+//   · 막히면(충돌) 이 기기에서 저장 못 한 내용을 '보관본'으로 남기고 최신 데이터를 불러온다
+//   · 저장 상태(저장 중 / 연결 대기 / 실패와 이유)를 화면에 계속 보여준다
+//   · 저장 못 한 변경이 있다는 표시(mp_unsynced)는 앱을 껐다 켜도 남는다
+window._dataVersion = 0;
+const SYNC = { state: 'ok', reason: '', tries: 0, retryTimer: null };
+const PENDING_KEY = 'mp_unsynced_v1';
+const RESCUE_KEY = 'mp_rescue_v1';
+const LAST_OK_KEY = 'mp_sync_last_ok';
+const RESCUE_DAYS = 14;   // 보관본은 14일 뒤 지운다 (건강·금융 정보가 기기에 오래 남지 않게)
+
+function cleanForFirebase() {
+  // Firebase는 undefined 값을 거부함(저장 전체 실패) → JSON 왕복으로 undefined 제거
+  return JSON.parse(JSON.stringify({
+    todos, budget, workoutLog, assets, settings, userChannels, economySites, challenges, watchlist,
+    updatedAt: Date.now()
+  }));
+}
+
 function saveData(immediate = false) {
   saveLocal();
 
@@ -1153,58 +1182,167 @@ function saveData(immediate = false) {
   // 🔧 Firebase에서 클라우드 데이터를 아직 다 못 불러왔으면 저장 금지
   //    (로드 전에 저장하면 빈/옛 로컬 데이터가 서버를 덮어써서 자동매수 등이 날아감)
   if (window._cloudLoadFailed) {
-    console.warn('클라우드 로드 실패 상태 — 로컬에만 저장');
+    markPending(Number(window._dataVersion) || 0);
+    setSync('failed', 'load');
     return;
   }
   if (window._cloudLoadPending) {
     console.warn('⏸️ 클라우드 로드 중 — 저장 보류 (덮어쓰기 방지)');
     return;
   }
+  if (saveTimer) clearTimeout(saveTimer);
+  if (immediate) { runCloudSave(); return; }
+  saveTimer = setTimeout(runCloudSave, 800);
+}
 
-  // 🔧 Firebase는 undefined 값을 거부함(저장 전체 실패) → JSON 왕복으로 undefined 싹 제거
-  const _cleanForFirebase = () => JSON.parse(JSON.stringify({
-    todos, budget, workoutLog, assets, settings, userChannels, economySites, challenges, watchlist,
-    updatedAt: Date.now()
-  }));
+async function runCloudSave() {
+  if (isSaving) { saveQueue = true; return; }
+  isSaving = true;
+  try {
+    await cloudWrite(cleanForFirebase());
+  } finally {
+    isSaving = false;
+    if (saveQueue) { saveQueue = false; saveData(); }
+  }
+}
 
-  // 🔧 immediate=true → 디바운스 없이 즉시 Firebase 저장 (합치기/삭제 등 중요 변경)
-  if (immediate) {
-    if (saveTimer) clearTimeout(saveTimer);
-    (async () => {
-      try {
-        const { doc, setDoc, db } = window._fb;
-        await setDoc(doc(db, 'users', currentUser.uid), _cleanForFirebase());
-        window._lastSavedAt = Date.now(); // 🔧 다른 기기 변경 감지 기준
-        showSyncStatus();
-      } catch (e) {
-        console.error('즉시 저장 실패:', e);
-      }
-    })();
+async function cloudWrite(payload) {
+  const { doc, setDoc, db } = window._fb;
+  const base = Number(window._dataVersion) || 0;
+  markPending(base);                 // 앱이 중간에 꺼져도 '저장 못 한 변경 있음' 이 남게
+  setSync('saving');
+  const slow = setTimeout(() => { if (SYNC.state === 'saving') setSync('pending', 'network'); }, 8000);
+  try {
+    await setDoc(doc(db, 'users', currentUser.uid), { ...payload, dataVersion: base + 1 });
+    clearTimeout(slow);
+    window._dataVersion = base + 1;
+    window._lastSavedAt = Date.now(); // 🔧 다른 기기 변경 감지 기준
+    SYNC.tries = 0;
+    clearPending();
+    setSync('ok');
+    showSyncStatus();
+  } catch (e) {
+    clearTimeout(slow);
+    console.error('저장 실패:', e);
+    await handleSaveError(e);
+  }
+}
+
+async function handleSaveError(e) {
+  const code = String((e && e.code) || '');
+  const msg = String((e && e.message) || '');
+  if (code === 'invalid-argument' && /too large|exceeds|maximum|1048487|size/i.test(msg)) { setSync('failed', 'size'); return; }
+  if (code === 'unauthenticated') { setSync('failed', 'login'); return; }
+  if (code === 'permission-denied') {
+    // 버전이 어긋났는지 서버의 최신 상태로 확인한다 (다른 기기·백업 복원)
+    try {
+      const { doc, getDoc, db } = window._fb;
+      const snap = await getDoc(doc(db, 'users', currentUser.uid));
+      const cv = snap.exists() ? (Number(snap.data().dataVersion) || 0) : 0;
+      if (snap.exists() && cv !== (Number(window._dataVersion) || 0)) { adoptCloud(snap.data(), 'conflict'); return; }
+    } catch (e2) { console.warn('최신 상태 확인 실패:', e2); }
+    setSync('failed', 'permission');
     return;
   }
+  // 그 밖(네트워크 등) — 잠시 뒤 다시. 버전 확인이 들어 있어 다시 보내도 남의 변경을 덮지 않는다
+  setSync('pending', 'network');
+  scheduleRetry();
+}
 
-  if (saveTimer) clearTimeout(saveTimer);
-  saveTimer = setTimeout(async () => {
-    if (isSaving) {
-      saveQueue = true;
-      return;
-    }
-    isSaving = true;
-    try {
-      const { doc, setDoc, db } = window._fb;
-      await setDoc(doc(db, 'users', currentUser.uid), _cleanForFirebase());
-      window._lastSavedAt = Date.now(); // 🔧 다른 기기 변경 감지 기준
-      showSyncStatus();
-    } catch (e) {
-      console.error('저장 실패:', e);
-    } finally {
-      isSaving = false;
-      if (saveQueue) {
-        saveQueue = false;
-        saveData();
-      }
-    }
-  }, 800);
+function scheduleRetry() {
+  clearTimeout(SYNC.retryTimer);
+  const waits = [15, 30, 60, 120, 300];
+  const sec = waits[Math.min(SYNC.tries, waits.length - 1)];
+  SYNC.tries++;
+  SYNC.retryTimer = setTimeout(() => { if (readPending()) saveData(true); }, sec * 1000);
+}
+window.addEventListener('online', () => { if (readPending() && SYNC.state !== 'ok') saveData(true); });
+
+// 서버 쪽이 더 최신 → 이 기기의 저장 못 한 내용은 보관본으로 남기고, 최신을 불러온다
+function adoptCloud(cloud, why) {
+  rescueLocal(why);
+  applyData(cloud);
+  window._dataVersion = Number(cloud.dataVersion) || 0;
+  window._lastSavedAt = Number(cloud.updatedAt) || Date.now();
+  clearPending();
+  saveLocal();
+  setSync('ok');
+  try { if (typeof render === 'function') render(); } catch (e) {}
+  showToast('🔄 다른 기기(또는 백업 복원)에서 바뀐 최신 내용을 불러왔어요. 이 기기에서 저장 못 한 내용은 보관본으로 남겨 뒀어요');
+}
+
+function markPending(base) {
+  try {
+    const cur = readPending();
+    localStorage.setItem(PENDING_KEY, JSON.stringify({ since: (cur && cur.since) || Date.now(), base }));
+  } catch (e) {}
+}
+function readPending() { try { return JSON.parse(localStorage.getItem(PENDING_KEY) || 'null'); } catch (e) { return null; } }
+function clearPending() { try { localStorage.removeItem(PENDING_KEY); } catch (e) {} }
+
+function rescueLocal(why, data) {
+  try {
+    const list = readRescues();
+    list.unshift({ at: Date.now(), why: why || '', data: data || JSON.parse(JSON.stringify({ todos, budget, workoutLog, assets, settings, userChannels, economySites, challenges, watchlist })) });
+    localStorage.setItem(RESCUE_KEY, JSON.stringify(list.slice(0, 2)));
+  } catch (e) {
+    console.warn('보관본 저장 실패(기기 저장공간):', e);
+  }
+}
+function readRescues() {
+  try {
+    const list = JSON.parse(localStorage.getItem(RESCUE_KEY) || '[]');
+    const keep = list.filter(x => x && Date.now() - Number(x.at) < RESCUE_DAYS * 86400000);
+    if (keep.length !== list.length) localStorage.setItem(RESCUE_KEY, JSON.stringify(keep));
+    return keep;
+  } catch (e) { return []; }
+}
+
+const SYNC_TEXT = {
+  size: '서버 저장 용량을 넘었어요 — 변경 내용이 이 기기에만 있어요',
+  login: '로그인이 만료됐어요 — 다시 로그인하면 저장돼요',
+  permission: '서버가 저장을 거부했어요',
+  network: '인터넷 연결을 기다리는 중 — 연결되면 자동으로 저장돼요',
+  load: '클라우드를 불러오지 못해 이 기기에만 저장 중이에요',
+};
+function setSync(state, reason) {
+  SYNC.state = state;
+  SYNC.reason = reason || '';
+  if (state === 'ok') { try { localStorage.setItem(LAST_OK_KEY, String(Date.now())); } catch (e) {} }
+  const el = document.getElementById('sync-alert');
+  if (!el) return;
+  if (state === 'pending' || state === 'failed') {
+    el.className = 'sync-alert show ' + state;
+    el.textContent = (state === 'failed' ? '⚠️ 저장 실패 · ' : '⏳ 동기화 대기 · ') + '눌러서 보기';
+  } else {
+    el.className = 'sync-alert';
+  }
+}
+
+function openSyncDetails() {
+  const last = Number(localStorage.getItem(LAST_OK_KEY)) || 0;
+  const pend = readPending();
+  const rescues = readRescues();
+  const fmt = (t) => { const d = new Date(t); return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+  const stateText = SYNC.state === 'failed' ? '저장 실패' : SYNC.state === 'pending' ? '동기화 대기 중' : SYNC.state === 'saving' ? '저장 중' : '저장 완료';
+  modal.innerHTML = `
+    <div class="modal">
+      <div class="modal-handle"></div>
+      <div style="padding:18px 16px 20px;">
+        <h3 style="margin:0 0 10px; font-size:16px;">☁️ 저장 상태 · ${stateText}</h3>
+        ${SYNC.reason ? `<div style="padding:10px 12px; border-radius:10px; background:var(--bg-warning); color:var(--text-warning); font-size:12.5px; margin-bottom:10px;">${escapeHTML(SYNC_TEXT[SYNC.reason] || SYNC.reason)}</div>` : ''}
+        <div style="font-size:12.5px; line-height:1.9; color:var(--text-secondary);">
+          마지막 서버 저장 성공: <b>${last ? fmt(last) : '기록 없음'}</b><br>
+          이 기기에만 있는 변경: <b>${pend ? fmt(pend.since) + '부터 있음' : '없음'}</b><br>
+          충돌로 따로 남긴 보관본: <b>${rescues.length ? rescues.map(r => fmt(r.at)).join(', ') : '없음'}</b> <span style="color:var(--text-tertiary);">(14일 뒤 자동 삭제)</span>
+        </div>
+        <div style="display:flex; gap:8px; margin-top:14px;">
+          <button onclick="closeModal()" style="flex:1; padding:11px; border:1px solid var(--border-tertiary); background:var(--bg-secondary); border-radius:10px; font-family:inherit;">닫기</button>
+          ${pend ? `<button onclick="closeModal(); SYNC.tries = 0; saveData(true);" style="flex:2; padding:11px; border:none; background:var(--accent-tab, #3D8168); color:#fff; font-weight:700; border-radius:10px; font-family:inherit;">지금 다시 저장</button>` : ''}
+        </div>
+      </div>
+    </div>`;
+  modal.classList.add('show');
 }
 
 function saveLocal() {
@@ -1326,9 +1464,13 @@ async function refreshFromCloudIfStale() {
     if (!cloud || cloud.__empty) return;
     const cloudAt = Number(cloud.updatedAt) || 0;
     const mineAt = Number(window._lastSavedAt) || 0;
-    if (cloudAt > mineAt) {
+    const cv = Number(cloud.dataVersion) || 0;
+    const newer = cv ? cv > (Number(window._dataVersion) || 0) : cloudAt > mineAt;
+    if (newer && readPending()) { adoptCloud(cloud, 'conflict'); return; }
+    if (newer) {
       applyData(cloud);
       saveLocal();
+      window._dataVersion = cv;
       window._lastSavedAt = cloudAt; // 이 시점까지는 반영됨
       if (typeof render === 'function') { try { render(); } catch (e) {} }
       console.log('🔄 다른 기기 변경분 반영됨');
@@ -34139,13 +34281,30 @@ function initAuth() {
       window._cloudLoadPending = true; // 🔧 로드 끝날 때까지 저장 차단
       try {
         const cloudData = await loadFromFirebase(user.uid);
+        const pend = readPending();
+        const local = pend ? loadLocal() : null;
         if (cloudData && cloudData.__empty) {
           window._cloudLoadPending = false;
+          if (pend && local) { applyData(local); setTimeout(() => saveData(true), 1500); }
         } else if (cloudData) {
-          applyData(cloudData);
-          window._lastSavedAt = Number(cloudData.updatedAt) || Date.now(); // 🔧 이 시점까지 클라우드와 동일
-          window._cloudLoadPending = false;
-          saveLocal();
+          const cv = Number(cloudData.dataVersion) || 0;
+          if (pend && local && cv === Number(pend.base)) {
+            // 지난번에 저장 못 한 변경이 이 기기에 있고, 그 사이 서버는 그대로 → 이 기기 것을 살려 다시 저장
+            applyData(local);
+            window._dataVersion = cv;
+            window._cloudLoadPending = false;
+            setSync('pending', 'network');
+            setTimeout(() => saveData(true), 1500);
+          } else {
+            // 서버가 더 최신 → 서버 것을 쓰고, 이 기기에만 있던 변경은 보관본으로
+            if (pend && local) rescueLocal('startup', local);
+            clearPending();
+            applyData(cloudData);
+            window._dataVersion = cv;
+            window._lastSavedAt = Number(cloudData.updatedAt) || Date.now(); // 🔧 이 시점까지 클라우드와 동일
+            window._cloudLoadPending = false;
+            saveLocal();
+          }
         } else {
           window._cloudLoadPending = false;
         }
