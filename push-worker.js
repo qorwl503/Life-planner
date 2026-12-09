@@ -40,7 +40,7 @@
 // CORS 헤더를 만들 때 쓰려고 이번 요청의 env 를 잠깐 들고 있는다.
 // ALLOWED_ORIGIN 은 배포마다 고정된 값이라, 요청이 겹쳐도 결과가 달라지지 않는다.
 // 배포가 실제로 반영됐는지 주소창에서 확인하려고 둔다. 코드를 고칠 때마다 올린다.
-const WORKER_VERSION = '2026-12-09.1';
+const WORKER_VERSION = '2026-12-09.2';
 const ROUTE_LIST = ['/push/subscribe', '/push/unsubscribe', '/push/test', '/push/send',
   '/push/plan', '/push/status', '/relay/workout', '/relay/expense', '/relay/ping', '/widget', '/version', '/keys/status', '/keys/issue', '/keys/revoke', '/account/delete', '/widget/todo', '/holidays', '/backup/now', '/backup/list', '/backup/get'];
 
@@ -1293,14 +1293,15 @@ async function backupNow(env, uid) {
   const res = await fetch('https://firestore.googleapis.com/v1/projects/' + env.FIREBASE_PROJECT_ID
     + '/databases/(default)/documents/users/' + encodeURIComponent(uid), { headers: { Authorization: 'Bearer ' + token } });
   if (!res.ok) throw new Error('읽기 실패 ' + res.status);
-  const docText = await res.text();
-  if (docText.length < 50) throw new Error('데이터가 비어 있어요');   // 빈 것을 백업으로 덮지 않는다
+  // 무료 요금제는 한 번에 쓸 수 있는 계산 시간이 아주 짧다(약 10ms).
+  //   그래서 글자로 바꾸는 일(base64·JSON)을 하지 않고, 받은 바이트를 그대로 암호화해 바이너리로 저장한다.
+  const plain = new Uint8Array(await res.arrayBuffer());
+  if (plain.length < 50) throw new Error('데이터가 비어 있어요');   // 빈 것을 백업으로 덮지 않는다
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await backupCryptoKey(env), enc(docText)));
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await backupCryptoKey(env), plain);
   const date = kstNow().date;
-  const meta = { at: Date.now(), bytes: docText.length };
-  await env.PUSH_KV.put(bkKey(uid, date), JSON.stringify({ v: 1, iv: b64url(iv), ct: b64url(ct) }),
-    { expirationTtl: BACKUP_DAYS * 86400, metadata: meta });
+  const meta = { v: 2, at: Date.now(), bytes: plain.length, iv: b64url(iv) };
+  await env.PUSH_KV.put(bkKey(uid, date), ct, { expirationTtl: BACKUP_DAYS * 86400, metadata: meta });
   await env.PUSH_KV.put('bklast:' + uid, date);
   return { date, ...meta };
 }
@@ -1335,11 +1336,12 @@ async function handleBackup(request, env, url) {
   if (op === 'get') {
     const date = String(body.date || '');
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return json({ error: '날짜가 이상해요' }, 400);
-    const raw = await env.PUSH_KV.get(bkKey(uid, date));
-    if (!raw) return json({ error: '그날 백업이 없어요' }, 404);
-    const b = JSON.parse(raw);
-    const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64urlDecode(b.iv) }, await backupCryptoKey(env), b64urlDecode(b.ct));
-    return json({ ok: true, date, firestoreDoc: JSON.parse(new TextDecoder().decode(pt)) });
+    const got = await env.PUSH_KV.getWithMetadata(bkKey(uid, date), { type: 'arrayBuffer' });
+    if (!got || !got.value || !got.metadata || !got.metadata.iv) return json({ error: '그날 백업이 없어요' }, 404);
+    const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64urlDecode(got.metadata.iv) }, await backupCryptoKey(env), got.value);
+    // 풀어낸 바이트를 그대로 돌려준다 (다시 JSON 으로 읽고 쓰는 계산을 아낀다) — Firestore 문서 형식
+    return new Response(pt, { headers: { 'Content-Type': 'application/json; charset=utf-8',
+      'Content-Disposition': 'attachment; filename="myplanner-backup-' + date + '.json"', ...cors(ENV) } });
   }
   return json({ error: '모르는 요청이에요' }, 404);
 }
