@@ -1210,11 +1210,13 @@ async function cloudWrite(payload) {
   const { doc, setDoc, db } = window._fb;
   const base = Number(window._dataVersion) || 0;
   markPending(base);                 // 앱이 중간에 꺼져도 '저장 못 한 변경 있음' 이 남게
-  window._lastAttempt = { base, updatedAt: payload.updatedAt };   // 서버엔 저장됐는데 응답만 잃은 경우를 가려내려고
+  // 저장마다 고유 번호 — 서버엔 저장됐는데 응답만 잃은 경우를 정확히 가려낸다 (시각은 기기끼리 겹칠 수 있다)
+  const mutationId = (crypto.randomUUID ? crypto.randomUUID() : Date.now() + '-' + Math.random().toString(36).slice(2));
+  window._lastAttempt = { base, mutationId };
   setSync('saving');
   const slow = setTimeout(() => { if (SYNC.state === 'saving') setSync('pending', 'network'); }, 8000);
   try {
-    await setDoc(doc(db, 'users', currentUser.uid), { ...payload, dataVersion: base + 1 });
+    await setDoc(doc(db, 'users', currentUser.uid), { ...payload, dataVersion: base + 1, mutationId });
     clearTimeout(slow);
     window._dataVersion = base + 1;
     window._lastSavedAt = Date.now(); // 🔧 다른 기기 변경 감지 기준
@@ -1241,7 +1243,7 @@ async function handleSaveError(e) {
       const snap = await getDoc(doc(db, 'users', currentUser.uid));
       const cv = snap.exists() ? (Number(snap.data().dataVersion) || 0) : 0;
       const la = window._lastAttempt;
-      if (snap.exists() && la && cv === la.base + 1 && Number(snap.data().updatedAt) === Number(la.updatedAt)) {
+      if (snap.exists() && la && cv === la.base + 1 && snap.data().mutationId === la.mutationId) {
         // 지난번 내 저장은 사실 서버에 들어가 있었다 (응답만 잃음) → 성공으로 처리, 보관본 만들지 않음
         window._dataVersion = cv;
         window._lastSavedAt = Date.now();
@@ -1315,6 +1317,7 @@ function downloadJson(name, obj) {
   setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
 }
 function downloadRescue(i) {
+  if (!confirm('보관본 파일에는 할 일·가계부·자산·운동 같은 개인 정보가 암호화되지 않은 채 들어 있어요. 안전한 곳에만 보관하고, 다른 사람에게 보내지 마세요. 내려받을까요?')) return;
   const r = readRescues()[i];
   if (r) downloadJson('myplanner-보관본-' + new Date(r.at).toISOString().slice(0, 16).replace(/[:T]/g, '') + '.json', r.data);
 }
