@@ -5864,7 +5864,7 @@ function lifeApplyOps(ops, before) {
   let changed = false;
   const find = (arr, id) => arr.find(x => String(x.id) === String(id));
   const norm = (v) => (v === undefined || (v && typeof v === 'object' && !Array.isArray(v) && !Object.keys(v).length)) ? null : v;
-  const same = (cur, key) => !(key in bmap) || JSON.stringify(norm(cur)) === JSON.stringify(norm(bmap[key]));
+  const same = (cur, key) => !(key in bmap) || aiStable(norm(cur)) === aiStable(norm(bmap[key]));   // 서버는 칸 순서가 달라서 순서 무시하고 비교
   for (const op of (Array.isArray(ops) ? ops : [])) {
     if (!op || typeof op !== 'object') continue;
     const T = op.type;
