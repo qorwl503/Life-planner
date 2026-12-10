@@ -24,7 +24,7 @@
     deleteUser, reauthenticateWithCredential, EmailAuthProvider
   } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
   import {
-    getFirestore, doc, setDoc, getDoc, deleteDoc, collection, getDocs, enableIndexedDbPersistence
+    getFirestore, doc, setDoc, getDoc, deleteDoc, collection, getDocs, query, where, orderBy, limit, enableIndexedDbPersistence
   } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 
 const firebaseConfig = {
@@ -59,7 +59,7 @@ const firebaseConfig = {
     auth, db, signInWithEmailAndPassword, createUserWithEmailAndPassword,
     signOut, onAuthStateChanged, sendPasswordResetEmail,
     deleteUser, reauthenticateWithCredential, EmailAuthProvider,
-    doc, setDoc, getDoc, deleteDoc, collection, getDocs
+    doc, setDoc, getDoc, deleteDoc, collection, getDocs, query, where, orderBy, limit
   };
 
   // Firebase 준비 완료 알림
@@ -1539,6 +1539,254 @@ async function serverBackupRestore(date) {
   }
 }
 
+// ====== 🤖 AI 연결 (ChatGPT 등 MCP) ======
+//   AI 가 바꾼 것은 서버가 users/{uid}/mcpChanges 에 한 건씩 남긴다 (무엇을·이전값·이후값).
+//   앱은 안 본 변경을 알려 주고, 되돌리기는 일반 저장 경로(버전+1)로 처리한다.
+//   'AI 연결 끄기' = users/{uid}/config/mcp.enabled=false → 서버가 매 요청마다 확인해 바로 막는다.
+const MCP_SERVER = 'https://myplanner-mcp.qorwl503.workers.dev';
+const AI_WHO = { chatgpt: 'ChatGPT', assistant: 'AI 비서' };
+function aiWho(v) { return AI_WHO[v] || 'AI'; }
+function aiStable(v) {
+  if (v === undefined) return 'null';
+  if (v === null || typeof v !== 'object') return JSON.stringify(v);
+  if (Array.isArray(v)) return '[' + v.map(aiStable).join(',') + ']';
+  return '{' + Object.keys(v).filter(k => v[k] !== undefined).sort().map(k => JSON.stringify(k) + ':' + aiStable(v[k])).join(',') + '}';
+}
+function aiSame(a, b) { return aiStable(a) === aiStable(b); }
+function aiWhen(ms) {
+  const d = new Date(Number(ms) || 0);
+  return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+function aiChangeRef(id) {
+  const { db, doc } = window._fb;
+  return doc(db, 'users', currentUser.uid, 'mcpChanges', id);
+}
+async function aiMark(ids, extra) {
+  const { setDoc } = window._fb;
+  for (const id of ids) {
+    try { await setDoc(aiChangeRef(id), { seen: true, ...(extra || {}) }, { merge: true }); } catch (e) { console.warn('AI 변경 표시 실패:', e.message); }
+  }
+}
+
+// 안 본 AI 변경 확인 → 앱 데이터를 최신으로 당겨 오고, 아래쪽에 알림 띠를 띄운다
+let _aiCheckAt = 0;
+async function checkAiChanges(force) {
+  if (!currentUser || !window._fb || window._cloudLoadPending) return;
+  if (!force && Date.now() - _aiCheckAt < 60 * 1000) return;
+  _aiCheckAt = Date.now();
+  try {
+    const { db, collection, getDocs, query, where, limit } = window._fb;
+    const snap = await getDocs(query(collection(db, 'users', currentUser.uid, 'mcpChanges'), where('seen', '==', false), limit(20)));
+    const list = snap.docs.map(d => ({ id: d.id, ...d.data() })).filter(c => !c.undone).sort((a, b) => (b.at || 0) - (a.at || 0));
+    window._aiUnseen = list;
+    if (!list.length) { hideAiBar(); return; }
+    const maxV = Math.max(...list.map(c => Number(c.dataVersion) || 0));
+    if (maxV > (Number(window._dataVersion) || 0)) { _lastCloudCheckAt = 0; await refreshFromCloudIfStale(); }
+    showAiBar(list);
+  } catch (e) { console.warn('AI 변경 확인 실패:', e.message); }
+}
+
+function hideAiBar() { const el = document.getElementById('ai-change-bar'); if (el) el.remove(); }
+function showAiBar(list) {
+  hideAiBar();
+  const c = list[0];
+  const one = list.length === 1;
+  const el = document.createElement('div');
+  el.id = 'ai-change-bar';
+  el.style.cssText = 'position:fixed;left:12px;right:12px;bottom:calc(env(safe-area-inset-bottom) + 84px);z-index:9000;max-width:520px;margin:0 auto;'
+    + 'background:var(--bg-primary);border:1px solid var(--border-secondary, #ccc);border-radius:14px;box-shadow:0 6px 24px rgba(0,0,0,.18);padding:11px 12px;font-size:12.5px;';
+  el.innerHTML = `
+    <div style="display:flex; align-items:flex-start; gap:8px;">
+      <span style="font-size:18px; line-height:1.2;">🤖</span>
+      <div style="flex:1; min-width:0;">
+        <div style="font-weight:700;">${escapeHTML(aiWho(c.via))}가 ${one ? '바꿨어요' : list.length + '건을 바꿨어요'}</div>
+        <div style="color:var(--text-secondary); margin-top:2px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHTML(c.summary || '')}${one ? '' : ' 외 ' + (list.length - 1) + '건'}</div>
+      </div>
+    </div>
+    <div style="display:flex; gap:6px; margin-top:9px;">
+      ${one ? `<button onclick="aiUndo('${escapeHTML(c.id)}')" style="flex:1; padding:8px; border:1px solid var(--border-tertiary); background:var(--bg-secondary); border-radius:9px; font-family:inherit; font-size:12.5px;">되돌리기</button>` : ''}
+      <button onclick="openAiChanges()" style="flex:1; padding:8px; border:1px solid var(--border-tertiary); background:var(--bg-secondary); border-radius:9px; font-family:inherit; font-size:12.5px;">${one ? '자세히' : '목록 보기'}</button>
+      <button onclick="aiAck()" style="flex:1; padding:8px; border:none; background:var(--accent-tab, #3D8168); color:#fff; font-weight:700; border-radius:9px; font-family:inherit; font-size:12.5px;">확인</button>
+    </div>`;
+  document.body.appendChild(el);
+}
+async function aiAck() {
+  const ids = (window._aiUnseen || []).map(c => c.id);
+  hideAiBar();
+  window._aiUnseen = [];
+  await aiMark(ids);
+}
+
+// 되돌리기 — 그 사이 내가 또 고쳤으면 한 번 더 묻는다. 저장은 평소처럼(버전+1)
+function aiUndoPlan(c) {
+  const t = c.target || {};
+  const before = c.before === undefined ? null : c.before;
+  const after = c.after === undefined ? null : c.after;
+  if (t.kind === 'todo') {
+    const i = todos.findIndex(x => String(x.id) === String(t.id));
+    if (before === null) {
+      if (i < 0) return { gone: true };
+      return { changed: !aiSame(todos[i], after), run: () => { todos.splice(i, 1); } };
+    }
+    if (i < 0) return { error: '그 할 일이 이미 지워져서 되돌릴 수 없어요' };
+    return { changed: !aiSame(todos[i], after), run: () => { todos[i] = before; } };
+  }
+  if (t.kind === 'expense') {
+    const ex = (budget && budget.expenses) || [];
+    const i = ex.findIndex(x => String(x.id) === String(t.id));
+    if (i < 0) return { gone: true };
+    return { changed: !aiSame(ex[i], after), run: () => { ex.splice(i, 1); } };
+  }
+  if (t.kind === 'workout') {
+    const cur = workoutLog[t.date];
+    if (cur === undefined && after !== null) return { gone: true };
+    return { changed: !aiSame(cur, after), run: () => { if (before === null) delete workoutLog[t.date]; else workoutLog[t.date] = before; } };
+  }
+  if (t.kind === 'sleep') {
+    if (!settings.condition || typeof settings.condition !== 'object') settings.condition = {};
+    const day = settings.condition[t.date] || {};
+    return { changed: !aiSame(day.sleep, after), run: () => {
+      const d2 = settings.condition[t.date] = { ...(settings.condition[t.date] || {}) };
+      if (before === null) delete d2.sleep; else d2.sleep = before;
+    } };
+  }
+  if (t.kind === 'goal') {
+    if (!settings.monthlyGoals) settings.monthlyGoals = {};
+    const list = Array.isArray(settings.monthlyGoals[t.period]) ? settings.monthlyGoals[t.period] : [];
+    const i = list.findIndex(g => String(g.id) === String(t.id));
+    if (before === null) {
+      if (i < 0) return { gone: true };
+      return { changed: !aiSame(list[i], after), run: () => { list.splice(i, 1); settings.monthlyGoals[t.period] = list; } };
+    }
+    if (i < 0) return { error: '그 목표가 이미 지워져서 되돌릴 수 없어요' };
+    return { changed: !aiSame(list[i], after), run: () => { list[i] = before; settings.monthlyGoals[t.period] = list; } };
+  }
+  return { error: '이 변경은 되돌리기를 지원하지 않아요' };
+}
+
+async function aiUndo(id) {
+  try {
+    const { getDoc } = window._fb;
+    const snap = await getDoc(aiChangeRef(id));
+    if (!snap.exists()) { showToast('변경 기록을 찾지 못했어요'); return; }
+    const c = { id, ...snap.data() };
+    if (c.undone) { showToast('이미 되돌린 변경이에요'); return; }
+    // AI 가 쓴 최신 내용부터 당겨 온다 (안 그러면 되돌릴 대상이 화면에 없을 수 있다)
+    if ((Number(c.dataVersion) || 0) > (Number(window._dataVersion) || 0)) { _lastCloudCheckAt = 0; await refreshFromCloudIfStale(); }
+    const p = aiUndoPlan(c);
+    if (p.error) { showToast(p.error); return; }
+    if (p.gone) {
+      showToast('이미 지워져 있어서 따로 되돌릴 게 없어요');
+      await aiMark([id], { undone: true, undoneAt: Date.now() });
+    } else {
+      if (p.changed && !confirm(`'${c.summary}'\n\n그 뒤에 이 항목을 직접 고친 것 같아요. 되돌리면 그 수정도 함께 사라져요. 되돌릴까요?`)) return;
+      p.run();
+      saveData(true);
+      try { render(); } catch (e) {}
+      await aiMark([id], { undone: true, undoneAt: Date.now() });
+      showToast('↩️ 되돌렸어요: ' + (c.summary || ''));
+    }
+    window._aiUnseen = (window._aiUnseen || []).filter(x => x.id !== id);
+    if (window._aiUnseen.length) showAiBar(window._aiUnseen); else hideAiBar();
+    if (document.getElementById('ai-changes-list')) openAiChanges();
+  } catch (e) { showToast('되돌리기 실패: ' + e.message); }
+}
+
+async function openAiChanges() {
+  hideAiBar();
+  modal.innerHTML = `<div class="modal"><div class="modal-handle"></div><div style="padding:18px 16px 20px;">
+    <h3 style="margin:0 0 6px; font-size:16px;">🤖 AI가 바꾼 기록</h3><div style="font-size:12.5px; color:var(--text-tertiary);">불러오는 중…</div></div></div>`;
+  modal.classList.add('show');
+  let list = [], err = '';
+  try {
+    const { db, collection, getDocs, query, orderBy, limit } = window._fb;
+    const snap = await getDocs(query(collection(db, 'users', currentUser.uid, 'mcpChanges'), orderBy('at', 'desc'), limit(40)));
+    list = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+  } catch (e) { err = e.message; }
+  modal.innerHTML = `<div class="modal"><div class="modal-handle"></div><div style="padding:18px 16px 20px;">
+    <h3 style="margin:0 0 6px; font-size:16px;">🤖 AI가 바꾼 기록</h3>
+    <div style="font-size:12px; color:var(--text-secondary); line-height:1.7; margin-bottom:10px;">ChatGPT 같은 AI가 넣거나 고친 것만 보여요 (최근 40건). 잘못 들어간 건 되돌리기를 누르세요.</div>
+    ${err ? `<div style="padding:10px 12px; border-radius:10px; background:var(--bg-warning); color:var(--text-warning); font-size:12.5px; margin-bottom:10px;">${escapeHTML(err)}</div>` : ''}
+    <div id="ai-changes-list" style="max-height:52vh; overflow:auto;">
+    ${list.map(c => `
+      <div style="display:flex; align-items:center; gap:6px; padding:8px 10px; border:0.5px solid var(--border-tertiary); border-radius:9px; margin-bottom:6px; font-size:12px;${c.undone ? ' opacity:.55;' : ''}">
+        <span style="flex:1; min-width:0;"><b>${escapeHTML(c.summary || '')}</b><br><span style="color:var(--text-tertiary);">${aiWhen(c.at)} · ${escapeHTML(aiWho(c.via))}${c.undone ? ' · 되돌림' : ''}</span></span>
+        ${c.undone ? '' : `<button onclick="aiUndo('${escapeHTML(c.id)}')" style="padding:5px 8px; border:1px solid var(--border-tertiary); background:var(--bg-secondary); border-radius:7px; font-size:11.5px; font-family:inherit; flex-shrink:0;">되돌리기</button>`}
+      </div>`).join('') || (err ? '' : '<div style="font-size:12px; color:var(--text-tertiary);">아직 AI가 바꾼 게 없어요</div>')}
+    </div>
+    <button onclick="closeModal()" style="width:100%; margin-top:12px; padding:11px; border:1px solid var(--border-tertiary); background:var(--bg-secondary); border-radius:10px; font-family:inherit;">닫기</button>
+  </div></div>`;
+  const unseen = list.filter(c => !c.seen).map(c => c.id);
+  if (unseen.length) { window._aiUnseen = []; aiMark(unseen); }
+}
+
+// 설정 > AI 연결 — 끄기 스위치 + 연결된 앱 목록·끊기
+async function mcpApi(path, body) {
+  const token = await currentUser.getIdToken();
+  const res = await fetch(MCP_SERVER + path, {
+    method: 'POST',
+    headers: { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body || {}),
+  });
+  const d = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(d.error || ('서버 응답 ' + res.status));
+  return d;
+}
+async function openAiSettings() {
+  if (!currentUser || !window._fb) { showToast('로그인 후 쓸 수 있어요'); return; }
+  modal.innerHTML = `<div class="modal"><div class="modal-handle"></div><div style="padding:18px 16px 20px;">
+    <h3 style="margin:0 0 6px; font-size:16px;">🤖 AI 연결</h3><div style="font-size:12.5px; color:var(--text-tertiary);">불러오는 중…</div></div></div>`;
+  modal.classList.add('show');
+  let enabled = true, conns = null, connErr = '';
+  try {
+    const { db, doc, getDoc } = window._fb;
+    const s = await getDoc(doc(db, 'users', currentUser.uid, 'config', 'mcp'));
+    enabled = !(s.exists() && s.data().enabled === false);
+  } catch (e) { console.warn(e); }
+  try { const d = await mcpApi('/app/connections'); conns = d.connections || []; if (!d.allowed) connErr = '이 계정은 아직 AI 연결이 허용되지 않았어요'; }
+  catch (e) { connErr = '연결 목록을 불러오지 못했어요 (' + e.message + ')'; }
+  const btn = 'padding:5px 9px; border:1px solid var(--border-tertiary); background:var(--bg-secondary); border-radius:7px; font-size:11.5px; font-family:inherit; flex-shrink:0;';
+  modal.innerHTML = `<div class="modal"><div class="modal-handle"></div><div style="padding:18px 16px 20px;">
+    <h3 style="margin:0 0 6px; font-size:16px;">🤖 AI 연결</h3>
+    <div style="font-size:12px; color:var(--text-secondary); line-height:1.7; margin-bottom:12px;">
+      ChatGPT 같은 AI에게 "내일 3시 치과 넣어줘"라고 하면 바로 기록돼요.<br>
+      · 되는 것: 할 일·일정, 지출, 운동, 수면, 목표 조회·기록<br>
+      · 안 되는 것: <b>삭제</b>, 자산 종목·계좌, 건강검진, 백업·설정
+    </div>
+    <div style="display:flex; align-items:center; gap:10px; padding:12px; border:0.5px solid var(--border-tertiary); border-radius:11px; margin-bottom:12px;">
+      <div style="flex:1;"><div style="font-size:13px; font-weight:700;">AI가 기록할 수 있게 허용</div>
+        <div style="font-size:11px; color:var(--text-tertiary); margin-top:2px;">${enabled ? '켜짐 — 연결된 AI가 조회·기록할 수 있어요' : '꺼짐 — 모든 AI 요청을 바로 막아요'}</div></div>
+      <button onclick="setAiEnabled(${enabled ? 'false' : 'true'})" style="padding:8px 14px; border:none; border-radius:999px; font-family:inherit; font-weight:700; font-size:12.5px; ${enabled ? 'background:var(--accent-tab, #3D8168); color:#fff;' : 'background:var(--bg-secondary); color:var(--text-secondary); border:1px solid var(--border-tertiary);'}">${enabled ? '켜짐' : '꺼짐'}</button>
+    </div>
+    <div style="font-size:12.5px; font-weight:700; margin:4px 0 6px;">연결된 AI</div>
+    ${connErr ? `<div style="padding:9px 11px; border-radius:9px; background:var(--bg-warning); color:var(--text-warning); font-size:12px; margin-bottom:8px;">${escapeHTML(connErr)}</div>` : ''}
+    ${conns ? (conns.map(c => `
+      <div style="display:flex; align-items:center; gap:6px; padding:8px 10px; border:0.5px solid var(--border-tertiary); border-radius:9px; margin-bottom:6px; font-size:12px;">
+        <span style="flex:1; min-width:0;"><b>${escapeHTML(c.client || '알 수 없는 앱')}</b><br><span style="color:var(--text-tertiary);">${c.profile === 'chatgpt' ? '조회·기록·목표 수정' : '조회·기록 (목표 수정 불가)'} · ${aiWhen((c.createdAt || 0) * (c.createdAt < 1e12 ? 1000 : 1))} 연결</span></span>
+        <button onclick="aiRevoke('${escapeHTML(c.id)}')" style="${btn}">연결 끊기</button>
+      </div>`).join('') || '<div style="font-size:12px; color:var(--text-tertiary); margin-bottom:6px;">연결된 AI가 없어요</div>') : ''}
+    ${conns && conns.length > 1 ? `<button onclick="aiRevoke(null)" style="width:100%; padding:9px; border:1px solid var(--border-tertiary); background:var(--bg-secondary); border-radius:9px; font-family:inherit; font-size:12px; margin-bottom:6px;">모두 끊기</button>` : ''}
+    <button onclick="openAiChanges()" style="width:100%; margin-top:6px; padding:11px; border:1px solid var(--border-tertiary); background:var(--bg-secondary); border-radius:10px; font-family:inherit;">AI가 바꾼 기록 보기</button>
+    <button onclick="closeModal()" style="width:100%; margin-top:8px; padding:11px; border:1px solid var(--border-tertiary); background:var(--bg-secondary); border-radius:10px; font-family:inherit;">닫기</button>
+  </div></div>`;
+}
+async function setAiEnabled(on) {
+  try {
+    const { db, doc, setDoc } = window._fb;
+    await setDoc(doc(db, 'users', currentUser.uid, 'config', 'mcp'), { enabled: !!on, at: Date.now() });
+    showToast(on ? '🤖 AI 연결을 켰어요' : '⛔ AI 연결을 껐어요 — 지금부터 AI 요청은 모두 막혀요');
+    openAiSettings();
+  } catch (e) { showToast('바꾸지 못했어요: ' + e.message); }
+}
+async function aiRevoke(id) {
+  if (!confirm(id ? '이 AI 연결을 끊을까요?\n다시 쓰려면 그 AI에서 새로 연결(로그인)해야 해요.' : '연결된 AI를 모두 끊을까요?')) return;
+  try {
+    await mcpApi('/app/revoke', id ? { id } : { all: true });
+    showToast('🔌 연결을 끊었어요');
+    openAiSettings();
+  } catch (e) { showToast('끊지 못했어요: ' + e.message); }
+}
+
 function saveLocal() {
   const payload = { todos, budget, workoutLog, assets, settings, userChannels, economySites, challenges, watchlist };
   try {
@@ -1672,7 +1920,7 @@ async function refreshFromCloudIfStale() {
   } catch (e) { console.warn('클라우드 최신 확인 실패:', e.message); }
 }
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible') refreshFromCloudIfStale();
+  if (document.visibilityState === 'visible') { refreshFromCloudIfStale(); checkAiChanges(); }
 });
 
 // ====== 초기 데이터 ======
@@ -32280,6 +32528,18 @@ function openSettingsModal() {
       </button>
       <input type="file" id="backup-restore-input" accept="application/json,.json" style="display:none;" onchange="importBackup(this)" />
 
+      <!-- 🤖 AI 연결 -->
+      <button onclick="openAiSettings()" style="width:100%; padding:14px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); border-radius:var(--radius-md); cursor:pointer; font-family:inherit; text-align:left; margin-bottom:10px;">
+        <div style="display:flex; align-items:center; gap:10px;">
+          <span style="font-size:20px;">🤖</span>
+          <div style="flex:1;">
+            <div style="font-size:13px; font-weight:600;">AI 연결 (ChatGPT)</div>
+            <div style="font-size:11px; color:var(--text-tertiary); margin-top:1px;">켜기·끄기 · 연결된 AI · AI가 바꾼 기록</div>
+          </div>
+          <i class="ti ti-chevron-right" style="color:var(--text-tertiary);"></i>
+        </div>
+      </button>
+
       <!-- ☁️ 서버 자동 백업 -->
       <button onclick="openServerBackups()" style="width:100%; padding:14px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); border-radius:var(--radius-md); cursor:pointer; font-family:inherit; text-align:left; margin-bottom:10px;">
         <div style="display:flex; align-items:center; gap:10px;">
@@ -34544,6 +34804,7 @@ function initAuth() {
         if (location.hash === '#backup') { try { history.replaceState(null, '', location.pathname); } catch (e) {} openServerBackups(); }
         else checkBackupHealth();
       }, 4000);
+      setTimeout(() => checkAiChanges(true), 3000);   // 🤖 AI 가 바꾼 것 알림
 
       // localStorage에서 AI 캐시 복원 (즉시 표시용)
       try {
