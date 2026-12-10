@@ -1304,6 +1304,10 @@ function ledgerDiff(list) {
   for (const [id, b] of base) if (!now.has(id)) out.push({ op: 'delete', eid: id, before: JSON.parse(b), after: null });
   return { out, next: now };
 }
+// 아직 서버에 못 남긴 이력 — 기기에 보관했다가 다음 저장 때 다시 보낸다 (조용히 버리지 않는다)
+const LEDGER_Q_KEY = 'mp_ledger_q_v1';
+function ledgerQueue() { try { const q = JSON.parse(localStorage.getItem(LEDGER_Q_KEY) || '[]'); return Array.isArray(q) ? q : []; } catch (e) { return []; } }
+function setLedgerQueue(q) { try { if (q.length) localStorage.setItem(LEDGER_Q_KEY, JSON.stringify(q)); else localStorage.removeItem(LEDGER_Q_KEY); } catch (e) {} }
 function ledgerDevice() {
   try {
     let d = localStorage.getItem('mp_dev_id');
@@ -1324,6 +1328,12 @@ async function openLedgerLog(eid) {
     const q = eid != null ? query(col, where('eid', '==', String(eid))) : query(col, orderBy('at', 'desc'), limit(60));
     const snap = await getDocs(q);
     snap.forEach(d => rows.push({ _id: d.id, ...d.data() }));
+    // AI(ChatGPT·미니뚕)가 바꾼 가계부는 서버가 mcpChanges 에 따로 남긴다 → 같이 보여 준다
+    try {
+      const ai = await getDocs(query(collection(db, 'users', currentUser.uid, 'mcpChanges'), orderBy('at', 'desc'), limit(40)));
+      ai.forEach(d => { const x = d.data(); if (x && x.target && x.target.kind === 'expense' && (eid == null || String(x.target.id) === String(eid)))
+        rows.push({ _id: d.id, op: 'ai', eid: String(x.target.id), before: x.before || null, after: x.after || null, at: x.at, summary: x.summary, via: x.via, undone: x.undone }); });
+    } catch (e) { /* AI 기록을 못 읽어도 가계부 이력은 보여 준다 */ }
     rows.sort((a, b) => (Number(b.at) || 0) - (Number(a.at) || 0));
   } catch (e) {
     modal.querySelector('.modal div div:last-child').textContent = '이력을 불러오지 못했어요 (' + String((e && e.code) || e).slice(0, 40) + ')';
@@ -1332,17 +1342,20 @@ async function openLedgerLog(eid) {
   window._ledgerRows = rows;
   const fmt = (t) => { const d = new Date(Number(t) || 0); return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
   const one = (x) => x ? `${escapeHTML(x.dateKey || '')} ${escapeHTML(x.memo || x.cat || '')} ${x.type === 'income' ? '+' : ''}${Number(x.amt || 0).toLocaleString()}원` : '';
-  const OP = { create: '➕ 추가', update: '✏️ 수정', delete: '🗑️ 삭제', bulk: '📦 한꺼번에' };
+  const OP = { create: '➕ 추가', update: '✏️ 수정', delete: '🗑️ 삭제', bulk: '📦 한꺼번에', ai: '🤖 AI' };
+  const qn = ledgerQueue().length;
   const have = new Set((budget.expenses || []).map(e => String(e.id)));
   const btn = 'padding:5px 9px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); border-radius:7px; font-size:11px; font-family:inherit;';
   modal.innerHTML = `<div class="modal"><div class="modal-handle"></div><div style="padding:18px 16px 20px;">
     <h3 style="margin:0 0 4px; font-size:16px;">🧾 가계부 변경 이력${eid != null ? ' · 이 항목' : ''}</h3>
     <div style="font-size:11.5px; color:var(--text-tertiary); margin-bottom:10px;">저장할 때마다 바뀐 내용이 남아요. 이력은 고치거나 지울 수 없어요.</div>
+    ${qn ? `<div style="padding:9px 11px; border-radius:9px; background:var(--bg-warning); color:var(--text-warning); font-size:12px; margin-bottom:10px;">⏳ 아직 서버에 못 남긴 이력 ${qn}건이 이 기기에 보관돼 있어요. 다음 저장 때 다시 보내요 (가계부 내용은 이미 저장됐어요)</div>` : ''}
     ${rows.length ? rows.map((r, i) => `<div style="padding:8px 10px; border:0.5px solid var(--border-tertiary); border-radius:9px; margin-bottom:6px; font-size:12px;">
       <div style="display:flex; justify-content:space-between; gap:6px;"><b>${OP[r.op] || escapeHTML(String(r.op))}</b><span style="color:var(--text-tertiary); font-size:11px;">${fmt(r.at)}</span></div>
       ${r.op === 'bulk' ? `<div style="color:var(--text-secondary);">${Number(r.after && r.after.count) || 0}건 (추가 ${Number(r.after && r.after.create) || 0} · 수정 ${Number(r.after && r.after.update) || 0} · 삭제 ${Number(r.after && r.after.delete) || 0})</div>` : ''}
       ${r.op === 'update' ? `<div style="color:var(--text-tertiary); text-decoration:line-through;">${one(r.before)}</div><div>${one(r.after)}</div>` : ''}
       ${r.op === 'create' ? `<div>${one(r.after)}</div>` : ''}
+      ${r.op === 'ai' ? `<div>${escapeHTML(r.summary || one(r.after))}${r.undone ? ' <span style="color:var(--text-tertiary);">(되돌림)</span>' : ''}</div>` : ''}
       ${r.op === 'delete' ? `<div>${one(r.before)}</div>${!have.has(String(r.eid)) ? `<button onclick="ledgerRestore(${i})" style="${btn} margin-top:5px;">↩️ 되살리기</button>` : ''}` : ''}
       ${r.op === 'update' && have.has(String(r.eid)) ? `<button onclick="ledgerRestore(${i})" style="${btn} margin-top:5px;">↩️ 이전 값으로</button>` : ''}
     </div>`).join('') : '<div style="font-size:12px; color:var(--text-tertiary);">아직 남은 이력이 없어요. 이 기능을 켠 뒤의 변경부터 쌓여요.</div>'}
@@ -1356,8 +1369,13 @@ function ledgerRestore(i) {
   const idx = list.findIndex(e => String(e.id) === String(r.eid));
   if (r.op === 'delete') {
     if (idx >= 0) { showToast('이미 가계부에 있어요'); return; }
-    if (!confirm(`${one2(r.before)}\n\n이 항목을 되살릴까요?`)) return;
+    // 같은 저장에서 함께 지워진 '이 결제의 취소'도 같이 되살린다 (원결제만 살아나면 합계가 틀어진다)
+    const kids = (window._ledgerRows || []).filter(x => x.op === 'delete' && x.ver === r.ver && x.before
+      && x.before.cancelOf != null && String(x.before.cancelOf) === String(r.eid) && !list.some(e => String(e.id) === String(x.eid)));
+    if (!confirm(`${one2(r.before)}\n\n이 항목을 되살릴까요?${kids.length ? `\n함께 지워진 취소 ${kids.length}건도 같이 되살려요.` : ''}`)) return;
+    // 되살린 원결제를 이미 다른 환불이 가리키고 있으면(그 사이 새로 이은 취소) 남은 금액을 넘지 않는지 본다
     list.push(r.before);
+    kids.forEach(k => { if (cancelRemaining(r.before) >= Number(k.before.amt)) list.push(k.before); });
   } else if (r.op === 'update') {
     if (idx < 0) { showToast('지금 가계부에 없는 항목이에요'); return; }
     if (JSON.stringify(list[idx]) !== JSON.stringify(r.after)
@@ -1383,38 +1401,42 @@ async function cloudWrite(payload) {
   setSync('saving');
   const slow = setTimeout(() => { if (SYNC.state === 'saving') setSync('pending', 'network'); }, 8000);
   try {
-    const diff = window._ledgerOff ? null : ledgerDiff(payload && payload.budget && payload.budget.expenses);
-    window._lastAttempt.ledgerNext = diff ? diff.next : null;
-    if (diff && diff.out.length) {
+    // 이번 저장에서 바뀐 것 + 지난번에 못 남긴 것(대기열). 한 번에 LEDGER_LOG_MAX 건까지만 — 나머지는 대기열에 두고 바로 이어서 저장
+    const diff = ledgerDiff(payload && payload.budget && payload.budget.expenses);
+    const at0 = Date.now();
+    const fresh = diff ? diff.out.map((r, i) => ({ ...r, at: at0 + i })) : [];
+    const pending = ledgerQueue().concat(fresh);
+    const nowRows = pending.slice(0, LEDGER_LOG_MAX), later = pending.slice(LEDGER_LOG_MAX);
+    const mainDoc = doc(db, 'users', currentUser.uid);
+    let logged = false;
+    if (nowRows.length && !window._ledgerOff) {
       const { writeBatch, collection } = window._fb;
       const batch = writeBatch(db);
-      batch.set(doc(db, 'users', currentUser.uid), { ...payload, dataVersion: base + 1, mutationId });
-      const at = Date.now(), dev = ledgerDevice();
-      const rows = diff.out.length > LEDGER_LOG_MAX
-        ? [{ op: 'bulk', eid: '', before: null, after: { count: diff.out.length,
-             create: diff.out.filter(x => x.op === 'create').length, update: diff.out.filter(x => x.op === 'update').length,
-             delete: diff.out.filter(x => x.op === 'delete').length } }]
-        : diff.out;
-      rows.forEach((r, i) => {
-        batch.set(doc(collection(db, 'users', currentUser.uid, 'ledgerLog')),
-          { op: r.op, eid: r.eid, before: r.before, after: r.after, at: at + i, ver: base + 1, dev, mid: mutationId });
-      });
+      batch.set(mainDoc, { ...payload, dataVersion: base + 1, mutationId });
+      const dev = ledgerDevice();
+      nowRows.forEach(r => batch.set(doc(collection(db, 'users', currentUser.uid, 'ledgerLog')),
+        { op: r.op, eid: r.eid, before: r.before, after: r.after, at: Number(r.at) || at0, ver: base + 1, dev, mid: mutationId }));
+      window._lastAttempt.queueIfSaved = later;      // 응답만 잃었을 때도 대기열을 맞게 정리하려고
       try {
         await batch.commit();
+        logged = true;
       } catch (e) {
-        // 이력 규칙 때문에 막힌 거라면 저장 자체는 살린다 (이번 실행 동안 이력 끄기) — 버전 충돌이면 아래에서 똑같이 실패해 원래 처리로 간다
-        if (String((e && e.code) || '') === 'permission-denied' && !window._ledgerOff) {
-          console.warn('가계부 이력 저장이 막혀 이력 없이 저장합니다:', e && e.message);
-          window._ledgerOff = true;
-          window._lastAttempt.ledgerNext = null;
-          await setDoc(doc(db, 'users', currentUser.uid), { ...payload, dataVersion: base + 1, mutationId });
-        } else throw e;
+        // 이력 쪽 규칙에 막힌 경우에만: 가계부 저장은 살리고, 이력은 기기에 보관해 '이력 대기'로 표시 → 다음에 다시 보낸다
+        //   (버전 충돌이면 아래 저장도 똑같이 실패해 원래 충돌 처리로 간다)
+        if (String((e && e.code) || '') !== 'permission-denied') throw e;
+        console.warn('가계부 이력이 막혀 기기에 보관합니다:', e && e.message);
+        window._ledgerOff = true;   // 이번 실행 동안은 다시 시도하지 않는다 (앱을 다시 켜면 다시 보낸다)
+        window._lastAttempt.queueIfSaved = pending;
+        await setDoc(mainDoc, { ...payload, dataVersion: base + 1, mutationId });
       }
     } else {
-      await setDoc(doc(db, 'users', currentUser.uid), { ...payload, dataVersion: base + 1, mutationId });
+      window._lastAttempt.queueIfSaved = pending;
+      await setDoc(mainDoc, { ...payload, dataVersion: base + 1, mutationId });
     }
-    if (window._lastAttempt.ledgerNext) window._ledgerBase = window._lastAttempt.ledgerNext;
-    else if (window._ledgerOff) setLedgerBase(payload && payload.budget && payload.budget.expenses);
+    // 저장 성공 — 이력 비교 기준을 지금 서버 상태로, 못 남긴 이력은 대기열로
+    setLedgerQueue(logged ? later : pending);
+    if (diff) window._ledgerBase = diff.next; else setLedgerBase(payload && payload.budget && payload.budget.expenses);
+    if (logged && later.length) setTimeout(() => saveData(true), 1200);   // 남은 이력 이어서 보내기
     clearTimeout(slow);
     window._dataVersion = base + 1;
     window._lastSavedAt = Date.now(); // 🔧 다른 기기 변경 감지 기준
@@ -1444,6 +1466,7 @@ async function handleSaveError(e) {
       if (snap.exists() && la && cv === la.base + 1 && snap.data().mutationId === la.mutationId) {
         // 지난번 내 저장은 사실 서버에 들어가 있었다 (응답만 잃음) → 성공으로 처리, 보관본 만들지 않음
         setLedgerBase(snap.data().budget && snap.data().budget.expenses);
+        if (Array.isArray(la.queueIfSaved)) setLedgerQueue(la.queueIfSaved);
         window._dataVersion = cv;
         window._lastSavedAt = Date.now();
         clearPending();
