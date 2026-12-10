@@ -107,12 +107,12 @@ async function userIdToken(env, uid, profile) {
   })));
   const key = await crypto.subtle.importKey('pkcs8', pemToDer(sa.private_key), { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['sign']);
   const sig = new Uint8Array(await crypto.subtle.sign('RSASSA-PKCS1-v1_5', key, enc(head + '.' + body)));
-  const res = await fetch('https://identitytoolkit.googleapis.com/v1/accounts:signInWithCustomToken?key=' + encodeURIComponent(env.MCP_SERVER_KEY), {
+  const res = await fetch('https://identitytoolkit.googleapis.com/v1/accounts:signInWithCustomToken?key=' + encodeURIComponent(String(env.MCP_SERVER_KEY || '').trim()), {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ token: head + '.' + body + '.' + b64url(sig), returnSecureToken: true }),
   });
   const d = await res.json().catch(() => ({}));
-  if (!res.ok || !d.idToken) throw new Error('출입증 발급 실패 (' + res.status + ')');
+  if (!res.ok || !d.idToken) throw new Error('출입증 발급 실패 (' + res.status + (d.error && d.error.message ? ' ' + String(d.error.message).replace(/[^A-Z_ :]/g, '').slice(0, 60) : '') + ')');
   ID_TOKENS.set(uid + '|' + profile, { token: d.idToken, until: Date.now() + 50 * 60 * 1000 });
   return d.idToken;
 }
@@ -786,7 +786,7 @@ const AuthUi = {
         const consent = await oauth.beginConsent(req);
         consent.headers.set('Content-Type', 'text/html; charset=utf-8');
         consent.headers.set('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self' https://identitytoolkit.googleapis.com; frame-ancestors 'none'; form-action 'none'; base-uri 'none'");
-        consent.headers.set('Referrer-Policy', 'no-referrer');
+        consent.headers.set('Referrer-Policy', 'strict-origin'); // 로그인 요청에 주소창(OAuth 값) 말고 출처만 보낸다 — 운영 웹 키의 리퍼러 제한 통과용
         consent.headers.set('Cache-Control', 'no-store');
         return new Response(consentPage(env, details, consent.handle), { headers: consent.headers });
       }
