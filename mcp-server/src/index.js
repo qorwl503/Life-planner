@@ -206,6 +206,7 @@ async function approvalReason(env, ctx, tool, args) {
   if (tool === 'add_expense' && over > 0 && Math.round(Number(args.amount)) >= over) {
     return `${over.toLocaleString('ko-KR')}원 이상 ${args.kind === 'income' ? '입금' : '지출'}`;
   }
+  if (tool === 'propose_life_changes') return '인생 계획은 항상 직접 확인';
   const burst = Number(cfg.burstMax) || BURST_MAX_DEFAULT;
   const n = await recentChangeCount(env, ctx.token, ctx.uid, Date.now() - 5 * 60 * 1000);
   if (n >= burst) return `5분 안에 ${n}건을 바꿔서 잠시 확인`;
@@ -342,7 +343,52 @@ const TOOLS_GOALS = [
   { name: 'update_goal', description: '목표 1개 수정: 진행 수치(cur), 달성 여부(done), 문구(text). 사용자가 명시적으로 요청했을 때만.', annotations: W,
     inputSchema: { type: 'object', required: ['period', 'goal_id'], properties: { period: { type: 'string' }, goal_id: { type: 'string' }, text: { type: 'string' }, cur: { type: 'number' }, done: { type: 'boolean' } } } },
 ];
-function toolsFor(profile) { return profile === 'chatgpt' ? [...TOOLS_READ, ...TOOLS_WRITE, ...TOOLS_GOALS] : [...TOOLS_READ, ...TOOLS_WRITE]; }
+// 🌟 인생 계획 — 읽기는 모두, 변경은 '제안'만 (항상 앱에서 승인해야 반영). 미니뚕은 버킷 완료 체크만 제안 가능
+const LIFE_OP_TYPES = ['vision', 'goal', 'year', 'year_item', 'habit', 'bucket', 'side'];
+const TOOLS_LIFE = [
+  { name: 'get_life_plan', description: '인생 계획 조회: 비전(최종 자산·은퇴 목표·가정값), 인생 목표, 연도별 계획(로드맵·5개년), 습관, 버킷리스트, AI·부업.',
+    inputSchema: { type: 'object', properties: {} } },
+  { name: 'propose_life_changes', description: '인생 계획 변경을 제안한다. 바로 바뀌지 않고 사용자가 앱에서 [승인]해야 반영된다. 항목 단위 ops 로 보낸다 (전체 덮어쓰기 없음). '
+      + 'type: vision{fields:{statement,assetGoal,retireAge,retireYear,needFund,livingCost,inflation,targetReturn,retireYears,annualSaving,assumed:[가정값 필드명]}} · '
+      + 'goal{id?,fields:{title,desc,icon,tier:final|mid,metric:netWorth|manual,target,cur}} · year{year,fields:{title,age,assetGoal,milestone}} · '
+      + 'year_item{year,id?,fields:{text,done}} · habit{id?,fields:{text,link:reading|workout|sleep|""}} · bucket{id?,fields:{text,cat,done}} · '
+      + 'side{id?,fields:{title,stage:idea|review|doing|done,revenue,note}}. 지우려면 id 와 remove:true. 금액은 원 단위 숫자. 확정이 아닌 수치는 vision.assumed 에 적는다.', annotations: W,
+    inputSchema: { type: 'object', required: ['ops'], properties: { note: { type: 'string' },
+      ops: { type: 'array', maxItems: 80, items: { type: 'object', required: ['type'], properties: { type: { type: 'string', enum: LIFE_OP_TYPES },
+        id: { type: 'string' }, year: { type: 'number' }, remove: { type: 'boolean' }, fields: { type: 'object' } } } } } } },
+];
+function toolsFor(profile) { return profile === 'chatgpt' ? [...TOOLS_READ, ...TOOLS_WRITE, ...TOOLS_GOALS, ...TOOLS_LIFE] : [...TOOLS_READ, ...TOOLS_WRITE, ...TOOLS_LIFE]; }
+
+const LIFE_NUM = (v, lo, hi) => { const n = Number(v); return Number.isFinite(n) && n >= lo && n <= hi ? Math.round(n * 100) / 100 : undefined; };
+const LIFE_VISION_KEYS = ['statement', 'assetGoal', 'retireAge', 'retireYear', 'needFund', 'livingCost', 'inflation', 'targetReturn', 'retireYears', 'annualSaving'];
+function lifeFields(type, f) {
+  f = f && typeof f === 'object' ? f : {};
+  const o = {};
+  const put = (k, v) => { if (v !== undefined) o[k] = v; };
+  if (type === 'vision') {
+    if ('statement' in f) put('statement', str(f.statement, 80));
+    for (const k of ['assetGoal', 'needFund', 'livingCost', 'annualSaving']) if (k in f) put(k, LIFE_NUM(f[k], 0, 1e13));
+    for (const [k, lo, hi] of [['retireAge', 20, 100], ['retireYear', 2000, 2100], ['inflation', 0, 30], ['targetReturn', -50, 100], ['retireYears', 0, 80]]) if (k in f) put(k, LIFE_NUM(f[k], lo, hi));
+    if (Array.isArray(f.assumed)) put('assumed', f.assumed.filter((k) => LIFE_VISION_KEYS.includes(k)).slice(0, 10));
+  } else if (type === 'goal') {
+    if ('title' in f) put('title', str(f.title, 40)); if ('desc' in f) put('desc', str(f.desc, 80)); if ('icon' in f) put('icon', str(f.icon, 4));
+    if ('tier' in f) put('tier', f.tier === 'final' ? 'final' : 'mid'); if ('metric' in f) put('metric', f.metric === 'netWorth' ? 'netWorth' : 'manual');
+    if ('target' in f) put('target', LIFE_NUM(f.target, 0, 1e13)); if ('cur' in f) put('cur', LIFE_NUM(f.cur, 0, 1e13));
+  } else if (type === 'year') {
+    if ('title' in f) put('title', str(f.title, 40)); if ('age' in f) put('age', LIFE_NUM(f.age, 0, 120));
+    if ('assetGoal' in f) put('assetGoal', LIFE_NUM(f.assetGoal, 0, 1e13)); if ('milestone' in f) put('milestone', !!f.milestone);
+  } else if (type === 'year_item') {
+    if ('text' in f) put('text', str(f.text, 80)); if ('done' in f) put('done', !!f.done);
+  } else if (type === 'habit') {
+    if ('text' in f) put('text', str(f.text, 60)); if ('link' in f) put('link', ['reading', 'workout', 'sleep'].includes(f.link) ? f.link : '');
+  } else if (type === 'bucket') {
+    if ('text' in f) put('text', str(f.text, 80)); if ('cat' in f) put('cat', str(f.cat, 12)); if ('done' in f) put('done', !!f.done);
+  } else if (type === 'side') {
+    if ('title' in f) put('title', str(f.title, 40)); if ('stage' in f) put('stage', ['idea', 'review', 'doing', 'done'].includes(f.stage) ? f.stage : 'idea');
+    if ('revenue' in f) put('revenue', LIFE_NUM(f.revenue, 0, 1e13)); if ('note' in f) put('note', str(f.note, 80));
+  }
+  return o;
+}
 
 function rangeArgs(a, defDays) {
   const to = DATE_RE.test(String(a.to || '')) ? a.to : kstToday();
@@ -514,6 +560,65 @@ async function callTool(env, ctx, name, a) {
       const old = data.settings && data.settings.condition && data.settings.condition[date] ? Number(data.settings.condition[date].sleep) || null : null;
       if (old === h) return { noop: true, summary: '이미 그렇게 기록돼 있어요' };
       return { fields: { settings: { condition: { [date]: { sleep: h } } } }, mask: [path], summary: `수면 기록: ${date} ${h}시간`, target: { kind: 'sleep', date }, before: old, after: h };
+    });
+  }
+  if (name === 'get_life_plan') {
+    const { data } = await fsGet(env, token, uid, [fpath('settings', 'life')]);
+    const L = (data.settings && data.settings.life) || {};
+    const { history, ...rest } = L;   // 되돌리기용 옛 상태는 주지 않는다
+    return { life: rest, note: '금액은 원 단위. vision.assumed 에 있는 값은 확정이 아닌 가정.' };
+  }
+  if (name === 'propose_life_changes') {
+    const raw = Array.isArray(a.ops) ? a.ops.slice(0, 80) : [];
+    if (!raw.length) throw new Error('바꿀 내용(ops)이 비어 있어요');
+    return writeChange(env, ctx, name, a, [fpath('settings', 'life')], (data) => {
+      const L = (data.settings && data.settings.life) || {};
+      const arr = (k) => (Array.isArray(L[k]) ? L[k] : []);
+      const ARR = { goal: 'goals', habit: 'habits', bucket: 'bucket', side: 'side' };
+      const ops = [], before = {}, counts = {};
+      for (const o of raw) {
+        if (!o || !LIFE_OP_TYPES.includes(o.type)) return { error: '모르는 항목 종류가 있어요: ' + str(o && o.type, 20) };
+        const T = o.type;
+        // 미니뚕 등 일반 비서: 이미 있는 버킷의 완료 체크만
+        if (ctx.profile !== 'chatgpt') {
+          const f = o.fields || {};
+          if (T !== 'bucket' || !o.id || o.remove || Object.keys(f).some((k) => k !== 'done')) return { error: '이 연결은 버킷리스트 완료 체크만 제안할 수 있어요' };
+        }
+        const fields = lifeFields(T, o.fields);
+        const op = { type: T };
+        if (T === 'vision') {
+          if (!Object.keys(fields).length) continue;
+          op.fields = fields; before.vision = L.vision || null;
+        } else if (T === 'year') {
+          const y = Math.round(Number(o.year)); if (!(y >= 2000 && y <= 2100)) return { error: '연도가 이상해요' };
+          op.year = y; if (o.remove) op.remove = true; else op.fields = fields;
+          before['year:' + y] = arr('years').find((x) => x.year === y) || null;
+        } else if (T === 'year_item') {
+          const y = Math.round(Number(o.year)); if (!(y >= 2000 && y <= 2100)) return { error: '연도가 이상해요' };
+          op.year = y; op.id = o.id ? str(o.id, 40) : 'i' + Date.now().toString(36) + crypto.randomUUID().slice(0, 6);
+          const Y = arr('years').find((x) => x.year === y);
+          const cur = Y && Array.isArray(Y.items) ? Y.items.find((x) => String(x.id) === op.id) : null;
+          if (o.remove) { if (!cur) return { error: '지울 항목을 찾지 못했어요' }; op.remove = true; } else { if (!cur && !fields.text) return { error: '새 항목은 text 가 필요해요' }; op.fields = fields; }
+          before['item:' + y + ':' + op.id] = cur || null;
+        } else {
+          const list = arr(ARR[T]);
+          op.id = o.id ? str(o.id, 40) : T[0] + Date.now().toString(36) + crypto.randomUUID().slice(0, 6);
+          const cur = list.find((x) => String(x.id) === op.id) || null;
+          if (o.remove) { if (!cur) return { error: '지울 항목을 찾지 못했어요' }; op.remove = true; }
+          else {
+            if (!cur && !(fields.title || fields.text)) return { error: '새 항목은 이름(title/text)이 필요해요' };
+            if (ctx.profile !== 'chatgpt' && !cur) return { error: '그 버킷리스트 항목을 찾지 못했어요' };
+            op.fields = fields;
+          }
+          before[T + ':' + op.id] = cur;
+        }
+        ops.push(op);
+        counts[T] = (counts[T] || 0) + 1;
+      }
+      if (!ops.length) return { error: '바꿀 내용이 없어요' };
+      const NAMES = { vision: '비전', goal: '인생 목표', year: '연도 계획', year_item: '연도별 할 일', habit: '습관', bucket: '버킷리스트', side: 'AI·부업' };
+      const summary = '인생 계획 변경 제안: ' + Object.entries(counts).map(([k, n]) => NAMES[k] + ' ' + n + '건').join(', ') + (a.note ? ' — ' + str(a.note, 60) : '');
+      return { fields: {}, mask: [], summary, target: { kind: 'life' }, before: { items: before }, after: { ops }, result: { ops: ops.length } };
     });
   }
   if (name === 'add_goal' || name === 'update_goal') {
