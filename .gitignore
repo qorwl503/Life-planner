@@ -14,3 +14,4 @@ native/ios/
 share/
 mcp-test/
 staging-dist/
+tools/*.local.js
