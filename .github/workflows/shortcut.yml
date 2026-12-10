@@ -1,0 +1,42 @@
+# ⚡ '결제 기록' 단축어 서명
+#
+# 아이폰은 서명 안 된 단축어 파일을 받아주지 않는다. 맥의 `shortcuts sign` 으로
+# 누구나 추가할 수 있게(--mode anyone) 서명해서 사이트(shortcuts/)에 올린다.
+# 파일 안에는 비밀이 없다 — 사람마다 다른 주소는 추가할 때 붙여넣는다.
+
+name: 단축어 서명
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'tools/shortcut/**'
+      - '.github/workflows/shortcut.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  sign:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 단축어 원본 만들기
+        run: python3 tools/shortcut/make_pay_shortcut.py pay-unsigned.shortcut
+
+      - name: 서명
+        run: |
+          mkdir -p shortcuts
+          shortcuts sign --mode anyone --input pay-unsigned.shortcut --output shortcuts/myplanner-pay.shortcut
+          ls -l shortcuts/
+
+      - name: 사이트에 올리기
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add shortcuts/myplanner-pay.shortcut
+          git commit -m "단축어 서명본 갱신 (자동)" || echo "바뀐 것 없음"
+          git push
