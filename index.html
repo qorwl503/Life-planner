@@ -1462,6 +1462,8 @@ async function checkBackupHealth(force) {
   } catch (e) { console.warn('백업 상태 확인 실패:', e.message); }
 }
 
+function bkKind(d) { return /-pre$/.test(d) ? '되돌리기 직전' : /-man$/.test(d) ? '직접 백업' : '자동'; }
+function bkLabel(d) { const m = String(d).match(/^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2})(\d{2}))?/); return m ? `${+m[2]}/${+m[3]}${m[4] ? ' ' + m[4] + ':' + m[5] : ''}` : d; }
 async function openServerBackups() {
   modal.innerHTML = `<div class="modal"><div class="modal-handle"></div><div style="padding:18px 16px 20px;">
     <h3 style="margin:0 0 6px; font-size:16px;">☁️ 서버 백업</h3>
@@ -1470,8 +1472,10 @@ async function openServerBackups() {
   let list = [];
   let err = '';
   try { await checkBackupHealth(true); list = (await backupApi('list')).backups || []; } catch (e) { err = e.message; }
-  const kind = (d) => /-pre$/.test(d) ? '되돌리기 직전' : /-man$/.test(d) ? '직접 백업' : '자동';
-  const label = (d) => { const m = d.match(/^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2})(\d{2}))?/); return m ? `${+m[2]}/${+m[3]}${m[4] ? ' ' + m[4] + ':' + m[5] : ''}` : d; };
+  // 서버 목록은 최대 1분 늦게 갱신된다 → 방금 만든 백업이 아직 없으면 직접 끼워 넣는다
+  (window._bkFresh || []).forEach(b => { if (!list.some(x => x.date === b.date)) list.push(b); });
+  list.sort((a, b) => b.date.localeCompare(a.date));
+  const kind = bkKind, label = bkLabel;
   modal.innerHTML = `<div class="modal"><div class="modal-handle"></div><div style="padding:18px 16px 20px;">
     <h3 style="margin:0 0 6px; font-size:16px;">☁️ 서버 백업</h3>
     <div style="font-size:12px; color:var(--text-secondary); line-height:1.7; margin-bottom:10px;">
@@ -1497,6 +1501,7 @@ async function serverBackupNow(btn) {
   try {
     if (readPending()) { saveData(true); await new Promise(r => setTimeout(r, 1500)); }   // 아직 서버에 안 간 변경부터
     const d = await backupApi('now');
+    (window._bkFresh = window._bkFresh || []).push({ date: d.date, bytes: d.bytes, at: d.at });
     showToast(`✅ 백업했어요 (${Math.round((d.bytes || 0) / 1024)}KB)`);
     openServerBackups();
   } catch (e) {
@@ -1519,15 +1524,16 @@ async function serverBackupDownload(date) {
 }
 
 async function serverBackupRestore(date) {
-  const ans = prompt(`${date} 백업으로 되돌릴까요?\n\n· 지금 데이터는 '되돌리기 직전' 백업으로 먼저 남겨요\n· 다른 기기도 다음에 열 때 이 내용으로 바뀌어요\n\n되돌리려면 '되돌리기'라고 입력하세요`);
+  const ans = prompt(`${bkLabel(date)} (${bkKind(date)}) 백업으로 되돌릴까요?\n\n· 지금 데이터는 '되돌리기 직전' 백업으로 먼저 남겨요\n· 다른 기기도 다음에 열 때 이 내용으로 바뀌어요\n\n되돌리려면 '되돌리기'라고 입력하세요`);
   if (ans === null) return;
   if (ans.trim() !== '되돌리기') { showToast('입력이 달라 취소했어요'); return; }
   try {
     const d = await backupApi('restore', { date, confirm: 'RESTORE' });
+    (window._bkFresh = window._bkFresh || []).push({ date: d.preBackup, bytes: 0 });
     closeModal();
     _lastCloudCheckAt = 0;
     await refreshFromCloudIfStale();
-    showToast(`⏪ ${date} 백업으로 되돌렸어요 (직전 상태는 ${d.preBackup} 로 남김)`);
+    showToast(`⏪ ${bkLabel(date)} 백업으로 되돌렸어요 · 직전 상태는 '되돌리기 직전'(${bkLabel(d.preBackup)})으로 남겨 뒀어요`);
   } catch (e) {
     showToast((e.status === 409 ? '⚠️ ' : '되돌리기 실패: ') + e.message);
   }
