@@ -471,7 +471,7 @@ async function callTool(env, ctx, name, a) {
     const income = a.kind === 'income';
     const date = dateArg(a.date);
     const row = { id: Date.now() + Math.random(), dateKey: date, amt, cat: EXP_CATS.includes(a.category) ? a.category : '기타', memo: str(a.memo, 60),
-      type: income ? 'income' : 'expense', fromAI: ctx.profile };
+      type: income ? 'income' : 'expense', fromAI: ctx.profile, src: 'ai' };
     return writeChange(env, ctx, name, a.allow_duplicate ? { ...a, n: crypto.randomUUID() } : a, [], () => ({
       fields: {}, mask: [], transforms: [{ fieldPath: 'budget.expenses', appendMissingElements: { values: [toFs(row)] } }],
       summary: `${income ? '입금' : '지출'} 기록: ${date} ${row.cat} ${amt.toLocaleString('ko-KR')}원${row.memo ? ' (' + row.memo + ')' : ''}`,

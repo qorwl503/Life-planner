@@ -13192,6 +13192,8 @@ function renderMoney() {
         💬 문자 자동 연동
       </button>
     </div>
+    ${suspectCancelRows().length ? `<button onclick="openSuspectRows()" style="width:100%; margin:-4px 0 12px; padding:10px; border:0.5px solid var(--border-tertiary); background:var(--bg-secondary); color:var(--text-secondary); border-radius:10px; font-size:12px; font-weight:700; font-family:inherit;">🔎 확인이 필요한 결제 ${suspectCancelRows().length}건 (취소·거절 문자였을 수 있어요)</button>` : ''}
+    ${(budget.pendingCancels || []).length ? `<button onclick="openPendingCancels()" style="width:100%; margin:-4px 0 12px; padding:10px; border:1px solid var(--text-warning); background:var(--bg-warning); color:var(--text-warning); border-radius:10px; font-size:12px; font-weight:700; font-family:inherit;">↩️ 취소 확인 대기 ${(budget.pendingCancels || []).length}건 — 원래 결제를 골라 주세요</button>` : ''}
     <!-- ⚡ 결제 알림 뒷면 톡톡: 2026-12-10 사용자 요청으로 잠시 숨김 (단축어 직접 만들기가 번거로움).
          지금은 미니뚕·ChatGPT 에 캡처를 보내 기록한다. 나중에 보강할 때 다시 연다 — 코드·서버는 그대로 둔다. -->
     <button onclick="openShotExpenseGuide()" style="display:none; width:100%; margin:-4px 0 12px; padding:10px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); color:var(--text-secondary); border-radius:10px; font-size:11.5px; font-weight:700; cursor:pointer; font-family:inherit;">
@@ -18627,6 +18629,7 @@ function saveExpenseEdit(id) {
   const newCat = document.getElementById('edit-cat')?.value || e.cat;
 
   if (!newAmt) { showToast('금액을 입력해주세요'); return; }
+  if (newAmt < cancelledSoFar(e)) { showToast(`이미 ${cancelledSoFar(e).toLocaleString()}원이 취소돼 있어서 그보다 작게 고칠 수 없어요`); return; }
 
   e.amt = newAmt;
   e.cat = newCat;
@@ -18663,6 +18666,13 @@ function saveExpenseEdit(id) {
 function deleteExpense(id) {
   const e = budget.expenses.find(x => x.id === id);
   if (!e) return;
+  // 이 결제에 이어진 취소가 있으면 같이 지워야 합계가 맞는다 (취소만 남으면 입금처럼 빠져 버린다)
+  const linkedCancels = budget.expenses.filter(x => x.cancelOf != null && String(x.cancelOf) === String(e.id));
+  if (linkedCancels.length) {
+    const sum = linkedCancels.reduce((n, x) => n + (Number(x.amt) || 0), 0);
+    if (!confirm(`이 결제에 이어진 취소 ${linkedCancels.length}건(${sum.toLocaleString()}원)도 함께 지워져요. 계속할까요?`)) return;
+    budget.expenses = budget.expenses.filter(x => !linkedCancels.includes(x));
+  }
 
   // 🔧 1순위: 이 지출과 정확히 연결된 매수기록(lot)이 있으면 그 lot만 정밀 삭제
   //    (예전 이름 매칭 방식은 자동매수·캡처 lot이 있는 자산까지 통째로 지울 수 있었음)
@@ -21073,8 +21083,12 @@ function parseExpenseText(text) {
   const amount = Number(amtMatch[1].replace(/,/g, ''));
   if (!amount || amount < 100) return null;
 
+  // 거절·실패한 결제는 돈이 안 나갔다 → 기록하지 않는다
+  if (/승인\s*거절|거절|승인\s*실패|결제\s*실패|한도\s*초과|잔액\s*부족/.test(t)) return null;
+  // 결제 취소 — 원래 결제와 짝지어 '환불'로 넣는다 (예전엔 지출로 한 번 더 들어갔다)
+  const isCancel = /취소/.test(t) && !/취소\s*불가/.test(t);
   // 입금/출금 구분
-  const isIncome = /입금|급여|월급|이체받|환급|환불/i.test(t);
+  const isIncome = isCancel || /입금|급여|월급|이체받|환급|환불/i.test(t);
 
   // 가맹점/메모 추출 — 흔한 패턴들
   let store = '';
@@ -21118,7 +21132,8 @@ function parseExpenseText(text) {
   // 카테고리 추측 (가맹점 키워드 기반)
   const category = guessExpenseCategoryFromText(store + ' ' + t);
 
-  return { amount, store: store || '', dateKey, isIncome, category };
+  if (isCancel) store = store.replace(/^(승인|매입|결제|거래)?\s*취소\s*/, '').replace(/\s*(승인|매입|결제|거래)?\s*취소$/, '').trim();
+  return { amount, store: store || '', dateKey, isIncome, category, isCancel };
 }
 
 // 가맹점·텍스트에서 카테고리 추측
@@ -21175,6 +21190,155 @@ function expenseFromSms(raw) {
   const parsed = parseExpenseText(String(raw || ''));
   if (!parsed) return null;
   return parsed;
+}
+
+// ===== ↩️ 결제 취소 ↔ 원래 결제 짝짓기 (4단계, 2026-12-10) =====
+// 취소는 '환불 입금'으로 넣고 cancelOf 에 원래 결제 id 를 남긴다.
+//   입금은 이미 생활비에서 빠지므로(livingAmount) 합계 계산은 그대로 맞는다.
+//   · 원결제에서 이미 취소된 금액을 빼고 남은 만큼만 취소할 수 있다 (부분·여러 번 취소 지원, 넘치면 안 됨)
+//   · 짝이 딱 하나로 정해질 때만 자동으로 잇는다. 없거나 여럿이면 '취소 확인 대기'에 두고 사람이 고른다
+const CANCEL_DAYS = 120;
+function normStore(x) {
+  return String(x || '').replace(/\([^)]*\)|\[[^\]]*\]|㈜|주식회사|\s+/g, '').replace(/(승인|매입|결제|거래)?취소/g, '').toLowerCase();
+}
+function cancelledSoFar(orig) {
+  return (budget.expenses || []).filter(x => x && x.cancelOf != null && String(x.cancelOf) === String(orig.id))
+    .reduce((n, x) => n + (Number(x.amt) || 0), 0);
+}
+function cancelRemaining(orig) { return (Number(orig.amt) || 0) - cancelledSoFar(orig); }
+function cancelCandidates(c, loose) {
+  const amt = Number(c.amount) || 0;
+  const day = String(c.dateKey || todayKey());
+  const from = new Date(new Date(day + 'T00:00:00').getTime() - CANCEL_DAYS * 86400000);
+  const fromKey = from.getFullYear() + '-' + String(from.getMonth() + 1).padStart(2, '0') + '-' + String(from.getDate()).padStart(2, '0');
+  const ns = normStore(c.store);
+  return (budget.expenses || []).filter(e => {
+    if (!isSpendRow(e) || e.cancelOf != null) return false;
+    const d = String(e.dateKey || '');
+    if (!d || d > day || d < fromKey) return false;
+    if (cancelRemaining(e) < amt) return false;          // 남은 금액보다 많이 취소할 수 없다
+    if (loose) return true;
+    const ne = normStore(e.memo);
+    if (ns && ne) return ne.includes(ns) || ns.includes(ne);
+    return !ns && Number(e.amt) === amt;                  // 가맹점을 모르면 금액이 똑같은 것만
+  }).sort((a, b) => String(b.dateKey).localeCompare(String(a.dateKey)));
+}
+function pickCancelMatch(c) {
+  const cands = cancelCandidates(c);
+  const exact = cands.filter(e => Number(e.amt) === Number(c.amount));
+  if (exact.length === 1) return exact[0];
+  if (exact.length === 0 && cands.length === 1) return cands[0];   // 부분 취소
+  return null;
+}
+function cancelEntry(orig, c) {
+  const dateKey = c.dateKey || todayKey();
+  return { id: Date.now() + Math.random(), dateKey, date: Number(dateKey.slice(8, 10)), amt: Number(c.amount),
+    cat: '환불', memo: ((orig && orig.memo) || c.store || '결제') + ' 취소', type: 'income',
+    cancelOf: orig ? orig.id : null, src: c.src || 'sms' };
+}
+function ledgerAddCancel(c) {
+  if (!budget.expenses) budget.expenses = [];
+  const amt = Number(c.amount) || 0;
+  if (!(amt > 0)) return false;
+  // 같은 취소가 두 번 들어오지 않게 (이미 이어진 것·대기 중인 것)
+  const dup = budget.expenses.some(x => x.cancelOf != null && Number(x.amt) === amt && x.dateKey === (c.dateKey || todayKey())
+      && normStore(x.memo).includes(normStore(c.store)))
+    || (budget.pendingCancels || []).some(p => Number(p.amount) === amt && p.dateKey === (c.dateKey || todayKey()) && normStore(p.store) === normStore(c.store));
+  if (dup) return false;
+  const orig = pickCancelMatch(c);
+  if (orig) { budget.expenses.push(cancelEntry(orig, c)); return true; }
+  budget.pendingCancels = budget.pendingCancels || [];
+  budget.pendingCancels.push({ id: 'pc' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+    amount: amt, store: String(c.store || '').slice(0, 40), dateKey: c.dateKey || todayKey(), src: c.src || 'sms', at: Date.now() });
+  return true;
+}
+// 🔎 예전 버그로 '취소·거절' 문자가 지출로 들어갔을 수 있는 건 — 자동으로 고치지 않고 사람이 본다
+function suspectCancelRows() {
+  return (budget.expenses || []).filter(e => isSpendRow(e) && !e.reviewedOk && e.cancelOf == null
+    && /취소|거절|한도\s*초과|잔액\s*부족/.test(String(e.memo || '')));
+}
+function openSuspectRows() {
+  const list = suspectCancelRows();
+  if (!list.length) { closeModal(); return; }
+  const btn = 'flex:1; padding:7px 8px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); border-radius:8px; font-size:11.5px; font-family:inherit;';
+  modal.innerHTML = `<div class="modal"><div class="modal-handle"></div><div style="padding:18px 16px 20px;">
+    <h3 style="margin:0 0 6px; font-size:16px;">🔎 확인이 필요한 결제 ${list.length}건</h3>
+    <div style="font-size:12px; color:var(--text-tertiary); margin-bottom:10px;">예전엔 카드 '취소·거절' 문자도 지출로 들어갔어요. 아래 건이 실제로 쓴 돈인지 봐 주세요. 아무것도 저절로 바뀌지 않아요.</div>
+    ${list.slice(0, 30).map(e => { const id = String(e.id).replace(/[^0-9a-zA-Z_.-]/g, ''); return `<div style="padding:9px 10px; border:0.5px solid var(--border-tertiary); border-radius:10px; margin-bottom:8px;">
+      <div style="font-size:12.5px; font-weight:700;">${escapeHTML(e.dateKey || '')} · ${escapeHTML(e.memo || '')} · ${Number(e.amt).toLocaleString()}원</div>
+      <div style="display:flex; gap:6px; margin-top:7px;">
+        <button onclick="fixSuspectRow('${id}', 'cancel')" style="${btn}">취소였어요</button>
+        <button onclick="fixSuspectRow('${id}', 'declined')" style="${btn}">거절(안 나감)</button>
+        <button onclick="fixSuspectRow('${id}', 'ok')" style="${btn}">맞는 지출</button>
+      </div></div>`; }).join('')}
+    <button onclick="closeModal()" style="width:100%; padding:11px; border:1px solid var(--border-tertiary); background:var(--bg-secondary); border-radius:10px; font-family:inherit;">닫기</button>
+  </div></div>`;
+  modal.classList.add('show');
+}
+function fixSuspectRow(id, how) {
+  const e = (budget.expenses || []).find(x => String(x.id) === String(id));
+  if (!e) return;
+  if (how === 'ok') {
+    e.reviewedOk = true;
+  } else if (how === 'declined') {
+    if (!confirm(`${Number(e.amt).toLocaleString()}원 '${e.memo || ''}'을(를) 지울까요?\n거절돼서 실제로 나가지 않은 돈이면 지우는 게 맞아요.`)) return;
+    budget.expenses = budget.expenses.filter(x => x !== e);
+  } else {
+    // 잘못 들어간 '지출'을 빼고, 같은 내용의 취소로 다시 넣는다 (원결제와 짝지어지면 잇고, 아니면 확인 대기)
+    budget.expenses = budget.expenses.filter(x => x !== e);
+    const store = String(e.memo || '').replace(/(승인|매입|결제|거래)?\s*취소/g, '').trim();
+    ledgerAddCancel({ amount: Number(e.amt), store, dateKey: e.dateKey, src: e.src || 'sms' });
+  }
+  saveData();
+  showToast(how === 'ok' ? '그대로 둘게요' : how === 'declined' ? '지웠어요' : '취소로 바꿨어요');
+  if (suspectCancelRows().length) openSuspectRows(); else closeModal();
+  try { renderMoney(); } catch (err) {}
+}
+
+// 대기 중인 취소를 사람이 정리: origId 로 잇기 / 'none' 원결제 없이 환불로 / 'drop' 버리기
+function resolvePendingCancel(pid, how) {
+  const list = budget.pendingCancels || [];
+  const p = list.find(x => x.id === pid);
+  if (!p) return;
+  if (how === 'drop') {
+    if (!confirm(`${Number(p.amount).toLocaleString()}원 취소 알림을 버릴까요?\n가계부에는 아무것도 바뀌지 않아요.`)) return;
+  } else if (how === 'none') {
+    budget.expenses.push(cancelEntry(null, { ...p }));
+  } else {
+    const orig = (budget.expenses || []).find(e => String(e.id) === String(how));
+    if (!orig) { showToast('원래 결제를 찾지 못했어요'); return; }
+    if (cancelRemaining(orig) < Number(p.amount)) { showToast('원래 결제에서 남은 금액보다 많이 취소할 수 없어요'); return; }
+    budget.expenses.push(cancelEntry(orig, { ...p }));
+  }
+  budget.pendingCancels = list.filter(x => x.id !== pid);
+  saveData();
+  showToast(how === 'drop' ? '버렸어요' : '취소를 기록했어요');
+  if ((budget.pendingCancels || []).length) openPendingCancels(); else closeModal();
+  try { renderMoney(); } catch (e) {}
+}
+function openPendingCancels() {
+  const list = budget.pendingCancels || [];
+  if (!list.length) { closeModal(); return; }
+  const btn = 'padding:7px 10px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); border-radius:8px; font-size:11.5px; font-family:inherit; text-align:left;';
+  modal.innerHTML = `<div class="modal"><div class="modal-handle"></div><div style="padding:18px 16px 20px;">
+    <h3 style="margin:0 0 6px; font-size:16px;">↩️ 취소 확인 대기 ${list.length}건</h3>
+    <div style="font-size:12px; color:var(--text-tertiary); margin-bottom:10px;">어느 결제의 취소인지 딱 하나로 정해지지 않아 기다리고 있어요. 원래 결제를 골라 주세요.</div>
+    ${list.map(p => {
+      let cands = cancelCandidates({ amount: p.amount, store: p.store, dateKey: p.dateKey });
+      if (!cands.length) cands = cancelCandidates({ amount: p.amount, store: p.store, dateKey: p.dateKey }, true);
+      return `<div style="padding:10px; border:0.5px solid var(--border-tertiary); border-radius:10px; margin-bottom:10px;">
+        <div style="font-size:13px; font-weight:700;">${escapeHTML(p.dateKey)} · ${escapeHTML(p.store || '가맹점 모름')} · ${Number(p.amount).toLocaleString()}원 취소</div>
+        <div style="display:flex; flex-direction:column; gap:5px; margin-top:8px;">
+          ${cands.slice(0, 6).map(e => `<button onclick="resolvePendingCancel('${p.id}', '${String(e.id).replace(/[^0-9a-zA-Z_.-]/g, '')}')" style="${btn}">${escapeHTML(e.dateKey)} ${escapeHTML(e.memo || e.cat || '')} ${Number(e.amt).toLocaleString()}원${cancelledSoFar(e) ? ' (이미 ' + cancelledSoFar(e).toLocaleString() + '원 취소됨)' : ''} → 이 결제의 취소</button>`).join('') || '<div style="font-size:11.5px; color:var(--text-tertiary);">최근 120일 안에 맞는 결제가 없어요</div>'}
+          <div style="display:flex; gap:6px;">
+            <button onclick="resolvePendingCancel('${p.id}', 'none')" style="${btn} flex:1; text-align:center;">원결제 없이 환불로 기록</button>
+            <button onclick="resolvePendingCancel('${p.id}', 'drop')" style="${btn} flex:1; text-align:center; color:var(--text-tertiary);">버리기</button>
+          </div>
+        </div></div>`;
+    }).join('')}
+    <button onclick="closeModal()" style="width:100%; padding:11px; border:1px solid var(--border-tertiary); background:var(--bg-secondary); border-radius:10px; font-family:inherit;">닫기</button>
+  </div></div>`;
+  modal.classList.add('show');
 }
 
 // 같은 날짜·금액·가맹점이 이미 있으면 두 번 넣지 않는다
@@ -21343,6 +21507,7 @@ function applyExpenseCapture() {
 
 function addParsedExpense(item) {
   if (!item || !(Number(item.amount) > 0)) return false;
+  if (item.isCancel) return ledgerAddCancel(item);
   if (isDuplicateExpense(item)) return false;
   if (!budget.expenses) budget.expenses = [];
   budget.expenses.push({
@@ -21353,6 +21518,7 @@ function addParsedExpense(item) {
     memo: item.store || '',
     type: item.isIncome ? 'income' : 'expense',
     fromSms: true,          // 문자로 들어온 건임을 표시 (나중에 구분·정리용)
+    src: item.src === 'shot' ? 'shot' : 'sms',
   });
   return true;
 }
@@ -21483,8 +21649,9 @@ function parseShotExpenses(text) {
     if (!/[0-9][0-9,]{2,}\s*원/.test(head)) continue;
     const near = [lines[i - 1] || '', line, lines[i + 1] || ''].join(' ');
     if (!SHOT_PAY.test(near)) continue;            // 결제 말이 없는 금액(광고·쿠폰)은 건너뛴다
-    if (/취소/.test(near)) continue;               // 취소는 자동으로 빼면 위험 — 손으로
-    const p = parseExpenseText(head);
+    // 취소 알림은 그 줄이나 바로 윗줄(알림 제목)에 '취소'가 있을 때만 — 옆 알림의 취소가 번지지 않게
+    const cancelHere = /취소/.test(line) || (/취소/.test(lines[i - 1] || '') && !/[0-9][0-9,]{2,}\s*원/.test(lines[i - 1] || ''));
+    const p = parseExpenseText(cancelHere ? head + ' 취소' : head.replace(/취소/g, ''));
     if (!p) continue;
     const cleanStore = (x) => String(x || '').replace(/\[[^\]]*\]|\([^)]*\)/g, ' ')
       .replace(/^(결제|사용|승인|일시불|체크|출금|완료|\s)+/g, '').replace(/\s*(결제|사용|승인)(완료)?$/, '').replace(/\s+/g, ' ').trim();
@@ -21496,7 +21663,8 @@ function parseShotExpenses(text) {
       if (m) p.store = cleanStore(m[1]);
     }
     if (!p.store) p.store = plain(lines[i + 1]) || plain(lines[i - 1]);
-    p.isIncome = /입금|환불|환급|이체받/.test(near) && !/출금|결제|승인/.test(near);
+    p.isCancel = cancelHere;
+    p.isIncome = cancelHere || (/입금|환불|환급|이체받/.test(near) && !/출금|결제|승인/.test(near));
     p.category = guessExpenseCategoryFromText(p.store + ' ' + near);
     p.cat = p.category;
     const k = p.dateKey + '|' + p.amount + '|' + p.store;
@@ -21738,6 +21906,7 @@ function applyClipboardExpense() {
     dateKey: dateKey,
     date: d,
     type: isIncome ? 'income' : 'expense',
+    src: 'clip',
   });
   saveData();
   closeModal();
@@ -22104,6 +22273,7 @@ function saveCardReviewItems() {
       dateKey: it.date,
       date: d,
       type: isIncome ? 'income' : 'expense',
+      src: 'capture',
     });
     added++;
     if (isIncome) addedIncome++;
@@ -22143,6 +22313,7 @@ function saveExpense() {
       dateKey: dateKeyVal,
       date: td,
       type: 'transfer',
+      src: 'manual',
     });
     saveData();
     showToast(`🔁 ${from} → ${to} ${amt.toLocaleString()}원`);
@@ -22162,6 +22333,7 @@ function saveExpense() {
       dateKey: dateKeyVal,
       date: d,
       type: 'income', // ← 수입 표시
+      src: 'manual',
     });
     saveData();
     showToast(`💵 입금 +${amt.toLocaleString()}원 저장됨`);
@@ -22183,6 +22355,7 @@ function saveExpense() {
     dateKey: dateKeyVal,
     date: d,
     type: 'expense',
+    src: 'manual',
   });
 
   // 투자 카테고리면 → 자산 자동 추가/업데이트
