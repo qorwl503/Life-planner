@@ -40,7 +40,7 @@
 // CORS 헤더를 만들 때 쓰려고 이번 요청의 env 를 잠깐 들고 있는다.
 // ALLOWED_ORIGIN 은 배포마다 고정된 값이라, 요청이 겹쳐도 결과가 달라지지 않는다.
 // 배포가 실제로 반영됐는지 주소창에서 확인하려고 둔다. 코드를 고칠 때마다 올린다.
-const WORKER_VERSION = '2026-12-10.2';
+const WORKER_VERSION = '2026-12-10.3';
 const ROUTE_LIST = ['/push/subscribe', '/push/unsubscribe', '/push/test', '/push/send',
   '/push/plan', '/push/status', '/relay/workout', '/relay/expense', '/relay/ping', '/widget', '/version', '/keys/status', '/keys/issue', '/keys/revoke', '/account/delete', '/widget/todo', '/holidays', '/backup/now', '/backup/list', '/backup/get', '/backup/restore'];
 
@@ -1343,12 +1343,22 @@ async function handleBackup(request, env, url) {
     const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64urlDecode(got.metadata.iv) }, await backupCryptoKey(env), got.value);
     const doc = JSON.parse(new TextDecoder().decode(pt));
     if (!doc || !doc.fields) return json({ error: '백업 내용이 이상해요' }, 500);
-    const res = await fetch(userDocUrl(env, uid), {
+    // 지금 서버의 버전을 읽고, '그 버전 그대로일 때만' +1 해서 복원한다 (사이에 다른 기기가 저장했으면 중단)
+    //   → 복원 뒤 옛 데이터를 가진 기기의 저장은 규칙(버전+1만 허용)에 막힌다
+    const curRes = await fetch(userDocUrl(env, uid) + '?mask.fieldPaths=dataVersion', { headers: { Authorization: 'Bearer ' + idToken } });
+    if (!curRes.ok) return json({ error: '지금 상태를 읽지 못했어요 (' + curRes.status + ')', preBackup: pre.date }, 502);
+    const cur = await curRes.json();
+    const curVer = Number(cur && cur.fields && cur.fields.dataVersion && cur.fields.dataVersion.integerValue) || 0;
+    const fields = { ...doc.fields, dataVersion: { integerValue: String(curVer + 1) } };
+    const res = await fetch(userDocUrl(env, uid) + '?currentDocument.updateTime=' + encodeURIComponent(cur.updateTime), {
       method: 'PATCH', headers: { Authorization: 'Bearer ' + idToken, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ fields: doc.fields }),
+      body: JSON.stringify({ fields }),
     });
+    if (res.status === 400 || res.status === 409 || res.status === 412) {
+      return json({ error: '복원하는 사이 다른 기기에서 저장이 있었어요. 다시 시도해 주세요', conflict: true, preBackup: pre.date }, 409);
+    }
     if (!res.ok) return json({ error: '복원 저장 실패 (' + res.status + ')', preBackup: pre.date }, 502);
-    return json({ ok: true, restored: date, preBackup: pre.date });
+    return json({ ok: true, restored: date, preBackup: pre.date, dataVersion: curVer + 1 });
   }
   if (op === 'list') {
     const out = [];
