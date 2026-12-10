@@ -611,8 +611,9 @@ async function callTool(env, ctx, name, a) {
     return { life: rest, note: '금액은 원 단위. vision.assumed 에 있는 값은 확정이 아닌 가정.' };
   }
   if (name === 'propose_life_changes') {
-    const raw = Array.isArray(a.ops) ? a.ops.slice(0, 80) : [];
+    const raw = Array.isArray(a.ops) ? a.ops : [];
     if (!raw.length) throw new Error('바꿀 내용(ops)이 비어 있어요');
+    if (raw.length > 80) throw new Error('한 번에 80건까지만 보낼 수 있어요 (' + raw.length + '건). 나눠서 보내 주세요');   // 몰래 잘라 버리지 않는다
     return writeChange(env, ctx, name, a, [fpath('settings', 'life')], (data) => {
       const L = (data.settings && data.settings.life) || {};
       const arr = (k) => (Array.isArray(L[k]) ? L[k] : []);
