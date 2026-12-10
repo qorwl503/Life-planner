@@ -32829,6 +32829,18 @@ function openSettingsModal() {
         </div>
       </button>
 
+      <!-- 📦 저장 상태·공간 -->
+      <button onclick="closeModal(); setTimeout(openSyncDetails, 250);" style="width:100%; padding:14px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); border-radius:var(--radius-md); cursor:pointer; font-family:inherit; text-align:left; margin-bottom:10px;">
+        <div style="display:flex; align-items:center; gap:10px;">
+          <span style="font-size:20px;">📦</span>
+          <div style="flex:1;">
+            <div style="font-size:13px; font-weight:600;">저장 상태·공간</div>
+            <div style="font-size:11px; color:var(--text-tertiary); margin-top:1px;">마지막 저장 · 공간 사용량 · 무엇이 공간을 쓰나요</div>
+          </div>
+          <i class="ti ti-chevron-right" style="color:var(--text-tertiary);"></i>
+        </div>
+      </button>
+
       <!-- ☁️ 서버 자동 백업 -->
       <button onclick="openServerBackups()" style="width:100%; padding:14px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); border-radius:var(--radius-md); cursor:pointer; font-family:inherit; text-align:left; margin-bottom:10px;">
         <div style="display:flex; align-items:center; gap:10px;">
