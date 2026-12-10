@@ -16,10 +16,12 @@ OUT = os.path.join(ROOT, 'staging-dist')
 PROD = {
     'project': 'life-planner-a03d2',
     'push': 'myplanner-push.qorwl503.workers.dev',
+    'mcp': 'myplanner-mcp.qorwl503.workers.dev',
 }
 STG = {
     'project': 'myplanner-staging',
     'push': 'myplanner-push-staging.qorwl503.workers.dev',
+    'mcp': 'myplanner-mcp-staging.qorwl503.workers.dev',
 }
 BANNER = ('<div id="staging-banner" style="position:fixed;top:0;left:0;right:0;z-index:2147483647;'
           'background:#B23A2E;color:#fff;font:700 11px/1.6 -apple-system,sans-serif;text-align:center;'
@@ -50,7 +52,7 @@ def main():
         fail('시험 설정 파일 내용이 이상해요 (시험 프로젝트가 아니거나 운영 키가 들어 있음)')
 
     # 운영 파일이 깨끗한지 먼저 본다 (시험 정보가 운영에 섞이면 안 된다)
-    for bad in ('myplanner-staging', STG['push']):
+    for bad in ('myplanner-staging', STG['push'], STG['mcp']):
         if bad in src:
             fail('운영 index.html 에 시험 정보가 들어 있어요: ' + bad)
 
@@ -61,13 +63,14 @@ def main():
     out = out[:m.start()] + STG['config'] + out[m.end():]
     out = out.replace(PROD['project'], STG['project'])
     out = out.replace(PROD['push'], STG['push'])
+    out = out.replace(PROD['mcp'], STG['mcp'])
     out = out.replace('<title>', '<title>[시험] ', 1)
     if '<body' not in out:
         fail('<body> 를 찾지 못했어요')
     out = re.sub(r'(<body[^>]*>)', lambda x: x.group(1) + BANNER, out, count=1)
 
     # 자동 검사 — 운영 연결 정보가 하나라도 남으면 실패
-    for bad in (PROD['apiKey'], PROD['project'], PROD['push']):
+    for bad in (PROD['apiKey'], PROD['project'], PROD['push'], PROD['mcp']):
         if bad in out:
             fail('시험 빌드에 운영 연결 정보가 남아 있어요: ' + bad)
     for must in (STG['project'], 'staging-banner'):

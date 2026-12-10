@@ -1,0 +1,39 @@
+// 시험 환경(myplanner-staging) 규칙 — 2026-12-10 16:16 게시 (승인 대기 mcpPending 추가). 운영 적용 시 isTester() 를 운영 조건으로 바꿔 옮긴다.
+// 자가 시험(/app/selftest) 15/15 통과, AI 끄기 시 규칙에서도 쓰기 403 확인.
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isTester() { return request.auth != null && request.auth.uid == 'Ix54RfwWRiS4vaTVD2HGEcvSoI83'; }
+    function ver(d) { return d.get('dataVersion', 0); }
+    function isMcp() { return request.auth.token.get('mcp', false) == true; }
+    match /users/{userId} {
+      function owner() { return isTester() && request.auth.uid == userId; }
+      function mcpOn() {
+        return !exists(/databases/$(database)/documents/users/$(userId)/config/mcp)
+          || get(/databases/$(database)/documents/users/$(userId)/config/mcp).data.get('enabled', true) != false;
+      }
+      function mcpFieldsOk() {
+        let ks = request.resource.data.diff(resource.data).affectedKeys();
+        return ks.hasOnly(['todos', 'budget', 'workoutLog', 'settings', 'dataVersion', 'mutationId', 'updatedAt'])
+          && (!ks.hasAny(['budget']) || request.resource.data.budget.diff(resource.data.budget).affectedKeys().hasOnly(['expenses']))
+          && (!ks.hasAny(['settings']) || request.resource.data.settings.diff(resource.data.settings).affectedKeys().hasOnly(['condition', 'monthlyGoals']));
+      }
+      allow read: if owner() && (!isMcp() || mcpOn());
+      allow delete: if owner() && !isMcp();
+      allow create: if owner() && !isMcp() && ver(request.resource.data) == 1;
+      allow update: if owner() && ver(request.resource.data) == ver(resource.data) + 1 && (!isMcp() || (mcpOn() && mcpFieldsOk()));
+      match /mcpChanges/{id} {
+        allow read: if owner();
+        allow create: if owner() && isMcp() && mcpOn();
+        allow update: if owner() && !isMcp() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['seen', 'undone', 'undoneAt']);
+      }
+      match /mcpPending/{id} {
+        allow read: if owner();
+        allow create: if owner() && isMcp() && mcpOn() && request.resource.data.status == 'pending';
+        allow update: if owner() && !isMcp() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'decidedAt']);
+      }
+      match /config/mcp { allow read: if owner(); }
+      match /{coll}/{rest=**} { allow read, write: if owner() && !isMcp() && coll != 'mcpChanges' && coll != 'mcpPending'; }
+    }
+  }
+}

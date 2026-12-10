@@ -1,0 +1,15 @@
+# MyPlanner MCP 서버 — 시험 환경 (myplanner-staging, 가짜 데이터)
+# 비밀값(MCP_SA, MCP_SERVER_KEY, FIREBASE_WEB_API_KEY, ALLOWED_UIDS)은 wrangler secret 으로만 넣는다.
+name = "myplanner-mcp-staging"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+workers_dev = true
+preview_urls = false
+
+kv_namespaces = [{ binding = "OAUTH_KV", id = "bbd57a55344a4239bc8ce98ce4fc2232" }]
+
+[vars]
+FIREBASE_PROJECT_ID = "myplanner-staging"
+STAGE = "staging"
+PUBLIC_URL = "https://myplanner-mcp-staging.qorwl503.workers.dev"
+APP_ORIGINS = "https://myplanner-staging-app.qorwl503.workers.dev"
