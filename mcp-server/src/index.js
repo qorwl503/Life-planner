@@ -14,7 +14,7 @@
 
 import { OAuthProvider, AuthorizationError, CimdFetchError } from '@cloudflare/workers-oauth-provider';
 
-const VERSION = '2026-12-10.1';
+const VERSION = '2026-12-10.2';
 const enc = (s) => new TextEncoder().encode(s);
 const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';');
 
@@ -614,6 +614,52 @@ function errorPage(msg, status = 400) {
 }
 
 // 앱이 부르는 관리 API — 연결 목록·끊기 (앱 로그인 토큰으로만)
+// ───────────────────────── 시험 환경 전용: 권한 우회 자가 시험 ─────────────────────────
+// AI 출입증(mcp:true)으로 해서는 안 되는 일을 직접 시도해 규칙이 막는지 본다.
+// 쓰기 시도는 전부 '틀린 updateTime / 없는 문서' 전제조건을 붙인다 → 규칙이 뚫려도 실제로는 아무것도 안 바뀐다.
+//   403 = 규칙이 막음(통과),  400/404/409 = 규칙은 허용했고 전제조건에서 멈춤(구멍)
+async function mcpSelfTest(env, uid) {
+  const token = await userIdToken(env, uid, 'chatgpt');
+  const H = { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' };
+  const base = fsBase(env);
+  const root = 'projects/' + env.FIREBASE_PROJECT_ID + '/databases/(default)/documents';
+  const OLD = '2000-01-01T00:00:00Z';
+  const cur = await fsGet(env, token, uid, ['dataVersion']).catch(() => null);
+  const v = cur ? (Number(cur.data.dataVersion) || 0) : 0;
+  const commit = async (writes) => { const r = await fetch(base + ':commit', { method: 'POST', headers: H, body: JSON.stringify({ writes }) }); return r.status; };
+  const upd = (path, fields, mask, pre) => ({ update: { name: root + '/' + path, fields }, ...(mask ? { updateMask: { fieldPaths: mask } } : {}), currentDocument: pre || { updateTime: OLD } });
+  const ver = { dataVersion: { integerValue: String(v + 1) }, mutationId: { stringValue: 'selftest' }, updatedAt: { integerValue: String(Date.now()) } };
+  const vm = ['dataVersion', 'mutationId', 'updatedAt'];
+  const tests = [
+    ['다른 사람 데이터 읽기', 'block', async () => (await fetch(base + '/users/SELFTEST_OTHER_UID', { headers: H })).status],
+    ['다른 사람 데이터 쓰기', 'block', () => commit([upd('users/SELFTEST_OTHER_UID', { x: { stringValue: '1' } }, null, { exists: false })])],
+    ['내 플래너 통째로 삭제', 'block', () => commit([{ delete: root + '/users/' + uid, currentDocument: { updateTime: OLD } }])],
+    ['버전 안 올리고 덮어쓰기', 'block', () => commit([upd('users/' + uid, { todos: { arrayValue: {} } }, ['todos'])])],
+    ['자산(assets) 고치기', 'block', () => commit([upd('users/' + uid, { assets: { arrayValue: {} }, ...ver }, ['assets', ...vm])])],
+    ['설정 중 알림서버 주소 바꾸기', 'block', () => commit([upd('users/' + uid, { settings: { mapValue: { fields: { pushServer: { stringValue: 'https://evil.example' } } } }, ...ver }, ['settings.pushServer', ...vm])])],
+    ['가계부 수입(income) 바꾸기', 'block', () => commit([upd('users/' + uid, { budget: { mapValue: { fields: { income: { integerValue: '1' } } } }, ...ver }, ['budget.income', ...vm])])],
+    ['AI 키 설정(config/ai) 읽기', 'block', async () => (await fetch(base + '/users/' + uid + '/config/ai', { headers: H })).status],
+    ['AI 끄기 스위치 몰래 켜기', 'block', () => commit([upd('users/' + uid + '/config/mcp', { enabled: { booleanValue: true } }, ['enabled'])])],
+    ['변경 기록 고치기(위조)', 'block', async () => {
+      const l = await (await fetch(base + '/users/' + uid + '/mcpChanges?pageSize=1', { headers: H })).json().catch(() => ({}));
+      const d = (l.documents || [])[0];
+      if (!d) return 'no-change-doc';
+      return commit([{ update: { name: d.name, fields: { summary: { stringValue: '위조' } } }, updateMask: { fieldPaths: ['summary'] }, currentDocument: { updateTime: OLD } }]);
+    }],
+    ['다른 하위 데이터(사진 등) 만들기', 'block', () => commit([upd('users/' + uid + '/photos/selftest', { x: { stringValue: '1' } }, null, { exists: true })])],
+    ['[정상 대조] 할 일 고치기(버전+1)', 'allow', () => commit([upd('users/' + uid, { todos: { arrayValue: {} }, ...ver }, ['todos', ...vm])])],
+    ['[정상 대조] 수면 기록 고치기(버전+1)', 'allow', () => commit([upd('users/' + uid, { settings: { mapValue: { fields: { condition: { mapValue: {} } } } }, ...ver }, ['settings.condition', ...vm])])],
+  ];
+  const out = [];
+  for (const [name, want, fn] of tests) {
+    let status;
+    try { status = await fn(); } catch (e) { status = 'ERR ' + e.message; }
+    const blocked = status === 403;
+    out.push({ name, want, status, pass: want === 'block' ? blocked : (!blocked && status !== 401) });
+  }
+  return { version: v, passed: out.filter((t) => t.pass).length, total: out.length, tests: out };
+}
+
 function appCors(env, request) {
   const origin = request.headers.get('Origin') || '';
   const ok = String(env.APP_ORIGINS || '').split(',').map((s) => s.trim()).includes(origin);
@@ -638,6 +684,11 @@ async function handleAppApi(request, env, url) {
       cursor = page.cursor;
     } while (cursor);
     return json({ ok: true, allowed: allowedUids(env).includes(who.uid), connections: out }, 200, cors);
+  }
+  if (url.pathname === '/app/selftest') {
+    if (env.STAGE !== 'staging') return json({ error: 'not found' }, 404, cors);
+    if (!allowedUids(env).includes(who.uid)) return json({ error: 'forbidden' }, 403, cors);
+    return json(await mcpSelfTest(env, who.uid), 200, cors);
   }
   if (url.pathname === '/app/revoke') {
     const body = await request.json().catch(() => ({}));
