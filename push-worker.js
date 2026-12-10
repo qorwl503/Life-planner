@@ -40,9 +40,9 @@
 // CORS 헤더를 만들 때 쓰려고 이번 요청의 env 를 잠깐 들고 있는다.
 // ALLOWED_ORIGIN 은 배포마다 고정된 값이라, 요청이 겹쳐도 결과가 달라지지 않는다.
 // 배포가 실제로 반영됐는지 주소창에서 확인하려고 둔다. 코드를 고칠 때마다 올린다.
-const WORKER_VERSION = '2026-12-10.3';
+const WORKER_VERSION = '2026-12-10.4';
 const ROUTE_LIST = ['/push/subscribe', '/push/unsubscribe', '/push/test', '/push/send',
-  '/push/plan', '/push/status', '/relay/workout', '/relay/expense', '/relay/ping', '/widget', '/version', '/keys/status', '/keys/issue', '/keys/revoke', '/account/delete', '/widget/todo', '/holidays', '/backup/now', '/backup/list', '/backup/get', '/backup/restore'];
+  '/push/plan', '/push/status', '/relay/workout', '/relay/expense', '/relay/ping', '/widget', '/version', '/keys/status', '/keys/issue', '/keys/revoke', '/account/delete', '/widget/todo', '/holidays', '/backup/now', '/backup/list', '/backup/get', '/backup/restore', '/backup/status'];
 
 let ENV = null;
 
@@ -474,13 +474,17 @@ async function handleAccountDelete(request, env) {
   }
   for (const k of [subsKey(uid), planKey(uid), 'ukey:' + uid, 'authlast:' + uid,
     'relaylast:' + uid + ':workout', 'relaylast:' + uid + ':expense']) await del(k);
-  // 열쇠 확인 캐시 (앞부분이 uid 인 것만)
-  let cursor;
-  do {
-    const page = await env.PUSH_KV.list({ prefix: 'keyok:' + uid + ':', cursor });
-    for (const k of page.keys) await del(k.name);
-    cursor = page.list_complete ? undefined : page.cursor;
-  } while (cursor);
+  // 열쇠 확인 캐시 + 서버 백업 (앞부분이 정확히 그 uid 인 것만)
+  //   계정을 지우면 백업도 지워야 한다 — 앱 심사·개인정보 기준 (탈퇴 = 데이터 삭제)
+  for (const prefix of ['keyok:' + uid + ':', 'bk:' + uid + ':']) {
+    let cursor;
+    do {
+      const page = await env.PUSH_KV.list({ prefix, cursor });
+      for (const k of page.keys) await del(k.name);
+      cursor = page.list_complete ? undefined : page.cursor;
+    } while (cursor);
+  }
+  for (const k of ['bklast:' + uid, bkErrKey(uid)]) await del(k);
 
   return json({ ok: true, removed: gone.length });
 }
@@ -1311,12 +1315,39 @@ async function backupNow(env, uid, userToken, suffix) {
   return { date, ...meta };
 }
 
+// 실패 기록: bkerr:{uid} = { date, count, at, msg, notified }
+//   · 실패하면 1시간 쉬었다 다시 (10분마다 계속 두드리지 않게)
+//   · 그날 3번 넘게 실패하면 알림을 하루 한 번 보낸다 → 조용히 안 되는 일이 없게
+//   · 성공하면 기록을 지운다
+const bkErrKey = (uid) => 'bkerr:' + uid;
+const rnd3 = () => Array.from(crypto.getRandomValues(new Uint8Array(3)), b => 'abcdefghijklmnopqrstuvwxyz0123456789'[b % 36]).join('');
 async function runBackupFor(env, uid) {
   if (!env.BACKUP_KEY || !env.FIREBASE_SA) return;
   const now = kstNow();
   if (now.minutes < 4 * 60) return;                                     // 새벽 4시 이후
   if ((await env.PUSH_KV.get('bklast:' + uid)) === now.date) return;    // 오늘 이미 함
-  await backupNow(env, uid);
+  let err = null;
+  try { err = JSON.parse((await env.PUSH_KV.get(bkErrKey(uid))) || 'null'); } catch (e) { err = null; }
+  if (err && err.date === now.date && Date.now() - Number(err.at || 0) < 60 * 60 * 1000) return;
+  try {
+    await backupNow(env, uid);
+    if (err) await env.PUSH_KV.delete(bkErrKey(uid));
+  } catch (e) {
+    const count = (err && err.date === now.date ? Number(err.count) || 0 : 0) + 1;
+    const rec = { date: now.date, count, at: Date.now(), msg: String((e && e.message) || e).slice(0, 120),
+                  notified: (err && err.date === now.date && err.notified) || false,
+                  since: (err && err.since) || now.date };
+    if (count >= 3 && !rec.notified) {
+      try {
+        await sendToUser(env, uid, { title: '⚠️ MyPlanner 자동 백업 실패',
+          body: '오늘 자동 백업이 ' + count + '번 실패했어요. 앱 설정 > 서버 백업에서 \'지금 백업\'을 눌러 주세요.',
+          tag: 'backup-fail', url: './index.html#backup' });
+        rec.notified = true;
+      } catch (e2) { /* 알림 실패는 다음 날 다시 */ }
+    }
+    await env.PUSH_KV.put(bkErrKey(uid), JSON.stringify(rec), { expirationTtl: 40 * 86400 });
+    throw e;
+  }
 }
 
 // /backup/now · /backup/list · /backup/get — 로그인 토큰으로만 (본인 것만)
@@ -1327,8 +1358,21 @@ async function handleBackup(request, env, url) {
   const uid = who.uid;   // 요청 본문의 값이 아니라 검증된 로그인 토큰에서만 정한다
   const idToken = (request.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '').trim();
   const op = url.pathname.slice('/backup/'.length);
-  const BK_DATE = /^\d{4}-\d{2}-\d{2}(T\d{4}-pre|T\d{6}[a-z0-9]{3}-pre)?$/;
-  if (op === 'now') return json({ ok: true, ...(await backupNow(env, uid, idToken)) });
+  const BK_DATE = /^\d{4}-\d{2}-\d{2}(T\d{4}-pre|T\d{6}[a-z0-9]{3}-(pre|man))?$/;
+  if (op === 'now') {
+    // 손으로 누른 백업은 이름을 따로 붙여 '그날 자동 백업'을 덮지 않는다
+    //   (데이터가 이미 망가진 뒤 눌러도 아침의 멀쩡한 백업이 남도록)
+    const t = new Date(Date.now() + 9 * 3600 * 1000).toISOString();
+    return json({ ok: true, ...(await backupNow(env, uid, idToken, 'T' + t.slice(11, 13) + t.slice(14, 16) + t.slice(17, 19) + rnd3() + '-man')) });
+  }
+  if (op === 'status') {
+    // 앱이 하루 한 번 묻는다 — 마지막 자동 백업 날짜와 실패 기록 (내용은 없음)
+    let err = null;
+    try { err = JSON.parse((await env.PUSH_KV.get(bkErrKey(uid))) || 'null'); } catch (e) { err = null; }
+    return json({ ok: true, last: (await env.PUSH_KV.get('bklast:' + uid)) || '', today: kstNow().date,
+      auto: !!(env.BACKUP_KEY && env.FIREBASE_SA),
+      err: err ? { date: err.date, count: err.count, since: err.since, msg: err.msg } : null });
+  }
   if (op === 'restore') {
     // 되돌리기 전에 '지금 상태'를 먼저 백업해 둔다 → 복원도 다시 되돌릴 수 있다
     const date = String(body.date || '');
@@ -1338,8 +1382,7 @@ async function handleBackup(request, env, url) {
     if (!got || !got.value || !got.metadata || !got.metadata.iv) return json({ error: '그날 백업이 없어요' }, 404);
     const now = new Date(Date.now() + 9 * 3600 * 1000).toISOString();
     // 이름이 절대 겹치지 않게 (초 + 무작위 3글자) — 같은 분에 두 번 복원하면 앞 스냅숏을 덮어쓰던 문제
-    const rnd = Array.from(crypto.getRandomValues(new Uint8Array(3)), b => 'abcdefghijklmnopqrstuvwxyz0123456789'[b % 36]).join('');
-    const pre = await backupNow(env, uid, idToken, 'T' + now.slice(11, 13) + now.slice(14, 16) + now.slice(17, 19) + rnd + '-pre');
+    const pre = await backupNow(env, uid, idToken, 'T' + now.slice(11, 13) + now.slice(14, 16) + now.slice(17, 19) + rnd3() + '-pre');
     const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64urlDecode(got.metadata.iv) }, await backupCryptoKey(env), got.value);
     const doc = JSON.parse(new TextDecoder().decode(pt));
     if (!doc || !doc.fields) return json({ error: '백업 내용이 이상해요' }, 500);
