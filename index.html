@@ -109,6 +109,7 @@ const firebaseConfig = {
      카드는 그대로 밝게 두고 '바닥'만 물들이므로 글자 대비는 영향받지 않는다. */
   body[data-tab="calendar"] { --bg-page: #CFDAE4; --bg-primary: #E7EEF4; --bg-secondary: #C2D1DE; --accent-tab: #456E9E; }
   body[data-tab="todo"]     { --bg-page: #D8D0E0; --bg-primary: #EDE7F2; --bg-secondary: #CBC0D6; --accent-tab: #6B5B96; }
+  body[data-tab="goal"]     { --bg-page: #D3DBE2; --bg-primary: #EAEFF3; --bg-secondary: #C6D1DA; --accent-tab: #253C4D; }
   body[data-tab="workout"]  { --bg-page: #D2E0CF; --bg-primary: #E8F0E6; --bg-secondary: #C4D6C1; --accent-tab: #3D8168; }
   body[data-tab="money"]    { --bg-page: #E3D6BC; --bg-primary: #F3EBDA; --bg-secondary: #D6C6A6; --accent-tab: #B87D3C; }
   body[data-tab="asset"]    { --bg-page: #CFDFDA; --bg-primary: #E6F0EC; --bg-secondary: #C1D5CF; --accent-tab: #456E9E; }
@@ -222,7 +223,9 @@ const firebaseConfig = {
     font-family: inherit;
   }
   .tab-btn i { font-size: 22px; }
-  .tab-btn span { font-size: 10px; font-weight: 500; }
+  .tab-btn span { font-size: 11px; font-weight: 500; white-space: nowrap; }
+  .tab-btn { min-height: 44px; min-width: 0; }
+  .tab-btn.active span { font-weight: 700; }
   .tab-btn.active { color: var(--text-primary); }
 
   .card {
@@ -1009,6 +1012,9 @@ const firebaseConfig = {
     </button>
     <button class="tab-btn" data-tab="todo">
       <i class="ti ti-checkbox"></i><span>할일</span>
+    </button>
+    <button class="tab-btn" data-tab="goal">
+      <i class="ti ti-target"></i><span>목표</span>
     </button>
     <button class="tab-btn" data-tab="workout">
       <i class="ti ti-barbell"></i><span>운동</span>
@@ -3256,6 +3262,7 @@ function render() {
   try { checkTodayScheduleAlert(); } catch (e) { console.warn('오늘 일정 알림 실패:', e); }
   if (currentTab === 'calendar') renderCalendar();
   if (currentTab === 'todo') renderTodo();
+  if (currentTab === 'goal') renderGoal();
   if (currentTab === 'workout') renderWorkout();
   if (currentTab === 'money') renderMoney();
   if (currentTab === 'asset') renderAsset();
@@ -5098,7 +5105,7 @@ function renderTodo() {
   if (!(window.todoSearch || '').trim()) {
     // 🎯 목표(비전보드)는 맨 위에 둔다. 플래너는 '어디로 가는지' 가 먼저고
     //    오늘 할 일이 그 아래다. 접이식 안에 묻어두니 보드를 찾지 못했다.
-    html += renderMonthlyGoals();
+    // 🎯 목표는 아래 탭바의 '목표' 탭으로 옮겼다 (2026-12-11) — 할일 탭은 할 일만
 
     extras += todoSection('routine',   '🔁 데일리 루틴',    renderDailyRoutines());
     extras += todoSection('challenge', '🚩 챌린지',        renderChallengeSection());
@@ -5760,131 +5767,6 @@ function lifeHabitStat(h) {
   return '';
 }
 
-function openLifePlan(tab) {
-  const L = lifeData();
-  const V = L.vision;
-  window._lifeTab = tab || window._lifeTab || 'vision';
-  const T = window._lifeTab;
-  const nw = lifeNetWorth();
-  const thisYear = new Date().getFullYear();
-  const yrs = L.years.slice().sort((a, b) => a.year - b.year);
-  const yNow = yrs.find(y => y.year === thisYear) || yrs.find(y => y.year > thisYear);
-  const box = 'padding:12px; border:0.5px solid var(--border-tertiary); border-radius:12px; margin-bottom:10px; background:var(--bg-primary);';
-  const bar = (pct, c) => `<div style="height:8px; background:var(--bg-tertiary); border-radius:4px; overflow:hidden; margin:5px 0 2px;"><div style="height:100%; width:${Math.max(0, Math.min(100, pct))}%; background:${c || 'var(--accent-tab, #3D8168)'};"></div></div>`;
-  const as = (k) => (V.assumed || []).includes(k) ? ' <span style="font-size:10px; color:var(--text-warning);">가정</span>' : '';
-  const btn = 'padding:6px 10px; border:0.5px solid var(--border-tertiary); background:var(--bg-secondary); border-radius:8px; font-size:11.5px; font-family:inherit; cursor:pointer;';
-  const empty = !V.assetGoal && !L.goals.length && !L.years.length && !L.bucket.length;
-  const tabs = [['vision', '🌟 비전'], ['years', '🗺️ 연도'], ['bucket', '🪣 버킷'], ['side', '🤖 부업'], ['habits', '🔁 습관']];
-  let body = '';
-  if (empty && T === 'vision') {
-    body = `<div style="${box} text-align:center; line-height:1.7;">
-      <div style="font-size:30px;">🌟</div>
-      <div style="font-weight:800; margin-top:4px;">아직 인생 계획이 비어 있어요</div>
-      <div style="font-size:12px; color:var(--text-secondary); margin-top:6px;">ChatGPT 의 '2027년 계획세우기' 프로젝트에서<br><b>"내 인생 계획을 MyPlanner에 넣어줘"</b> 라고 하면<br>정리해서 보내고, 여기서 <b>승인</b>하면 들어와요.</div>
-      <div style="font-size:11.5px; color:var(--text-tertiary); margin-top:8px;">직접 채우려면 아래 각 칸의 ＋ 를 누르세요.</div>
-      <button onclick="lifeEditVision()" style="${btn} margin-top:10px;">✏️ 비전 직접 적기</button>
-    </div>`;
-  }
-  if (T === 'vision' && !empty) {
-    const finalG = Number(V.assetGoal) || 0;
-    const yearG = yNow ? Number(yNow.assetGoal) || 0 : 0;
-    const proj = finalG ? lifeProjectYear(finalG, nw.net, V.annualSaving, V.targetReturn, thisYear) : null;
-    body += `<div style="${box} background:linear-gradient(135deg, #263F36, #3D5A4E); color:#fff; border:none;">
-      <div style="font-size:11px; opacity:.8; letter-spacing:.05em;">MY VISION</div>
-      ${V.statement ? `<div style="font-size:15px; font-weight:800; margin-top:4px; line-height:1.4;">${escapeHTML(V.statement)}</div>` : ''}
-      <div style="display:flex; gap:14px; margin-top:10px; flex-wrap:wrap; font-size:12px;">
-        ${finalG ? `<div><div style="opacity:.75;">최종 자산 목표${as('assetGoal')}</div><div style="font-size:18px; font-weight:800;">${fmtEok(finalG)}</div></div>` : ''}
-        ${V.retireAge ? `<div><div style="opacity:.75;">은퇴 목표${as('retireAge')}</div><div style="font-size:18px; font-weight:800;">${escapeHTML(String(V.retireAge))}세${V.retireYear ? ' · ' + escapeHTML(String(V.retireYear)) : ''}</div></div>` : ''}
-      </div>
-      <button onclick="lifeEditVision()" style="margin-top:10px; padding:5px 10px; border:1px solid rgba(255,255,255,.4); background:transparent; color:#fff; border-radius:8px; font-size:11px; font-family:inherit;">✏️ 고치기</button>
-    </div>
-    <div style="${box}">
-      <div style="font-size:13px; font-weight:800;">💰 자산 진행률</div>
-      <div style="font-size:12px; color:var(--text-secondary); margin-top:4px;">지금 순자산 <b style="color:var(--text-primary);">${fmtEok(nw.net)}</b>${nw.severance ? ` <span style="color:var(--text-tertiary);">(퇴직금 ${fmtEok(nw.severance)} 포함 · 빼면 ${fmtEok(nw.netExSev)})</span>` : ''}</div>
-      ${yearG ? `<div style="font-size:11.5px; margin-top:8px;">${yNow.year}년 목표 ${fmtEok(yearG)} · <b>${Math.round(nw.net / yearG * 100)}%</b></div>${bar(nw.net / yearG * 100, '#6BA986')}` : ''}
-      ${finalG ? `<div style="font-size:11.5px; margin-top:8px;">최종 목표 ${fmtEok(finalG)} · <b>${(nw.net / finalG * 100).toFixed(1)}%</b></div>${bar(nw.net / finalG * 100, '#7799BA')}` : ''}
-      ${proj ? `<div style="font-size:11.5px; color:var(--text-secondary); margin-top:8px;">📐 가정대로면 <b>${proj}년</b>쯤 최종 목표에 닿아요 <span style="color:var(--text-tertiary);">(연 ${escapeHTML(String(V.targetReturn || 0))}% 수익 · 해마다 ${fmtEok(V.annualSaving || 0)} 저축 가정 — 보장 아님)</span></div>` : ''}
-    </div>
-    ${(V.needFund || V.livingCost || V.inflation || V.retireYears) ? `<div style="${box}">
-      <div style="font-size:13px; font-weight:800;">🏖️ 은퇴 계획</div>
-      <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px 12px; font-size:12px; margin-top:6px;">
-        ${V.needFund ? `<div>필요 은퇴자금${as('needFund')}<br><b>${fmtEok(V.needFund)}</b></div>` : ''}
-        ${V.livingCost ? `<div>은퇴 후 월 생활비${as('livingCost')}<br><b>${fmtEok(V.livingCost)}</b></div>` : ''}
-        ${V.targetReturn ? `<div>목표 수익률${as('targetReturn')}<br><b>연 ${escapeHTML(String(V.targetReturn))}%</b></div>` : ''}
-        ${V.inflation ? `<div>물가상승률${as('inflation')}<br><b>연 ${escapeHTML(String(V.inflation))}%</b></div>` : ''}
-        ${V.retireYears ? `<div>은퇴 후 기간${as('retireYears')}<br><b>${escapeHTML(String(V.retireYears))}년</b></div>` : ''}
-        ${V.annualSaving ? `<div>연 저축${as('annualSaving')}<br><b>${fmtEok(V.annualSaving)}</b></div>` : ''}
-      </div></div>` : ''}
-    <div style="${box}">
-      <div style="display:flex; justify-content:space-between; align-items:center;"><span style="font-size:13px; font-weight:800;">🏁 인생 목표</span><button onclick="lifeEditGoal()" style="${btn}">＋</button></div>
-      ${L.goals.slice().sort((a, b) => (a.tier === 'final' ? 0 : 1) - (b.tier === 'final' ? 0 : 1)).map(g => {
-        const cur = g.metric === 'netWorth' ? nw.net : Number(g.cur) || 0;
-        const pct = Number(g.target) > 0 ? cur / Number(g.target) * 100 : null;
-        return `<div onclick="lifeEditGoal('${g.id}')" style="padding:9px 0; border-top:0.5px solid var(--border-tertiary); cursor:pointer;">
-          <div style="display:flex; gap:8px; align-items:center;"><span style="font-size:18px;">${escapeHTML(g.icon || '🎯')}</span>
-            <div style="flex:1;"><div style="font-size:13px; font-weight:700;">${escapeHTML(g.title || '')} <span style="font-size:10px; color:var(--text-tertiary); font-weight:500;">${g.tier === 'final' ? '최종' : '중간'}</span></div>
-            ${g.desc ? `<div style="font-size:11.5px; color:var(--text-secondary);">${escapeHTML(g.desc)}</div>` : ''}</div></div>
-          ${pct !== null ? `${bar(pct)}<div style="font-size:10.5px; color:var(--text-tertiary);">${fmtEok(cur)} / ${fmtEok(g.target)} · ${pct.toFixed(1)}%${g.metric === 'netWorth' ? ' · 순자산 자동' : ''}</div>` : ''}
-        </div>`; }).join('') || '<div style="font-size:12px; color:var(--text-tertiary); margin-top:6px;">아직 없어요</div>'}
-    </div>`;
-  }
-  if (T === 'years') {
-    const sel = Number(window._lifeYear) || (yNow ? yNow.year : (yrs[0] && yrs[0].year)) || thisYear;
-    const Y = yrs.find(y => y.year === sel);
-    const linked = getMonthlyGoals(String(sel));
-    body += `<div style="display:flex; gap:5px; overflow-x:auto; padding-bottom:6px; margin-bottom:6px;">
-      ${yrs.map(y => `<button onclick="window._lifeYear=${y.year}; openLifePlan('years')" style="flex:none; padding:7px 10px; border-radius:9px; border:0.5px solid ${y.year === sel ? 'var(--accent-tab, #3D8168)' : 'var(--border-tertiary)'}; background:${y.year === sel ? 'var(--accent-tab, #3D8168)' : 'var(--bg-primary)'}; color:${y.year === sel ? '#fff' : 'var(--text-secondary)'}; font-size:12px; font-weight:700; font-family:inherit;">${y.year}${y.milestone ? ' ⭐' : ''}${y.age ? `<div style="font-size:10px; font-weight:500; opacity:.8;">${escapeHTML(String(y.age))}세</div>` : ''}</button>`).join('')}
-      <button onclick="lifeAddYear()" style="${btn} flex:none;">＋ 해</button>
-    </div>
-    ${Y ? `<div style="${box}">
-      <div style="font-size:11px; color:var(--text-tertiary);">${Y.year}${Y.age ? ' · ' + escapeHTML(String(Y.age)) + '세' : ''}${Y.milestone ? ' · 이정표' : ''}</div>
-      <div style="font-size:15px; font-weight:800; margin-top:2px;">${escapeHTML(Y.title || (Y.year + '년 계획'))}</div>
-      ${Y.assetGoal ? `<div style="font-size:12px; margin-top:6px;">자산 목표 <b>${fmtEok(Y.assetGoal)}</b>${Y.year <= thisYear ? ` · 지금 ${fmtEok(nw.net)} (${Math.round(nw.net / Y.assetGoal * 100)}%)` : ''}</div>${Y.year <= thisYear ? bar(nw.net / Y.assetGoal * 100, '#6BA986') : ''}` : ''}
-      <div style="margin-top:8px;">${(Y.items || []).map(it => `<label style="display:flex; gap:8px; align-items:flex-start; padding:5px 0; font-size:12.5px;"><input type="checkbox" ${it.done ? 'checked' : ''} onchange="lifeToggleYearItem(${Y.year}, '${it.id}')" style="margin-top:2px;"> <span style="${it.done ? 'text-decoration:line-through; color:var(--text-tertiary);' : ''}">${escapeHTML(it.text || '')}</span></label>`).join('')}</div>
-      <div style="display:flex; gap:6px; margin-top:6px;"><button onclick="lifeAddYearItem(${Y.year})" style="${btn}">＋ 할 일</button><button onclick="lifeEditYear(${Y.year})" style="${btn}">✏️ 해 정보</button></div>
-    </div>
-    <div style="${box}">
-      <div style="font-size:13px; font-weight:800;">🎯 ${sel}년 연간 목표 <span style="font-size:11px; color:var(--text-tertiary); font-weight:500;">할 일 탭과 같은 목록</span></div>
-      ${linked.length ? linked.map(g => `<div style="font-size:12.5px; padding:5px 0;">${goalDone(g) ? '✅' : '⬜'} ${escapeHTML(g.text || '')}${goalHasCount(g) ? ` <span style="color:var(--text-tertiary); font-size:11px;">${Number(g.cur) || 0}/${g.target}${escapeHTML(g.unit || '')}</span>` : ''}</div>`).join('')
-        : `<div style="font-size:12px; color:var(--text-tertiary); margin-top:4px;">${sel}년 연간 목표가 아직 없어요. ChatGPT에게 '${sel}년 목표 넣어줘'라고 하거나, 그해가 되면 할 일 탭 🎯 목표에서 넣으면 여기 함께 보여요.</div>`}
-    </div>` : `<div style="${box} font-size:12px; color:var(--text-tertiary);">연도별 계획이 아직 없어요. ＋ 해 를 눌러 시작하세요.</div>`}`;
-  }
-  if (T === 'bucket') {
-    const done = L.bucket.filter(b => b.done).length;
-    body += `<div style="${box}">
-      <div style="display:flex; justify-content:space-between; align-items:center;"><span style="font-size:13px; font-weight:800;">🪣 버킷리스트 <span style="font-size:11px; color:var(--text-tertiary); font-weight:500;">${done}/${L.bucket.length}</span></span><button onclick="lifeAddBucket()" style="${btn}">＋</button></div>
-      ${L.bucket.map(b => `<label style="display:flex; gap:8px; align-items:flex-start; padding:7px 0; border-top:0.5px solid var(--border-tertiary); font-size:12.5px;"><input type="checkbox" ${b.done ? 'checked' : ''} onchange="lifeToggleBucket('${b.id}')" style="margin-top:2px;"><span style="flex:1; ${b.done ? 'text-decoration:line-through; color:var(--text-tertiary);' : ''}">${escapeHTML(b.text || '')}${b.cat ? ` <span style="font-size:10.5px; color:var(--text-tertiary);">${escapeHTML(b.cat)}</span>` : ''}${b.done && b.doneAt ? ` <span style="font-size:10.5px; color:var(--text-success);">${new Date(b.doneAt).toLocaleDateString('ko-KR')}</span>` : ''}</span></label>`).join('') || '<div style="font-size:12px; color:var(--text-tertiary); margin-top:6px;">살면서 꼭 해 보고 싶은 것을 적어 보세요</div>'}
-    </div>`;
-  }
-  if (T === 'side') {
-    const rev = L.side.reduce((s, x) => s + (Number(x.revenue) || 0), 0);
-    body += `<div style="${box}">
-      <div style="display:flex; justify-content:space-between; align-items:center;"><span style="font-size:13px; font-weight:800;">🤖 AI·부업 ${rev ? `<span style="font-size:11px; color:var(--text-success);">누적 수익 ${fmtEok(rev)}</span>` : ''}</span><button onclick="lifeEditSide()" style="${btn}">＋</button></div>
-      ${L.side.map(x => `<div onclick="lifeEditSide('${x.id}')" style="padding:8px 0; border-top:0.5px solid var(--border-tertiary); cursor:pointer;">
-        <div style="font-size:12.5px; font-weight:700;">${escapeHTML(x.title || '')} <span style="font-size:10.5px; font-weight:500; color:var(--text-secondary);">${LIFE_STAGES[x.stage] || LIFE_STAGES.idea}</span></div>
-        ${x.note ? `<div style="font-size:11.5px; color:var(--text-tertiary);">${escapeHTML(x.note)}</div>` : ''}
-        ${Number(x.revenue) ? `<div style="font-size:11px; color:var(--text-success);">수익 ${fmtEok(x.revenue)}</div>` : ''}
-      </div>`).join('') || '<div style="font-size:12px; color:var(--text-tertiary); margin-top:6px;">아이디어부터 적어 두세요</div>'}
-    </div>`;
-  }
-  if (T === 'habits') {
-    body += `<div style="${box}">
-      <div style="display:flex; justify-content:space-between; align-items:center;"><span style="font-size:13px; font-weight:800;">🔁 평생 습관</span><button onclick="lifeAddHabit()" style="${btn}">＋</button></div>
-      ${L.habits.map(h => `<div style="padding:8px 0; border-top:0.5px solid var(--border-tertiary); font-size:12.5px; display:flex; gap:8px; align-items:center;">
-        <span style="flex:1;">${escapeHTML(h.text || '')}${h.link ? `<div style="font-size:11px; color:var(--text-tertiary);">${LIFE_LINKS[h.link] || ''} · ${escapeHTML(lifeHabitStat(h))}</div>` : ''}</span>
-        <button onclick="lifeRemove('habits', '${h.id}')" style="border:none; background:transparent; color:var(--text-tertiary); font-size:11px;">지우기</button></div>`).join('') || '<div style="font-size:12px; color:var(--text-tertiary); margin-top:6px;">매일·매달 지키고 싶은 습관을 적어 보세요</div>'}
-    </div>`;
-  }
-  const hist = L.history || [];
-  modal.innerHTML = `<div class="modal"><div class="modal-handle"></div><div style="padding:16px 14px 20px;">
-    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;"><h3 style="margin:0; font-size:17px;">🌟 인생 계획</h3><button onclick="closeModal()" style="border:none; background:transparent; font-size:13px; color:var(--text-tertiary); font-family:inherit;">닫기</button></div>
-    <div style="display:flex; gap:4px; margin-bottom:12px; overflow-x:auto;">${tabs.map(([k, l]) => `<button onclick="openLifePlan('${k}')" style="flex:1; min-width:58px; padding:7px 4px; white-space:nowrap; border-radius:8px; border:0.5px solid ${k === T ? 'var(--accent-tab, #3D8168)' : 'var(--border-tertiary)'}; background:${k === T ? 'var(--accent-tab, #3D8168)' : 'var(--bg-primary)'}; color:${k === T ? '#fff' : 'var(--text-secondary)'}; font-size:11.5px; font-weight:700; font-family:inherit;">${l}</button>`).join('')}</div>
-    ${body}
-    ${hist.length ? `<details style="font-size:11.5px; color:var(--text-tertiary); margin-top:4px;"><summary>↩️ 되돌리기 (${hist.length})</summary>${hist.map((h, i) => `<div style="display:flex; justify-content:space-between; padding:4px 0;"><span>${new Date(h.at).toLocaleString('ko-KR')} · ${escapeHTML(h.why || '')} 직전</span><button onclick="lifeUndo(${i})" style="${btn}">되돌리기</button></div>`).join('')}</details>` : ''}
-  </div></div>`;
-  modal.classList.add('show');
-}
-
 // ── 직접 고치기 (작은 입력창들) ──
 function lifeAsk(msg, def) { const v = prompt(msg, def == null ? '' : String(def)); return v === null ? null : v.trim(); }
 function lifeNum(v) { if (v == null || v === '') return null; const s = String(v).replace(/[,\s원]/g, ''); const m = s.match(/^([0-9.]+)(억|만)?$/); if (!m) return NaN; let n = Number(m[1]); if (m[2] === '억') n *= 1e8; if (m[2] === '만') n *= 1e4; return Math.round(n); }
@@ -5904,7 +5786,7 @@ function lifeEditVision() {
 function lifeEditGoal(id) {
   const L = lifeData(); const g = L.goals.find(x => x.id === id);
   const title = lifeAsk(g ? '목표 이름 (비우면 지우기)' : '새 인생 목표 이름', g && g.title); if (title === null) return;
-  if (g && !title) { if (confirm('이 목표를 지울까요?')) { lifeSnapshot('목표 삭제'); L.goals = L.goals.filter(x => x !== g); saveData(true); } openLifePlan('vision'); return; }
+  if (g && !title) { if (confirm('이 목표를 지울까요?')) { lifeSnapshot('목표 삭제'); L.goals = L.goals.filter(x => x !== g); saveData(true); } openLifePlan('goals'); return; }
   if (!title) return;
   const desc = lifeAsk('한 줄 설명 (선택)', g && g.desc); if (desc === null) return;
   const raw = lifeAsk('숫자 목표 (예: 50억). 순자산으로 자동 계산하려면 앞에 * (예: *50억). 없으면 비우기',
@@ -5917,7 +5799,7 @@ function lifeEditGoal(id) {
   const item = g || { id: lifeId('g'), tier: L.goals.length < 3 ? 'final' : 'mid', icon: '🎯' };
   Object.assign(item, { title: title.slice(0, 40), desc: desc.slice(0, 80), target: tgt || null, metric: isNW && tgt ? 'netWorth' : 'manual' });
   if (!g) L.goals.push(item);
-  saveData(true); openLifePlan('vision');
+  saveData(true); openLifePlan('goals');
 }
 function lifeAddYear() {
   const y = Number(lifeAsk('몇 년도 계획을 만들까요?', new Date().getFullYear() + 1)); if (!(y >= 2000 && y <= 2100)) return;
@@ -6027,6 +5909,166 @@ function lifeApplyOps(ops, before) {
   };
 }
 
+// ===== 🎯 목표 탭 (2026-12-11) =====
+// 목표·인생 계획을 한 화면에: 비전 → 이번 달 목표 → 로드맵·올해 → (접힘) 인생·재무 목표 · 습관 · 버킷 · 부업
+// 작은 내부 탭은 두지 않는다. 접힘 상태는 이 기기에만 기억한다.
+const GOAL_OPEN_KEY = 'mp_goal_open_v1';
+function goalOpenMap() { try { return JSON.parse(localStorage.getItem(GOAL_OPEN_KEY) || '{}') || {}; } catch (e) { return {}; } }
+function goalSecOpen(k, def) { const m = goalOpenMap(); return k in m ? !!m[k] : !!def; }
+function toggleGoalSec(k, def) {
+  const m = goalOpenMap(); m[k] = !goalSecOpen(k, def);
+  try { localStorage.setItem(GOAL_OPEN_KEY, JSON.stringify(m)); } catch (e) {}
+  render();
+}
+function goalSec(k, title, summary, inner, def) {
+  const open = goalSecOpen(k, def);
+  return `<div class="card" style="margin-bottom:10px; padding:0; overflow:hidden;">
+    <button onclick="toggleGoalSec('${k}', ${def ? 'true' : 'false'})" style="width:100%; display:flex; align-items:center; gap:8px; padding:13px 14px; border:none; background:transparent; font-family:inherit; cursor:pointer; text-align:left; min-height:44px;">
+      <span style="font-size:13.5px; font-weight:800; flex:1;">${title}</span>
+      ${summary ? `<span style="font-size:11.5px; color:var(--text-tertiary);">${summary}</span>` : ''}
+      <i class="ti ti-chevron-${open ? 'up' : 'down'}" style="color:var(--text-tertiary);"></i>
+    </button>
+    ${open ? `<div style="padding:0 14px 13px;">${inner}</div>` : ''}
+  </div>`;
+}
+// 예전 '인생 계획' 창을 부르던 곳들 → 목표 탭으로 (섹션을 열어 준다)
+function openLifePlan(sec) {
+  const map = { vision: 'retire', years: null, bucket: 'bucket', side: 'side', habits: 'habits', goals: 'goals' };
+  if (sec && map[sec]) { const m = goalOpenMap(); m[map[sec]] = true; try { localStorage.setItem(GOAL_OPEN_KEY, JSON.stringify(m)); } catch (e) {} }
+  try { closeModal(); } catch (e) {}
+  if (currentTab !== 'goal') nav('goal'); else render();
+}
+
+function renderGoal() {
+  header.innerHTML = `
+    <h1>목표</h1>
+    <div class="header-actions">
+      <button onclick="lifeEditVision()" aria-label="비전 고치기"><i class="ti ti-pencil"></i></button>
+    </div>`;
+  const L = lifeData();
+  const V = L.vision;
+  const nw = lifeNetWorth();
+  const thisYear = new Date().getFullYear();
+  const yrs = L.years.slice().sort((a, b) => a.year - b.year);
+  const bar = (pct, c) => `<div style="height:7px; background:var(--bg-tertiary); border-radius:4px; overflow:hidden; margin:5px 0 2px;"><div style="height:100%; width:${Math.max(0, Math.min(100, pct))}%; background:${c || 'var(--accent-tab, #3D8168)'};"></div></div>`;
+  const as = (k) => (V.assumed || []).includes(k) ? ' <span style="font-size:10px; opacity:.75;">가정</span>' : '';
+  const btn = 'padding:7px 11px; border:0.5px solid var(--border-tertiary); background:var(--bg-secondary); border-radius:8px; font-size:12px; font-family:inherit; cursor:pointer; min-height:34px;';
+  let html = '';
+
+  // ① 비전 띠
+  const finalG = Number(V.assetGoal) || 0;
+  if (!V.statement && !finalG && !L.goals.length && !yrs.length) {
+    html += `<div class="card" style="margin-bottom:10px; text-align:center; line-height:1.65;">
+      <div style="font-size:26px;">🌟</div>
+      <div style="font-weight:800; margin-top:2px;">인생 비전을 아직 안 적었어요</div>
+      <div style="font-size:12px; color:var(--text-secondary); margin-top:4px;">ChatGPT '2027년 계획세우기' 프로젝트에서 <b>"내 인생 계획을 MyPlanner에 넣어줘"</b> 라고 하면<br>정리해서 보내고, 앱에서 <b>승인</b>하면 들어와요.</div>
+      <button onclick="lifeEditVision()" style="${btn} margin-top:9px;">✏️ 직접 적기</button>
+    </div>`;
+  } else {
+    const retireOpen = goalSecOpen('retire', false);
+    html += `<div class="card" style="margin-bottom:10px; background:linear-gradient(135deg, #253C4D, #36566B); color:#fff; border:none;">
+      <div style="font-size:10.5px; opacity:.75; letter-spacing:.06em;">MY LIFE VISION</div>
+      ${V.statement ? `<div style="font-size:15px; font-weight:800; margin-top:3px; line-height:1.4;">${escapeHTML(V.statement)}</div>` : ''}
+      <div style="display:flex; align-items:flex-end; gap:12px; margin-top:9px;">
+        ${finalG ? `<div style="flex:1;"><div style="font-size:11px; opacity:.75;">최종 자산 목표${as('assetGoal')}</div><div style="font-size:20px; font-weight:800;">${fmtEok(finalG)}</div></div>` : '<div style="flex:1;"></div>'}
+        ${V.retireAge || V.retireYear ? `<div style="text-align:right;"><div style="font-size:11px; opacity:.75;">은퇴 목표${as('retireAge')}</div><div style="font-size:15px; font-weight:800;">${V.retireAge ? escapeHTML(String(V.retireAge)) + '세' : ''}${V.retireAge && V.retireYear ? ' · ' : ''}${V.retireYear ? escapeHTML(String(V.retireYear)) : ''}</div></div>` : ''}
+      </div>
+      ${finalG ? `${bar(nw.net / finalG * 100, '#8FC1A0')}<div style="font-size:11px; opacity:.8;">지금 순자산 ${fmtEok(nw.net)} · ${(nw.net / finalG * 100).toFixed(1)}%${nw.severance ? ` · 퇴직금 ${fmtEok(nw.severance)} 포함` : ''}</div>` : ''}
+      <button onclick="toggleGoalSec('retire', false)" style="width:100%; margin-top:8px; padding:6px 0 0; border:none; border-top:1px solid rgba(255,255,255,.18); background:transparent; color:#E2E8F0; font-size:11.5px; font-family:inherit; cursor:pointer; min-height:34px;">은퇴 계획·가정 ${retireOpen ? '접기 ▲' : '보기 ▼'}</button>
+      ${retireOpen ? (() => {
+        const proj = finalG ? lifeProjectYear(finalG, nw.net, V.annualSaving, V.targetReturn, thisYear) : null;
+        const cell = (k, label, val) => val ? `<div><div style="opacity:.7;">${label}${as(k)}</div><b>${val}</b></div>` : '';
+        return `<div style="display:grid; grid-template-columns:1fr 1fr; gap:7px 12px; font-size:12px; margin-top:6px;">
+          ${cell('needFund', '필요 은퇴자금', V.needFund ? fmtEok(V.needFund) : '')}
+          ${cell('livingCost', '은퇴 후 월 생활비', V.livingCost ? fmtEok(V.livingCost) : '')}
+          ${cell('targetReturn', '목표 수익률', V.targetReturn ? '연 ' + escapeHTML(String(V.targetReturn)) + '%' : '')}
+          ${cell('inflation', '물가상승률', V.inflation ? '연 ' + escapeHTML(String(V.inflation)) + '%' : '')}
+          ${cell('retireYears', '은퇴 후 기간', V.retireYears ? escapeHTML(String(V.retireYears)) + '년' : '')}
+          ${cell('annualSaving', '연 저축', V.annualSaving ? fmtEok(V.annualSaving) : '')}
+        </div>
+        ${proj ? `<div style="font-size:11.5px; opacity:.85; margin-top:8px; line-height:1.5;">📐 가정대로면 <b>${proj}년</b>쯤 최종 목표에 닿아요 (연 ${escapeHTML(String(V.targetReturn || 0))}% · 해마다 ${fmtEok(V.annualSaving || 0)} 저축 가정, 보장 아님)</div>` : ''}
+        <button onclick="lifeEditVision()" style="margin-top:8px; padding:6px 10px; border:1px solid rgba(255,255,255,.35); background:transparent; color:#fff; border-radius:8px; font-size:11.5px; font-family:inherit;">✏️ 비전·가정 고치기</button>`;
+      })() : ''}
+    </div>`;
+  }
+
+  // ② 이번 달 목표 (월·반기·연간 — 기존 목표 카드 그대로)
+  html += renderMonthlyGoals();
+
+  // ③ 로드맵 + 고른 해
+  if (yrs.length) {
+    const yNow = yrs.find(y => y.year === thisYear) || yrs.find(y => y.year > thisYear) || yrs[yrs.length - 1];
+    const sel = Number(window._lifeYear) || yNow.year;
+    const Y = yrs.find(y => y.year === sel) || yNow;
+    const linked = getMonthlyGoals(String(Y.year));
+    html += `<div class="card" style="margin-bottom:10px;">
+      <div style="display:flex; align-items:center; margin-bottom:8px;"><span style="font-size:13.5px; font-weight:800; flex:1;">🗺️ 인생 로드맵</span><button onclick="lifeAddYear()" style="border:none; background:transparent; color:var(--text-tertiary); font-size:12px; font-family:inherit; cursor:pointer; min-height:32px;">＋ 해</button></div>
+      <div style="display:flex; gap:6px; overflow-x:auto; padding-bottom:4px; -webkit-overflow-scrolling:touch;">
+        ${yrs.map(y => { const on = y.year === Y.year; return `<button onclick="window._lifeYear=${y.year}; render()" style="flex:none; min-width:58px; min-height:44px; padding:6px 9px; border-radius:10px; border:0.5px solid ${on ? '#253C4D' : 'var(--border-tertiary)'}; background:${on ? '#253C4D' : 'var(--bg-secondary)'}; color:${on ? '#fff' : 'var(--text-secondary)'}; font-size:12.5px; font-weight:700; font-family:inherit;">${y.year}${y.milestone ? '⭐' : ''}${y.age ? `<div style="font-size:10px; font-weight:500; opacity:.8;">${escapeHTML(String(y.age))}세</div>` : ''}</button>`; }).join('')}
+      </div>
+      <div style="margin-top:10px; padding-top:10px; border-top:0.5px solid var(--border-tertiary);">
+        <div style="font-size:11px; color:var(--text-tertiary);">${Y.year}${Y.age ? ' · ' + escapeHTML(String(Y.age)) + '세' : ''}${Y.milestone ? ' · 이정표' : ''}</div>
+        <div style="font-size:15px; font-weight:800; margin-top:1px;">${escapeHTML(Y.title || (Y.year + '년 계획'))}</div>
+        ${Y.assetGoal ? `<div style="font-size:12px; margin-top:6px;">자산 목표 <b>${fmtEok(Y.assetGoal)}</b>${Y.year <= thisYear + 1 ? ` · 지금 ${fmtEok(nw.net)} (${Math.round(nw.net / Y.assetGoal * 100)}%)` : ''}</div>${Y.year <= thisYear + 1 ? bar(nw.net / Y.assetGoal * 100, '#6BA986') : ''}` : ''}
+        <div style="margin-top:6px;">
+          ${(Y.items || []).map(it => `<label style="display:flex; gap:9px; align-items:center; min-height:36px; font-size:13px;"><input type="checkbox" ${it.done ? 'checked' : ''} onchange="lifeToggleYearItem(${Y.year}, '${escapeHTML(String(it.id))}')" style="width:18px; height:18px;"> <span style="${it.done ? 'text-decoration:line-through; color:var(--text-tertiary);' : ''}">${escapeHTML(it.text || '')}</span></label>`).join('')}
+          ${linked.length ? `<div style="font-size:11px; color:var(--text-tertiary); margin:6px 0 2px;">🎯 ${Y.year}년 연간 목표</div>` + linked.map(g => `<div style="font-size:13px; min-height:30px; display:flex; align-items:center; gap:7px;">${goalDone(g) ? '✅' : '⬜'} <span>${escapeHTML(g.text || '')}</span>${goalHasCount(g) ? `<span style="color:var(--text-tertiary); font-size:11px;">${Number(g.cur) || 0}/${g.target}${escapeHTML(g.unit || '')}</span>` : ''}</div>`).join('') : ''}
+        </div>
+        <div style="display:flex; gap:6px; margin-top:8px;"><button onclick="lifeAddYearItem(${Y.year})" style="${btn}">＋ 할 일</button><button onclick="lifeEditYear(${Y.year})" style="${btn}">✏️ 해 정보</button></div>
+      </div>
+    </div>`;
+  } else {
+    html += `<div class="card" style="margin-bottom:10px; display:flex; align-items:center; gap:10px;"><span style="flex:1; font-size:12.5px; color:var(--text-secondary);">🗺️ 연도별 로드맵이 아직 없어요</span><button onclick="lifeAddYear()" style="${btn}">＋ 해 만들기</button></div>`;
+  }
+
+  // ④ 접는 칸들
+  // 인생·재무 목표: 인생 목표(최종·중간) + 예전 자산 탭 재무 목표를 한곳에
+  const fg = settings.financialGoals || [];
+  const lifeGoalsHTML = L.goals.slice().sort((a, b) => (a.tier === 'final' ? 0 : 1) - (b.tier === 'final' ? 0 : 1)).map(g => {
+    const cur = g.metric === 'netWorth' ? nw.net : Number(g.cur) || 0;
+    const pct = Number(g.target) > 0 ? cur / Number(g.target) * 100 : null;
+    return `<div onclick="lifeEditGoal('${escapeHTML(String(g.id))}')" style="padding:9px 0; border-top:0.5px solid var(--border-tertiary); cursor:pointer;">
+      <div style="display:flex; gap:8px; align-items:center;"><span style="font-size:18px;">${escapeHTML(g.icon || '🎯')}</span>
+        <div style="flex:1;"><div style="font-size:13px; font-weight:700;">${escapeHTML(g.title || '')} <span style="font-size:10px; color:var(--text-tertiary); font-weight:500;">${g.tier === 'final' ? '최종' : '중간'}</span></div>
+        ${g.desc ? `<div style="font-size:11.5px; color:var(--text-secondary);">${escapeHTML(g.desc)}</div>` : ''}</div></div>
+      ${pct !== null ? `${bar(pct)}<div style="font-size:10.5px; color:var(--text-tertiary);">${fmtEok(cur)} / ${fmtEok(g.target)} · ${pct.toFixed(1)}%${g.metric === 'netWorth' ? ' · 순자산 자동' : ' · 직접 입력'}</div>` : '<div style="font-size:10.5px; color:var(--text-tertiary);">숫자 목표 없음</div>'}
+    </div>`; }).join('');
+  let finHTML = '';
+  try { finHTML = fg.length ? renderFinancialGoalsCard(netWorth().total) : `<div style="display:flex; align-items:center; gap:8px; padding-top:10px; border-top:0.5px solid var(--border-tertiary);"><span style="flex:1; font-size:12px; color:var(--text-tertiary);">💰 재무 목표(목표 금액·마감일·연결 자산)가 아직 없어요</span><button onclick="openGoalModal()" style="${btn}">＋ 재무 목표</button></div>`; } catch (e) { finHTML = ''; }
+  const goalCount = L.goals.length + fg.length;
+  html += goalSec('goals', '🏁 인생·재무 목표', goalCount ? goalCount + '개' : '',
+    `<div style="display:flex; justify-content:flex-end;"><button onclick="lifeEditGoal()" style="${btn}">＋ 인생 목표</button></div>
+     ${lifeGoalsHTML || '<div style="font-size:12px; color:var(--text-tertiary); padding:6px 0;">인생 목표가 아직 없어요</div>'}
+     <div style="margin-top:10px;">${finHTML}</div>`, false);
+
+  const hb = L.habits.map(h => `<div style="min-height:40px; padding:6px 0; border-top:0.5px solid var(--border-tertiary); font-size:13px; display:flex; gap:8px; align-items:center;">
+      <span style="flex:1;">${escapeHTML(h.text || '')}${h.link ? `<div style="font-size:11px; color:var(--text-tertiary);">${LIFE_LINKS[h.link] || ''} · ${escapeHTML(lifeHabitStat(h))}</div>` : ''}</span>
+      <button onclick="lifeRemove('habits', '${escapeHTML(String(h.id))}')" style="border:none; background:transparent; color:var(--text-tertiary); font-size:11.5px; min-height:32px;">지우기</button></div>`).join('');
+  html += goalSec('habits', '🔁 평생 습관', L.habits.length ? L.habits.length + '개' : '',
+    `<div style="display:flex; justify-content:flex-end;"><button onclick="lifeAddHabit()" style="${btn}">＋ 습관</button></div>${hb || '<div style="font-size:12px; color:var(--text-tertiary); padding:6px 0;">매일·매달 지키고 싶은 습관을 적어 보세요</div>'}`, false);
+
+  const bdone = L.bucket.filter(b => b.done).length;
+  const bk = L.bucket.map(b => `<label style="display:flex; gap:9px; align-items:center; min-height:40px; border-top:0.5px solid var(--border-tertiary); font-size:13px;"><input type="checkbox" ${b.done ? 'checked' : ''} onchange="lifeToggleBucket('${escapeHTML(String(b.id))}')" style="width:18px; height:18px;"><span style="flex:1; ${b.done ? 'text-decoration:line-through; color:var(--text-tertiary);' : ''}">${escapeHTML(b.text || '')}${b.cat ? ` <span style="font-size:10.5px; color:var(--text-tertiary);">${escapeHTML(b.cat)}</span>` : ''}${b.done && b.doneAt ? ` <span style="font-size:10.5px; color:var(--text-success);">${new Date(b.doneAt).toLocaleDateString('ko-KR')}</span>` : ''}</span></label>`).join('');
+  html += goalSec('bucket', '🪣 버킷리스트', L.bucket.length ? bdone + '/' + L.bucket.length : '',
+    `<div style="display:flex; justify-content:flex-end;"><button onclick="lifeAddBucket()" style="${btn}">＋ 버킷</button></div>${bk || '<div style="font-size:12px; color:var(--text-tertiary); padding:6px 0;">살면서 꼭 해 보고 싶은 것을 적어 보세요</div>'}`, false);
+
+  const rev = L.side.reduce((s, x) => s + (Number(x.revenue) || 0), 0);
+  const sd = L.side.map(x => `<div onclick="lifeEditSide('${escapeHTML(String(x.id))}')" style="padding:8px 0; border-top:0.5px solid var(--border-tertiary); cursor:pointer; min-height:40px;">
+      <div style="font-size:13px; font-weight:700;">${escapeHTML(x.title || '')} <span style="font-size:10.5px; font-weight:500; color:var(--text-secondary);">${LIFE_STAGES[x.stage] || LIFE_STAGES.idea}</span></div>
+      ${x.note ? `<div style="font-size:11.5px; color:var(--text-tertiary);">${escapeHTML(x.note)}</div>` : ''}
+      ${Number(x.revenue) ? `<div style="font-size:11px; color:var(--text-success);">수익 ${fmtEok(x.revenue)}</div>` : ''}</div>`).join('');
+  html += goalSec('side', '🤖 AI·부업', L.side.length ? (rev ? '수익 ' + fmtEok(rev) : L.side.length + '개') : '',
+    `<div style="display:flex; justify-content:flex-end;"><button onclick="lifeEditSide()" style="${btn}">＋ 아이디어</button></div>${sd || '<div style="font-size:12px; color:var(--text-tertiary); padding:6px 0;">아이디어부터 적어 두세요</div>'}`, false);
+
+  const hist = L.history || [];
+  if (hist.length) {
+    html += goalSec('undo', '↩️ 되돌리기', hist.length + '개',
+      hist.map((h, i) => `<div style="display:flex; justify-content:space-between; align-items:center; gap:8px; min-height:40px; font-size:12px; color:var(--text-secondary); border-top:0.5px solid var(--border-tertiary);"><span>${new Date(h.at).toLocaleString('ko-KR')} · ${escapeHTML(h.why || '')} 직전</span><button onclick="lifeUndo(${i})" style="${btn}">되돌리기</button></div>`).join(''), false);
+  }
+  html += '<div style="height:24px;"></div>';
+  screen.innerHTML = html;
+}
+
 // ===== 🎯 이달의 목표 · 🔁 데일리 루틴 =====
 // 챌린지(기간·달성률 추적)보다 가벼운 것들. 이달에 마음먹은 것과 매일 하는 것을 한눈에.
 //   목표: settings.monthlyGoals['2026-08'] = [{ id, text, done }]
@@ -6082,7 +6124,7 @@ function currentGoalPeriod() {
 
 function setGoalPeriod(key) {
   window._goalPeriod = key;
-  renderTodo();
+  render();
 }
 
 // 그 기간이 끝나기까지 남은 날 (오늘 포함)
@@ -6134,7 +6176,7 @@ function addMonthlyGoal() {
   const tEl = document.getElementById('mg-target'); if (tEl) tEl.value = '';
   const uEl = document.getElementById('mg-unit'); if (uEl) uEl.value = '';
   saveData();
-  renderTodo();
+  render();
 }
 
 // 숫자 목표를 한 칸 올리고 내린다
@@ -6146,7 +6188,7 @@ function bumpMonthlyGoal(id, delta) {
   g.done = goalDone(g);
   if (!before && g.done) { haptic(); showToast(`🎉 ${g.text} 달성!`); }
   saveData();
-  renderTodo();
+  render();
 }
 
 function toggleMonthlyGoal(id) {
@@ -6155,7 +6197,7 @@ function toggleMonthlyGoal(id) {
   g.done = !g.done;
   if (g.done) haptic();
   saveData();
-  renderTodo();
+  render();
 }
 
 function deleteMonthlyGoal(id) {
@@ -6164,7 +6206,7 @@ function deleteMonthlyGoal(id) {
   if (i < 0) return;
   list.splice(i, 1);
   saveData();
-  renderTodo();
+  render();
 }
 
 // 지난달 목표 중 못 이룬 것을 이번 달로 가져온다 (다시 타이핑하지 않게)
@@ -6186,7 +6228,7 @@ function carryOverGoals() {
   });
   saveData();
   showToast(n > 0 ? `지난달 목표 ${n}개를 가져왔어요` : '이미 다 있어요');
-  renderTodo();
+  render();
 }
 
 // 🖼 비전보드 — 목표를 타일로 펼쳐 '무엇을, 왜, 얼마나 왔는지' 를 한 화면에 본다.
@@ -6200,7 +6242,7 @@ function goalBoardOn() {
 function toggleGoalBoard() {
   settings.goalBoard = !goalBoardOn();
   saveData();
-  renderTodo();
+  render();
 }
 
 function setGoalEmoji(id, emo) {
@@ -6208,7 +6250,7 @@ function setGoalEmoji(id, emo) {
   if (!g) return;
   g.emoji = emo;
   saveData();
-  renderTodo();
+  render();
 }
 
 function editGoalWhy(id) {
@@ -6218,7 +6260,7 @@ function editGoalWhy(id) {
   if (v === null) return;
   g.why = String(v).trim().slice(0, 60);
   saveData();
-  renderTodo();
+  render();
 }
 
 // 타일 하나
@@ -6341,7 +6383,6 @@ function renderMonthlyGoals() {
             ${pr.label}${n ? ` <span style="opacity:0.75;">${n}</span>` : ''}
           </button>`;
         }).join('')}
-        <button onclick="openLifePlan()" style="flex:none; padding:7px 9px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); color:var(--text-secondary); border-radius:8px; font-size:11.5px; font-weight:700; cursor:pointer; font-family:inherit;">🌟 인생</button>
       </div>
       ${list.length ? `
         <div style="height:4px; background:var(--bg-tertiary); border-radius:2px; margin-bottom:6px; overflow:hidden;">
@@ -21561,7 +21602,7 @@ function saveAssetReviewItems() {
 
   // 🔧 보정된 자산은 시세를 다시 받아 화면 갱신
   if (correctedCount > 0 || mergedCount > 0) {
-    refreshAllAssetPrices().then(() => renderAsset()).catch(() => {});
+    refreshAllAssetPrices().then(() => { if (currentTab === 'asset') renderAsset(); }).catch(() => {});
   }
 
   closeModal();
@@ -24485,8 +24526,8 @@ function renderAsset() {
   // ★ AI 코칭 카드
   html += renderAICoaching(total, byType);
 
-  // 🎯 재무 목표 카드들 (자산 페이지 상단 - 항상 보임)
-  html += renderFinancialGoalsCard(total);
+  // 🎯 재무 목표는 '목표' 탭으로 옮겼다 (2026-12-11). 여기에는 바로가기 한 줄만
+  if ((settings.financialGoals || []).length) html += `<button onclick="openLifePlan('goals')" style="width:100%; display:flex; align-items:center; gap:8px; padding:11px 14px; margin-bottom:12px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); border-radius:12px; font-family:inherit; font-size:12.5px; cursor:pointer; text-align:left; min-height:44px;"><span style="flex:1;">🎯 재무 목표 ${(settings.financialGoals || []).length}개 · 목표 탭에서 보기</span><i class="ti ti-chevron-right" style="color:var(--text-tertiary);"></i></button>`;
 
   // 탭
   const tabs = [
@@ -24746,7 +24787,7 @@ function renderAsset() {
     if (Date.now() - lastRefresh > fiveMin) {
       window._lastAssetRefresh = Date.now();
       refreshAllAssetPrices().then(() => {
-        if (assetTab === 'holdings') renderAsset();
+        if (assetTab === 'holdings' && currentTab === 'asset') renderAsset();   // 그 사이 다른 탭으로 갔으면 덮어쓰지 않는다
       });
     }
   }
@@ -25225,7 +25266,7 @@ function saveGoal(goalId) {
 
   saveData();
   closeModal();
-  renderAsset();
+  render();
 }
 
 function editGoal(goalId) {
@@ -25238,7 +25279,7 @@ function deleteGoal(goalId) {
   saveData();
   showToast('목표 삭제됨');
   closeModal();
-  renderAsset();
+  render();
 }
 
 function updateGoalAmount(goalId) {
@@ -25269,7 +25310,7 @@ function saveGoalAmount(goalId) {
   saveData();
   showToast(`진행 금액 ${g.currentAmount.toLocaleString()}원으로 업데이트`);
   closeModal();
-  renderAsset();
+  render();
 }
 
 function renderAssetTrendCard() {
@@ -33519,11 +33560,11 @@ function openSettingsModal() {
       </button>
 
       <!-- 🌟 인생 계획 -->
-      <button onclick="closeModal(); setTimeout(openLifePlan, 250);" style="width:100%; padding:14px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); border-radius:var(--radius-md); cursor:pointer; font-family:inherit; text-align:left; margin-bottom:10px;">
+      <button onclick="closeModal(); nav('goal');" style="width:100%; padding:14px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); border-radius:var(--radius-md); cursor:pointer; font-family:inherit; text-align:left; margin-bottom:10px;">
         <div style="display:flex; align-items:center; gap:10px;">
           <span style="font-size:20px;">🌟</span>
           <div style="flex:1;">
-            <div style="font-size:13px; font-weight:600;">인생 계획</div>
+            <div style="font-size:13px; font-weight:600;">목표 · 인생 계획</div>
             <div style="font-size:11px; color:var(--text-tertiary); margin-top:1px;">비전 · 연도별 로드맵 · 버킷리스트 · 부업 · 습관</div>
           </div>
           <i class="ti ti-chevron-right" style="color:var(--text-tertiary);"></i>
