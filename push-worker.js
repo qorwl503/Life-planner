@@ -40,7 +40,7 @@
 // CORS 헤더를 만들 때 쓰려고 이번 요청의 env 를 잠깐 들고 있는다.
 // ALLOWED_ORIGIN 은 배포마다 고정된 값이라, 요청이 겹쳐도 결과가 달라지지 않는다.
 // 배포가 실제로 반영됐는지 주소창에서 확인하려고 둔다. 코드를 고칠 때마다 올린다.
-const WORKER_VERSION = '2026-12-10.4';
+const WORKER_VERSION = '2026-12-10.5';
 const ROUTE_LIST = ['/push/subscribe', '/push/unsubscribe', '/push/test', '/push/send',
   '/push/plan', '/push/status', '/relay/workout', '/relay/expense', '/relay/ping', '/widget', '/version', '/keys/status', '/keys/issue', '/keys/revoke', '/account/delete', '/widget/todo', '/holidays', '/backup/now', '/backup/list', '/backup/get', '/backup/restore', '/backup/status'];
 
@@ -332,22 +332,29 @@ function legacyOwner(env, body) {
 
 // 어떤 길로 확인됐는지 사람별로 남긴다 — 토큰 검증이 실제로 되는지 보고 나서
 // 열쇠 길을 닫기 위해서다. 토큰·열쇠 원문은 남기지 않는다.
-async function noteAuth(env, uid, via, err) {
+async function noteAuth(env, uid, via, err, path) {
   if (!env.PUSH_KV || !uid) return;
   try {
-    await env.PUSH_KV.put('authlast:' + uid, JSON.stringify({ via, at: new Date().toISOString(), err: err || '' }),
+    await env.PUSH_KV.put('authlast:' + uid, JSON.stringify({ via, at: new Date().toISOString(), err: err || '', path: path || '' }),
       { expirationTtl: 30 * 86400 });
+    // 🔒 옛 열쇠 길을 닫기 전에, 실제로 어디서 아직 쓰이는지 따로 남긴다 (3단계, 2026-12-10~)
+    //   열쇠 원문은 남기지 않는다. 길(path)별 마지막 사용 시각만.
+    if (via !== 'token' && path) {
+      await env.PUSH_KV.put('keyuse:' + uid + ':' + path, JSON.stringify({ via, at: new Date().toISOString(), err: err || '' }),
+        { expirationTtl: 90 * 86400 });
+    }
   } catch (e) {}
 }
 
-async function requireUser(request, env, body) {
+async function requireUser(request, env, body, opts) {
+  const path = (opts && opts.path) || (() => { try { return new URL(request.url).pathname; } catch (e) { return ''; } })();
   const auth = request.headers.get('Authorization') || '';
   const m = auth.match(/^Bearer\s+(.+)$/i);
   let tokenErr = '';
   if (m) {
     try {
       const who = await verifyIdToken(env, m[1].trim());
-      await noteAuth(env, who.uid, 'token');
+      await noteAuth(env, who.uid, 'token', '', path);
       if (body && body.key) await registerUploadKey(env, who.uid, body.key);
       return who;
     } catch (e) {
@@ -357,9 +364,12 @@ async function requireUser(request, env, body) {
   }
 
   // 토큰이 없거나 실패하면 예전 방식(uid + 열쇠)으로 확인한다 — 옮겨가는 동안만
+  //   🔒 tokenOnly 인 길(기기 등록·알림 보내기)은 열쇠로 못 들어온다.
+  //      위젯 주소에 든 열쇠가 새도 그 사람의 알림을 엿보는 기기를 등록할 수 없게. (2026-12-10)
   const byBody = (await bodyIdentity(env, body)) || legacyOwner(env, body);
   if (byBody) {
-    await noteAuth(env, byBody.uid, byBody.legacy ? 'legacy' : 'key', tokenErr || (m ? '' : 'no-token'));
+    await noteAuth(env, byBody.uid, byBody.legacy ? 'legacy' : 'key', tokenErr || (m ? '' : 'no-token'), path + (opts && opts.tokenOnly ? ' (거절)' : ''));
+    if (opts && opts.tokenOnly) throw new Error('로그인이 확인되지 않았어요. 앱을 껐다 켜주세요');
     return byBody;
   }
   throw new Error(tokenErr || '로그인이 필요합니다');
@@ -553,7 +563,7 @@ const planKey = (uid) => 'plan:' + uid;
 // ── 구독 등록 ──
 async function handleSubscribe(request, env) {
   const body = await request.json().catch(() => ({}));
-  const who = await requireUser(request, env, body);
+  const who = await requireUser(request, env, body, { tokenOnly: true });
   const sub = body.sub;
   if (!sub || !sub.endpoint) return json({ error: '구독 정보가 없습니다' }, 400);
 
@@ -600,7 +610,7 @@ async function handleStatus(request, env, url) {
 
 async function handleTest(request, env) {
   const body = await request.json().catch(() => ({}));
-  const who = await requireUser(request, env, body);
+  const who = await requireUser(request, env, body, { tokenOnly: true });
   const result = await sendToUser(env, who.uid, {
     title: '🔔 테스트 알림',
     body: '알림이 잘 오면 설정 끝났어요.',
@@ -611,7 +621,7 @@ async function handleTest(request, env) {
 
 async function handleSend(request, env) {
   const body = await request.json().catch(() => ({}));
-  const who = await requireUser(request, env, body);
+  const who = await requireUser(request, env, body, { tokenOnly: true });
   const result = await sendToUser(env, who.uid, {
     title: body.title || 'MyPlanner',
     body: body.body || '',
@@ -965,6 +975,14 @@ async function handleRelayWorkout(request, env, url) {
 
 
 // 앱이 '언제 무슨 내용으로 보낼지'를 넣어둔다
+// 열쇠 비교 — 글자 하나씩 맞춰 보는 시간 차로 열쇠를 알아내지 못하게, 해시끼리 끝까지 비교한다
+async function sameSecret(a, b) {
+  const [x, y] = await Promise.all([hashTok(String(a || '')), hashTok(String(b || ''))]);
+  let d = x.length ^ y.length;
+  for (let i = 0; i < Math.min(x.length, y.length); i++) d |= x.charCodeAt(i) ^ y.charCodeAt(i);
+  return d === 0 && !!a;
+}
+
 // 📱 홈 화면·잠금화면 위젯이 읽는 곳 (Scriptable 앱의 스크립트가 부른다).
 //   앱이 올려둔 '오늘 정리' 와 시간 일정을 짧게 내준다.
 //   웹 앱은 iOS 위젯을 직접 못 만들어서, 위젯 앱이 이 주소를 읽어 그린다.
@@ -980,7 +998,7 @@ async function handleWidget(env, url) {
   try { plan = JSON.parse(raw); } catch (e) { return json({ error: '저장된 내용이 깨졌어요' }, 500); }
 
   // 열쇠가 다르면 아무것도 안 준다 (내용이 개인 일정이다)
-  if (!plan.widgetKey || plan.widgetKey !== key) return json({ error: '열쇠가 맞지 않아요. 앱에서 위젯 스크립트를 다시 복사해주세요' }, 403);
+  if (!plan.widgetKey || !(await sameSecret(plan.widgetKey, key))) return json({ error: '열쇠가 맞지 않아요. 앱에서 위젯 스크립트를 다시 복사해주세요' }, 403);
 
   const now = kstNow();
   const forToday = (plan.days || []).find(d => d && d.builtFor === now.date);
@@ -1157,7 +1175,7 @@ async function handleWidgetTodo(request, env, url) {
   if (!raw) return json({ error: '앱을 한 번 열어주세요' }, 404);
   let plan;
   try { plan = JSON.parse(raw); } catch (e) { return json({ error: '저장된 내용이 깨졌어요' }, 500); }
-  if (!plan.widgetKey || plan.widgetKey !== key) return json({ error: '열쇠가 맞지 않아요. 앱에서 위젯 스크립트를 다시 복사해주세요' }, 403);
+  if (!plan.widgetKey || !(await sameSecret(plan.widgetKey, key))) return json({ error: '열쇠가 맞지 않아요. 앱에서 위젯 스크립트를 다시 복사해주세요' }, 403);
 
   const op = String(body.op || '');
   if (!['done', 'undo', 'add'].includes(op)) return json({ error: '할 일을 알 수 없어요' }, 400);
@@ -1761,6 +1779,7 @@ function cors(env) {
 function json(body, status = 200) {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { 'Content-Type': 'application/json; charset=utf-8', ...cors(ENV) },
+    // 개인 내용(위젯·요약)이 중간 캐시나 기기 캐시에 남지 않게
+    headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...cors(ENV) },
   });
 }
