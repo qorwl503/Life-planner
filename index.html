@@ -5909,6 +5909,32 @@ function lifeApplyOps(ops, before) {
   };
 }
 
+
+// 목표 묶음 통계 — 기록이 없는 숫자 목표는 '미달성'이 아니라 '기록 없음'으로 따로 센다
+function goalListStat(list) {
+  const st = { total: 0, done: 0, noRecord: 0 };
+  (list || []).forEach(g => {
+    st.total++;
+    if (goalDone(g)) st.done++;
+    else if (goalHasCount(g) && !(Number(g.cur) > 0) && !g.touchedAt) st.noRecord++;
+  });
+  return st;
+}
+function goalStatText(st) {
+  if (!st.total) return '목표 없음';
+  return `${st.done}/${st.total} 달성` + (st.noRecord ? ` · 기록 없음 ${st.noRecord}` : '');
+}
+// 아직 오지 않은 해(예: 12월에 내년)의 연간 목표도 미리 적을 수 있게 — 할 일 탭 목표와 같은 'YYYY' 목록에 들어간다
+function lifeAddYearGoal(y) {
+  const text = lifeAsk(`${y}년 연간 목표 (예: 책 12권 읽기)`); if (!text) return;
+  const cnt = lifeAsk('숫자로 셀 목표면 횟수와 단위 (예: 12권). 체크만 할 거면 비우기', '');
+  if (cnt === null) return;
+  const m = String(cnt).match(/^([0-9]+)\s*(.*)$/);
+  const goal = { id: Date.now() + Math.random(), text: text.slice(0, 60), done: false };
+  if (m && Number(m[1]) > 0) { goal.target = Number(m[1]); goal.unit = m[2].slice(0, 6); goal.cur = 0; }
+  getMonthlyGoals(String(y)).push(goal);
+  saveData(); render();
+}
 // ===== 🎯 목표 탭 (2026-12-11) =====
 // 목표·인생 계획을 한 화면에: 비전 → 이번 달 목표 → 로드맵·올해 → (접힘) 인생·재무 목표 · 습관 · 버킷 · 부업
 // 작은 내부 탭은 두지 않는다. 접힘 상태는 이 기기에만 기억한다.
@@ -6012,9 +6038,9 @@ function renderGoal() {
         ${Y.assetGoal ? `<div style="font-size:12px; margin-top:6px;">자산 목표 <b>${fmtEok(Y.assetGoal)}</b>${Y.year <= thisYear + 1 ? ` · 지금 ${fmtEok(nw.net)} (${Math.round(nw.net / Y.assetGoal * 100)}%)` : ''}</div>${Y.year <= thisYear + 1 ? bar(nw.net / Y.assetGoal * 100, '#6BA986') : ''}` : ''}
         <div style="margin-top:6px;">
           ${(Y.items || []).map(it => `<label style="display:flex; gap:9px; align-items:center; min-height:36px; font-size:13px;"><input type="checkbox" ${it.done ? 'checked' : ''} onchange="lifeToggleYearItem(${Y.year}, '${escapeHTML(String(it.id))}')" style="width:18px; height:18px;"> <span style="${it.done ? 'text-decoration:line-through; color:var(--text-tertiary);' : ''}">${escapeHTML(it.text || '')}</span></label>`).join('')}
-          ${linked.length ? `<div style="font-size:11px; color:var(--text-tertiary); margin:6px 0 2px;">🎯 ${Y.year}년 연간 목표</div>` + linked.map(g => `<div style="font-size:13px; min-height:30px; display:flex; align-items:center; gap:7px;">${goalDone(g) ? '✅' : '⬜'} <span>${escapeHTML(g.text || '')}</span>${goalHasCount(g) ? `<span style="color:var(--text-tertiary); font-size:11px;">${Number(g.cur) || 0}/${g.target}${escapeHTML(g.unit || '')}</span>` : ''}</div>`).join('') : ''}
+          ${linked.length ? `<div style="font-size:11px; color:var(--text-tertiary); margin:6px 0 2px;">🎯 ${Y.year}년 연간 목표</div>` + linked.map(g => `<div style="font-size:13px; min-height:30px; display:flex; align-items:center; gap:7px;">${goalDone(g) ? '✅' : '⬜'} <span>${escapeHTML(g.text || '')}</span>${goalHasCount(g) ? `<span style="color:var(--text-tertiary); font-size:11px;">${(!(Number(g.cur) > 0) && !g.touchedAt) ? '기록 없음' : (Number(g.cur) || 0) + '/' + g.target + escapeHTML(g.unit || '')}</span>` : ''}</div>`).join('') : ''}
         </div>
-        <div style="display:flex; gap:6px; margin-top:8px;"><button onclick="lifeAddYearItem(${Y.year})" style="${btn}">＋ 할 일</button><button onclick="lifeEditYear(${Y.year})" style="${btn}">✏️ 해 정보</button></div>
+        <div style="display:flex; gap:6px; margin-top:8px; flex-wrap:wrap;"><button onclick="lifeAddYearItem(${Y.year})" style="${btn}">＋ 할 일</button><button onclick="lifeAddYearGoal(${Y.year})" style="${btn}">＋ ${Y.year}년 목표</button><button onclick="lifeEditYear(${Y.year})" style="${btn}">✏️ 해 정보</button></div>
       </div>
     </div>`;
   } else {
@@ -6025,13 +6051,14 @@ function renderGoal() {
   // 인생·재무 목표: 인생 목표(최종·중간) + 예전 자산 탭 재무 목표를 한곳에
   const fg = settings.financialGoals || [];
   const lifeGoalsHTML = L.goals.slice().sort((a, b) => (a.tier === 'final' ? 0 : 1) - (b.tier === 'final' ? 0 : 1)).map(g => {
+    const noRec = g.metric !== 'netWorth' && (g.cur === undefined || g.cur === null || g.cur === '');
     const cur = g.metric === 'netWorth' ? nw.net : Number(g.cur) || 0;
-    const pct = Number(g.target) > 0 ? cur / Number(g.target) * 100 : null;
+    const pct = Number(g.target) > 0 && !noRec ? cur / Number(g.target) * 100 : null;
     return `<div onclick="lifeEditGoal('${escapeHTML(String(g.id))}')" style="padding:9px 0; border-top:0.5px solid var(--border-tertiary); cursor:pointer;">
       <div style="display:flex; gap:8px; align-items:center;"><span style="font-size:18px;">${escapeHTML(g.icon || '🎯')}</span>
         <div style="flex:1;"><div style="font-size:13px; font-weight:700;">${escapeHTML(g.title || '')} <span style="font-size:10px; color:var(--text-tertiary); font-weight:500;">${g.tier === 'final' ? '최종' : '중간'}</span></div>
         ${g.desc ? `<div style="font-size:11.5px; color:var(--text-secondary);">${escapeHTML(g.desc)}</div>` : ''}</div></div>
-      ${pct !== null ? `${bar(pct)}<div style="font-size:10.5px; color:var(--text-tertiary);">${fmtEok(cur)} / ${fmtEok(g.target)} · ${pct.toFixed(1)}%${g.metric === 'netWorth' ? ' · 순자산 자동' : ' · 직접 입력'}</div>` : '<div style="font-size:10.5px; color:var(--text-tertiary);">숫자 목표 없음</div>'}
+      ${pct !== null ? `${bar(pct)}<div style="font-size:10.5px; color:var(--text-tertiary);">${fmtEok(cur)} / ${fmtEok(g.target)} · ${pct.toFixed(1)}%${g.metric === 'netWorth' ? ' · 순자산 자동' : ' · 직접 입력'}</div>` : `<div style="font-size:10.5px; color:var(--text-tertiary);">${noRec && Number(g.target) > 0 ? '목표 ' + fmtEok(g.target) + ' · 기록 없음 (진행 값을 아직 안 적었어요)' : '숫자 목표 없음'}</div>`}
     </div>`; }).join('');
   let finHTML = '';
   try { finHTML = fg.length ? renderFinancialGoalsCard(netWorth().total) : `<div style="display:flex; align-items:center; gap:8px; padding-top:10px; border-top:0.5px solid var(--border-tertiary);"><span style="flex:1; font-size:12px; color:var(--text-tertiary);">💰 재무 목표(목표 금액·마감일·연결 자산)가 아직 없어요</span><button onclick="openGoalModal()" style="${btn}">＋ 재무 목표</button></div>`; } catch (e) { finHTML = ''; }
@@ -6040,6 +6067,38 @@ function renderGoal() {
     `<div style="display:flex; justify-content:flex-end;"><button onclick="lifeEditGoal()" style="${btn}">＋ 인생 목표</button></div>
      ${lifeGoalsHTML || '<div style="font-size:12px; color:var(--text-tertiary); padding:6px 0;">인생 목표가 아직 없어요</div>'}
      <div style="margin-top:10px;">${finHTML}</div>`, false);
+
+  // 📅 5개년 계획 — 올해부터 5년, 해마다 자산 목표·할 일·연간 목표 진행을 한눈에
+  const fiveYrs = []; for (let y = thisYear; y < thisYear + 5; y++) fiveYrs.push(y);
+  const fiveRows = fiveYrs.map(y => {
+    const Yr = L.years.find(x => x.year === y) || null;
+    const ag = goalListStat(getMonthlyGoals(String(y)));
+    const items = (Yr && Yr.items) || [];
+    const idone = items.filter(i => i.done).length;
+    return `<div onclick="window._lifeYear=${y}; ${Yr ? '' : `lifeData().years.some(x=>x.year===${y}) || (lifeSnapshot('${y}년 추가'), lifeData().years.push({ year: ${y}, title: '', items: [] }), saveData(true)); `}render(); document.querySelector('.screen').scrollTop = 0;" style="display:flex; align-items:center; gap:8px; min-height:44px; border-top:0.5px solid var(--border-tertiary); cursor:pointer;">
+      <b style="width:42px; font-size:13px;">${y}</b>
+      <div style="flex:1; min-width:0;"><div style="font-size:12.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${Yr && Yr.title ? escapeHTML(Yr.title) : '<span style="color:var(--text-tertiary);">계획 없음</span>'}</div>
+        <div style="font-size:10.5px; color:var(--text-tertiary);">${Yr && Yr.assetGoal ? '자산 ' + fmtEok(Yr.assetGoal) + ' · ' : ''}할 일 ${idone}/${items.length} · 연간 목표 ${goalStatText(ag)}</div></div>
+      <i class="ti ti-chevron-right" style="color:var(--text-tertiary);"></i></div>`;
+  }).join('');
+  const halfKey = thisYear + (new Date().getMonth() < 6 ? '-H1' : '-H2');
+  const hs = goalListStat(getMonthlyGoals(halfKey));
+  html += goalSec('five', '📅 반기·5개년 계획', `${thisYear}–${thisYear + 4}`,
+    `<div style="font-size:12px; color:var(--text-secondary); padding-bottom:8px;">이번 반기 목표: <b>${goalStatText(hs)}</b> <span style="color:var(--text-tertiary);">(위 이번 달 목표 칸의 '${new Date().getMonth() < 6 ? '상' : '하'}반기' 버튼에서 고쳐요)</span></div>${fiveRows}`, false);
+
+  // 📊 결산 — 목표 달성(기록 없음은 따로) + 홈의 월간 리포트와 같은 내용
+  const mNow = todayKey().slice(0, 7);
+  const prevD = new Date(); prevD.setDate(1); prevD.setMonth(prevD.getMonth() - 1);
+  const mPrev = `${prevD.getFullYear()}-${String(prevD.getMonth() + 1).padStart(2, '0')}`;
+  const sNow = goalListStat(getMonthlyGoals(mNow)), sPrev = goalListStat(getMonthlyGoals(mPrev)), sYear = goalListStat(getMonthlyGoals(String(thisYear)));
+  let recap = '';
+  try { recap = buildMonthlySummary(mPrev).split('\n').slice(1).map(l => `<div style="font-size:12px; line-height:1.6;">${escapeHTML(l)}</div>`).join(''); } catch (e) { recap = ''; }
+  html += goalSec('recap', '📊 월간·연간 결산', '',
+    `<div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:6px; text-align:center; margin-bottom:10px;">
+      ${[['이번 달', sNow], ['지난달', sPrev], [thisYear + '년', sYear]].map(([l, st]) => `<div style="background:var(--bg-secondary); border-radius:10px; padding:8px 4px;"><div style="font-size:10.5px; color:var(--text-tertiary);">${l} 목표</div><div style="font-size:15px; font-weight:800;">${st.total ? Math.round(st.done / st.total * 100) + '%' : '—'}</div><div style="font-size:10px; color:var(--text-tertiary);">${goalStatText(st)}</div></div>`).join('')}
+    </div>
+    ${recap ? `<div style="font-size:11px; color:var(--text-tertiary); margin-bottom:3px;">${Number(mPrev.slice(5))}월 정리</div>${recap}` : ''}
+    <button onclick="nav('calendar')" style="${btn} margin-top:8px;">🏠 홈의 월간 리포트 보기</button>`, false);
 
   const hb = L.habits.map(h => `<div style="min-height:40px; padding:6px 0; border-top:0.5px solid var(--border-tertiary); font-size:13px; display:flex; gap:8px; align-items:center;">
       <span style="flex:1;">${escapeHTML(h.text || '')}${h.link ? `<div style="font-size:11px; color:var(--text-tertiary);">${LIFE_LINKS[h.link] || ''} · ${escapeHTML(lifeHabitStat(h))}</div>` : ''}</span>
@@ -6185,6 +6244,7 @@ function bumpMonthlyGoal(id, delta) {
   if (!g || !goalHasCount(g)) return;
   const before = goalDone(g);
   g.cur = Math.max(0, (Number(g.cur) || 0) + delta);
+  g.touchedAt = Date.now();   // '기록 없음'(아직 한 번도 안 적음)과 '0'(적었는데 0)을 나눈다
   g.done = goalDone(g);
   if (!before && g.done) { haptic(); showToast(`🎉 ${g.text} 달성!`); }
   saveData();
