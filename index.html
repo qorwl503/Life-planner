@@ -13145,7 +13145,10 @@ function renderMoney() {
       <button onclick="openSmsSyncGuide()" style="flex:1; padding:10px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); color:var(--text-secondary); border-radius:10px; font-size:11.5px; font-weight:700; cursor:pointer; font-family:inherit;">
         💬 문자 자동 연동
       </button>
-    </div>`;
+    </div>
+    <button onclick="openShotExpenseGuide()" style="width:100%; margin:-4px 0 12px; padding:10px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); color:var(--text-secondary); border-radius:10px; font-size:11.5px; font-weight:700; cursor:pointer; font-family:inherit;">
+      ⚡ 결제 알림 뒷면 톡톡으로 넣기
+    </button>`;
 
   if (typeof window.fixedExpanded === 'undefined') window.fixedExpanded = false;
 
@@ -21370,23 +21373,40 @@ async function drainExpenseInbox(silent = true) {
     return 0;
   }
 
-  let added = 0, dup = 0;
+  let added = 0, dup = 0, unread = 0;
   for (const it of picked) {
-    const item = it.sms ? expenseFromSms(it.sms) : {
+    // ⚠️ 서버(단축어 중계)는 본문을 'text' 로 넣는다. 예전엔 'sms' 만 읽어서
+    //    서버로 들어온 건이 금액 0 으로 읽혀 조용히 버려졌다. (2026-12-10 고침)
+    const raw = it.sms || it.text || '';
+    let items;
+    if (it.src === 'shot') items = parseShotExpenses(raw);          // 📸 결제 알림 캡처 — 여러 건
+    else if (raw) { const one = expenseFromSms(raw); items = one ? [one] : []; }
+    else items = [{
       amount: Number(it.amount) || 0,
       dateKey: it.date || todayKey(),
       store: it.store || '',
       cat: it.cat || '',
       isIncome: String(it.type || '').toLowerCase() === 'income',
-    };
-    if (item && addParsedExpense(item)) added++;
-    else dup++;
+    }];
+    items = items.filter(x => x && Number(x.amount) > 0);
+
+    // 못 읽은 것은 지우지 않는다 — 나중에 읽는 법이 좋아지면 다시 꺼내 쓸 수 있게.
+    //   (한 달 지난 것만 정리한다)
+    if (!items.length) {
+      unread++;
+      if (Date.now() - (Number(it.at) || Date.now()) < 30 * 86400000) continue;
+    }
+    for (const item of items) {
+      if (!item.cat && item.category) item.cat = item.category;
+      if (addParsedExpense(item)) added++; else dup++;
+    }
 
     try {
       const { deleteDoc, doc, db } = window._fb;
       await deleteDoc(doc(db, 'users', currentUser.uid, EXPENSE_INBOX, it.id));
     } catch (e) { console.warn('수신함 정리 실패:', it.id, e); }
   }
+  if (unread && !silent) showToast(`읽지 못한 내역 ${unread}건은 보관해 뒀어요`);
 
   if (added > 0) {
     saveData();
@@ -21397,6 +21417,101 @@ async function drainExpenseInbox(silent = true) {
     showToast(dup ? `이미 있는 내역 ${dup}건이라 넘어갔어요` : '새로 들어온 내역이 없어요');
   }
   return added;
+}
+
+// ===== ⚡ 결제 알림 캡처 → 가계부 (3단계, 2026-12-10) =====
+// 아이폰 단축어는 앱 알림(카드사·토스 푸시)을 못 읽는다. 대신 알림이 떠 있는 화면을
+// 뒷면 두 번 탭(또는 동작 버튼)으로 찍으면, 단축어가 기기 안에서 글자를 뽑아(사진은 안 보냄)
+// 서버로 보내고, 앱이 그 글자에서 결제 줄만 골라 넣는다.
+const SHOT_PAY = /승인|결제|사용|일시불|할부|체크|출금|입금|이체|환불|환급/;
+function parseShotExpenses(text) {
+  const lines = String(text || '').split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+  const out = [], seen = new Set();
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (!/[0-9][0-9,]{2,}\s*원/.test(line)) continue;
+    // '누적 1,234,000원' '잔액 …원' '한도' '포인트' 줄은 결제 금액이 아니다
+    const head = line.replace(/(잔액|누적|한도|포인트|적립|청구).*$/, '');
+    if (!/[0-9][0-9,]{2,}\s*원/.test(head)) continue;
+    const near = [lines[i - 1] || '', line, lines[i + 1] || ''].join(' ');
+    if (!SHOT_PAY.test(near)) continue;            // 결제 말이 없는 금액(광고·쿠폰)은 건너뛴다
+    if (/취소/.test(near)) continue;               // 취소는 자동으로 빼면 위험 — 손으로
+    const p = parseExpenseText(head);
+    if (!p) continue;
+    const cleanStore = (x) => String(x || '').replace(/\[[^\]]*\]|\([^)]*\)/g, ' ')
+      .replace(/^(결제|사용|승인|일시불|체크|출금|완료|\s)+/g, '').replace(/\s*(결제|사용|승인)(완료)?$/, '').replace(/\s+/g, ' ').trim();
+    // 알림 한 칸의 머리글(앱 이름·'n분 전'·시각)은 가맹점이 아니다
+    const plain = (x) => { x = cleanStore(x); return x && x.length <= 30 && !/[0-9][0-9,]{2,}\s*원|\d{1,2}:\d{2}|전$|^지금$|^어제$|^오[전후]|카드$|^토스$|뱅크$|페이$/.test(x) ? x : ''; };
+    p.store = cleanStore(p.store);
+    if (!p.store) {   // '45,800원 일시불 12/10 14:32 이마트 성수점' 처럼 시각 뒤에 오는 경우
+      const m = head.match(/\d{1,2}:\d{2}\s+([가-힣A-Za-z0-9&.\- ]{2,30})/);
+      if (m) p.store = cleanStore(m[1]);
+    }
+    if (!p.store) p.store = plain(lines[i + 1]) || plain(lines[i - 1]);
+    p.isIncome = /입금|환불|환급|이체받/.test(near) && !/출금|결제|승인/.test(near);
+    p.category = guessExpenseCategoryFromText(p.store + ' ' + near);
+    p.cat = p.category;
+    const k = p.dateKey + '|' + p.amount + '|' + p.store;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push(p);
+  }
+  return out.slice(0, 20);
+}
+
+async function openShotExpenseGuide() {
+  const relay = pushServerUrl();
+  const ready = await checkRelayReady();
+  let tok = relayToken('expense');
+  // 받아둔 전용 주소가 서버에 살아 있는지 확인하고, 없으면 자동으로 새로 받는다 (사용자가 할 일 없음)
+  if (relay && ready) {
+    try {
+      const st = await fetch(relay.replace(/\/+$/, '') + '/keys/status', { method: 'POST', headers: await pushAuthHeaders(), body: '{}' }).then(r => r.json());
+      const alive = st && st.purposes && st.purposes.expense;
+      if (!tok || !alive) {
+        const d = await fetch(relay.replace(/\/+$/, '') + '/keys/issue', { method: 'POST', headers: await pushAuthHeaders(), body: JSON.stringify({ purpose: 'expense' }) }).then(r => r.json());
+        if (d && d.token) { settings.relayTokens = Object.assign({}, settings.relayTokens || {}, { expense: d.token }); saveData(); tok = d.token; }
+      }
+    } catch (e) { console.warn('결제 알림 주소 확인 실패:', e); }
+  }
+  const url = (relay && tok) ? `${relay.replace(/\/+$/, '')}/relay/expense?t=${encodeURIComponent(tok)}&src=shot` : '';
+  const step = (n, html) => `<div style="display:flex; gap:9px; margin-bottom:9px;"><div style="flex:none; width:20px; height:20px; border-radius:10px; background:var(--accent-tab, #6B5B96); color:#fff; font-size:11px; font-weight:800; display:flex; align-items:center; justify-content:center;">${n}</div><div style="font-size:11.5px; color:var(--text-secondary); line-height:1.7;">${html}</div></div>`;
+  modal.innerHTML = `
+    <div class="modal">
+      <div class="modal-handle"></div>
+      <div class="modal-header">
+        <button class="modal-cancel" onclick="closeModal()">닫기</button>
+        <h2 style="font-size:15px;">⚡ 결제 알림 → 가계부</h2>
+        <span style="width:44px;"></span>
+      </div>
+      <div style="padding:11px 12px; background:var(--bg-info); border-radius:10px; margin-bottom:12px; font-size:11.5px; color:var(--text-info); line-height:1.8;">
+        카드·토스 결제 알림이 떴을 때 <b>폰 뒷면을 톡톡</b> 두 번 치면<br>화면 속 결제 내역이 가계부에 들어가요. 여러 건이 보이면 한꺼번에요.
+      </div>
+      <div style="padding:10px 12px; background:var(--bg-secondary); border-radius:10px; margin-bottom:14px; font-size:10.5px; color:var(--text-tertiary); line-height:1.7;">
+        🔒 사진은 폰 밖으로 안 나가요. 아이폰이 기기 안에서 글자만 읽어 보내고, 서버에는 그 글자도 앱이 가져가면 지워져요.
+      </div>
+      ${url ? `
+      <div style="font-size:12px; font-weight:800; margin:0 0 10px;">한 번만 설정 (2분)</div>
+      ${step(1, `아래 <b>주소 복사</b>를 누르세요`)}
+      <button onclick="navigator.clipboard?.writeText(${escapeHTML(JSON.stringify(url))}).then(()=>showToast('📋 복사했어요')).catch(()=>showToast('복사 실패'))" style="width:100%; margin:0 0 12px; padding:11px; border:none; background:var(--accent-tab, #6B5B96); color:#fff; border-radius:10px; font-size:12.5px; font-weight:800; cursor:pointer; font-family:inherit;">📋 주소 복사</button>
+      ${step(2, `<b>단축어</b> 앱 → 오른쪽 위 <b>+</b> → 이름을 <b>결제 기록</b>으로`)}
+      ${step(3, `동작 3개를 순서대로 넣기<br>· <b>스크린샷 찍기</b><br>· <b>이미지에서 텍스트 추출</b><br>· <b>URL의 콘텐츠 가져오기</b> → URL 자리에 복사한 주소 붙여넣기 → <b>방법 POST</b>, <b>본문 JSON</b>, 키 <code>text</code> 값은 <b>추출된 텍스트</b>`)}
+      ${step(4, `아이폰 <b>설정 → 손쉬운 사용 → 터치 → 뒷면 탭 → 이중 탭</b> → <b>결제 기록</b> 고르기<br><span style="opacity:0.8;">동작 버튼이 있는 아이폰은 설정 → 동작 버튼 → 단축어 → 결제 기록 도 돼요</span>`)}
+      <div style="padding:10px 12px; background:var(--bg-success); border-radius:10px; margin-top:6px; font-size:11px; color:var(--text-success); line-height:1.7;">
+        끝! 결제 알림이 뜨면 뒷면을 두 번 톡톡. 서버에 닿으면 <b>💳 카드 내역 도착</b> 알림이 오고, 앱을 열 때 가계부에 들어가요.
+      </div>
+      <div style="font-size:10.5px; color:var(--text-tertiary); line-height:1.7; margin-top:10px;">
+        · 같은 날짜·금액·가맹점이 이미 있으면 넣지 않아요<br>
+        · <b>취소</b> 알림은 자동으로 빼지 않아요 — 가계부에서 직접 지워주세요<br>
+        · 이 주소가 남에게 보였다면 아래에서 새로 받으세요 (옛 주소는 바로 끊겨요)
+      </div>
+      <button onclick="issueRelayAddress('expense', openShotExpenseGuide)" style="width:100%; margin-top:10px; padding:10px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); color:var(--text-secondary); border-radius:10px; font-size:11.5px; font-weight:700; cursor:pointer; font-family:inherit;">🔄 주소 새로 받기</button>
+      ` : `
+      <div style="padding:11px 12px; background:var(--bg-warning); border-radius:10px; font-size:11.5px; color:var(--text-warning); line-height:1.8;">
+        알림 서버에 연결이 안 돼서 주소를 못 만들었어요. 설정 → 알림을 켠 뒤 다시 열어주세요.
+      </div>`}
+    </div>`;
+  modal.classList.add('show');
 }
 
 // 문자 연동 안내

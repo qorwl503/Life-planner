@@ -40,7 +40,7 @@
 // CORS 헤더를 만들 때 쓰려고 이번 요청의 env 를 잠깐 들고 있는다.
 // ALLOWED_ORIGIN 은 배포마다 고정된 값이라, 요청이 겹쳐도 결과가 달라지지 않는다.
 // 배포가 실제로 반영됐는지 주소창에서 확인하려고 둔다. 코드를 고칠 때마다 올린다.
-const WORKER_VERSION = '2026-12-10.5';
+const WORKER_VERSION = '2026-12-10.6';
 const ROUTE_LIST = ['/push/subscribe', '/push/unsubscribe', '/push/test', '/push/send',
   '/push/plan', '/push/status', '/relay/workout', '/relay/expense', '/relay/ping', '/widget', '/version', '/keys/status', '/keys/issue', '/keys/revoke', '/account/delete', '/widget/todo', '/holidays', '/backup/now', '/backup/list', '/backup/get', '/backup/restore', '/backup/status'];
 
@@ -708,8 +708,10 @@ async function handleRelayExpense(request, env, url) {
   else if (url && url.searchParams.get('text')) text = url.searchParams.get('text');
   else text = stripBreaks(raw).slice(0, 2000);
 
-  text = String(text || '').trim().slice(0, 2000);
-  if (!text) return json({ error: '문자 내용이 비어 있어요' }, 400);
+  // ⚡ 결제 알림 캡처(src=shot) — 화면 글자 전체라 문자보다 길다. 앱이 결제 줄만 골라낸다.
+  const src = String((url && url.searchParams.get('src')) || (parsed && typeof parsed.src === 'string' && parsed.src) || '') === 'shot' ? 'shot' : '';
+  text = String(text || '').trim().slice(0, src ? 4000 : 2000);
+  if (!text) return json({ error: src ? '화면에서 글자를 못 읽었어요' : '문자 내용이 비어 있어요' }, 400);
 
   // ⚠️ 규칙의 hasOnly 목록에 없는 항목을 넣으면 저장이 통째로 거부된다.
   const proj = env.FIREBASE_PROJECT_ID;
@@ -719,8 +721,11 @@ async function handleRelayExpense(request, env, url) {
       key: { stringValue: keyFromUrl },
       text: { stringValue: text },
       at: { integerValue: String(Date.now()) },
+      ...(src ? { src: { stringValue: src } } : {}),
     },
   });
+  // 캡처는 전용 주소(서버 출입증)로만 받는다 — 규칙 직행 길은 src 항목을 허용하지 않는다
+  if (src && !useAdmin) return json({ error: '이 주소로는 캡처를 못 받아요. 앱의 ⚡ 결제 알림 화면에서 주소를 다시 복사해주세요' }, 401);
 
   const target = `https://firestore.googleapis.com/v1/projects/${proj}/databases/(default)/documents/users/${uid}/expenseInbox?key=${apiKey}`;
   const res = useAdmin
@@ -743,14 +748,16 @@ async function handleRelayExpense(request, env, url) {
   // 저장됐으면 알림으로도 알려준다 — 앱을 안 열어도 들어온 걸 알 수 있게
   let pushed = { sent: 0 };
   try {
+    // 캡처는 화면 글자 전체라 알림에 그대로 띄우지 않는다 (다른 앱 알림 내용이 섞여 있을 수 있다)
+    const amts = src ? (text.match(/[0-9][0-9,]{2,}\s*원/g) || []).slice(0, 3) : [];
     pushed = await sendToUser(env, uid, {
       title: '💳 카드 내역 도착',
-      body: text.slice(0, 80),
+      body: src ? (amts.length ? `캡처에서 ${amts.join(', ')} — 앱을 열면 가계부에 들어가요` : '캡처를 받았어요 — 앱을 열면 확인할게요') : text.slice(0, 80),
       tag: 'expense-' + kstNow().date,
     });
   } catch (e) {}
 
-  return json({ ok: true, chars: text.length, push: pushed });
+  return json({ ok: true, chars: text.length, src: src || undefined, push: pushed });
 }
 
 async function handleRelayWorkout(request, env, url) {
