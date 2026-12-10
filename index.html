@@ -1404,8 +1404,21 @@ async function cloudWrite(payload) {
     // 이번 저장에서 바뀐 것 + 지난번에 못 남긴 것(대기열). 한 번에 LEDGER_LOG_MAX 건까지만 — 나머지는 대기열에 두고 바로 이어서 저장
     const diff = ledgerDiff(payload && payload.budget && payload.budget.expenses);
     const at0 = Date.now();
-    const fresh = diff ? diff.out.map((r, i) => ({ ...r, at: at0 + i })) : [];
-    const pending = ledgerQueue().concat(fresh);
+    // 이력 한 건마다 고유 번호(lid)를 붙여 문서 이름으로 쓴다 → 같은 이력을 두 번 보내도 두 건이 되지 않는다
+    const newLid = () => 'L' + at0.toString(36) + Math.random().toString(36).slice(2, 10);
+    const fresh = diff ? diff.out.map((r, i) => ({ ...r, at: at0 + i, lid: newLid() })) : [];
+    let queued = ledgerQueue();
+    // 대기열은 앱을 켠 뒤 처음 보낼 때 한 번, 이미 서버에 들어간 것(저장 직후 앱이 꺼진 경우)을 걸러 낸다
+    if (queued.length && !window._ledgerQChecked) {
+      window._ledgerQChecked = true;
+      const { getDoc } = window._fb;
+      const seen = await Promise.all(queued.slice(0, LEDGER_LOG_MAX).map(r => r.lid
+        ? getDoc(doc(db, 'users', currentUser.uid, 'ledgerLog', r.lid)).then(x => x.exists()).catch(() => false) : false));
+      queued = queued.filter((r, i) => !seen[i]);
+      setLedgerQueue(queued);
+    }
+    queued = queued.map(r => r.lid ? r : { ...r, lid: newLid() });
+    const pending = queued.concat(fresh);
     const nowRows = pending.slice(0, LEDGER_LOG_MAX), later = pending.slice(LEDGER_LOG_MAX);
     const mainDoc = doc(db, 'users', currentUser.uid);
     let logged = false;
@@ -1414,7 +1427,7 @@ async function cloudWrite(payload) {
       const batch = writeBatch(db);
       batch.set(mainDoc, { ...payload, dataVersion: base + 1, mutationId });
       const dev = ledgerDevice();
-      nowRows.forEach(r => batch.set(doc(collection(db, 'users', currentUser.uid, 'ledgerLog')),
+      nowRows.forEach(r => batch.set(doc(db, 'users', currentUser.uid, 'ledgerLog', r.lid),
         { op: r.op, eid: r.eid, before: r.before, after: r.after, at: Number(r.at) || at0, ver: base + 1, dev, mid: mutationId }));
       window._lastAttempt.queueIfSaved = later;      // 응답만 잃었을 때도 대기열을 맞게 정리하려고
       try {
