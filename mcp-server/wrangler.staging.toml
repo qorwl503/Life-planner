@@ -6,7 +6,7 @@ compatibility_date = "2026-11-01"
 workers_dev = true
 preview_urls = false
 
-kv_namespaces = [{ binding = "OAUTH_KV", id = "bbd57a55344a4239bc8ce98ce4fc2232" }]
+kv_namespaces = [{ binding = "OAUTH_KV", id = "bbd57a55344a4239bc8ce98ce4fc2232" }, { binding = "PUSH_KV", id = "0720baede35c4ee99577fa2db7c5f378" }]   # PUSH_KV: AI 가 건 할 일 알림을 알림 서버 예약에 바로 넣기
 
 [vars]
 FIREBASE_PROJECT_ID = "myplanner-staging"

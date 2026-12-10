@@ -7,7 +7,7 @@ compatibility_date = "2026-11-01"
 workers_dev = true
 preview_urls = false
 
-kv_namespaces = [{ binding = "OAUTH_KV", id = "e43fc0e0d7e344c0b220af8847921f6c" }]
+kv_namespaces = [{ binding = "OAUTH_KV", id = "e43fc0e0d7e344c0b220af8847921f6c" }, { binding = "PUSH_KV", id = "f642985c6f644620b806673f5b46003f" }]   # PUSH_KV: AI 가 건 할 일 알림을 알림 서버 예약에 바로 넣기
 
 [vars]
 FIREBASE_PROJECT_ID = "life-planner-a03d2"

@@ -297,7 +297,7 @@ function todoBrief(t, date) {
   const done = t.repeat && t.repeat.type ? !!(t.doneDates && t.doneDates[date]) : !!t.done;
   return { id: String(t.id), title: t.title, date: t.dateKey || '', end_date: t.endDateKey || undefined, time: t.time || undefined,
     end_time: t.endTime || undefined, category: t.tag || undefined, done, repeat: t.repeat && t.repeat.type ? t.repeat.type : undefined,
-    memo: t.memo ? String(t.memo).slice(0, 80) : undefined };
+    memo: t.memo ? String(t.memo).slice(0, 80) : undefined, alarm: Number(t.alarmBefore) >= 0 && t.time ? ALARM_LABEL[Number(t.alarmBefore)] : undefined };
 }
 function todoOnDate(t, d) {
   if (t.repeat && t.repeat.type) return (t.dateKey || '') <= d;   // 반복 규칙 세부는 앱이 판단 — 후보로만 표시
@@ -305,6 +305,38 @@ function todoOnDate(t, d) {
   return t.dateKey === d;
 }
 function findTodo(todos, id) { return (todos || []).findIndex((t) => String(t.id) === String(id)); }
+
+// ⏰ 할 일 알림 — 앱의 알림 선택과 같은 보기. 사용자가 알림을 말했을 때만 쓴다 (기본은 '안 함')
+const ALARM_MIN = { none: -1, on_time: 0, '10m': 10, '30m': 30, '1h': 60, '1d': 1440 };
+const ALARM_LABEL = { '-1': '알림 안 함', 0: '정시 알림', 10: '10분 전 알림', 30: '30분 전 알림', 60: '1시간 전 알림', 1440: '하루 전 알림' };
+const ALARM_SCHEMA = { type: 'string', enum: Object.keys(ALARM_MIN),
+  description: '알림: on_time(정시)·10m·30m·1h·1d(하루 전)·none(끔). 사용자가 알림을 말했을 때만 넣는다. 시간(time)이 있어야 울린다.' };
+// 알림 시각 계산 (앱의 todoAlarmAt 과 같은 규칙)
+function alarmAt(t) {
+  const v = Number(t.alarmBefore);
+  if (!t.time || !TIME_RE.test(t.time) || !(v >= 0) || !DATE_RE.test(String(t.dateKey || ''))) return null;
+  const [hh, mm] = t.time.split(':').map(Number);
+  let mins = hh * 60 + mm - v; let ms = Date.parse(t.dateKey + 'T00:00:00Z');
+  while (mins < 0) { mins += 1440; ms -= 86400000; }
+  return { on: new Date(ms).toISOString().slice(0, 10), at: String(Math.floor(mins / 60) % 24).padStart(2, '0') + ':' + String(mins % 60).padStart(2, '0') };
+}
+// 앱이 꺼져 있어도 울리게, 알림 서버의 예약 목록에 바로 넣는다 (앱을 열면 앱이 전체를 다시 올린다)
+async function syncAlarm(env, uid, before, after) {
+  if (!env.PUSH_KV) return false;
+  const key = 'plan:' + uid;
+  const raw = await env.PUSH_KV.get(key);
+  if (!raw) return false;                                 // 앱에서 알림을 한 번도 켠 적 없는 사람
+  let plan; try { plan = JSON.parse(raw); } catch (e) { return false; }
+  let list = Array.isArray(plan.todoAlerts) ? plan.todoAlerts : [];
+  const old = before && alarmAt(before);
+  if (old) list = list.filter((x) => !(x.on === old.on && x.at === old.at && x.title === String(before.title || '할일').slice(0, 60)));
+  const nw = after && !after.done && !(after.repeat && after.repeat.type) && alarmAt(after);
+  if (nw && nw.on >= kstToday()) list.push({ on: nw.on, at: nw.at, title: String(after.title || '할일').slice(0, 60), note: after.memo ? String(after.memo).slice(0, 80) : '' });
+  list.sort((x, y) => ((x.on + x.at) < (y.on + y.at) ? -1 : 1));
+  plan.todoAlerts = list.slice(0, 300);
+  await env.PUSH_KV.put(key, JSON.stringify(plan));
+  return !!nw;
+}
 
 const TOOLS_READ = [
   { name: 'get_todos', description: 'MyPlanner 할 일·일정 조회. 기간(from~to, YYYY-MM-DD, 최대 31일)을 주면 그 기간, 없으면 오늘.',
@@ -320,14 +352,15 @@ const TOOLS_READ = [
 ];
 const W = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false };
 const TOOLS_WRITE = [
-  { name: 'add_todo', description: '할 일/일정 1건 추가. 사용자가 직접 요청했을 때만. 같은 내용을 2분 안에 다시 부르면 중복으로 막힌다(정말 하나 더면 allow_duplicate=true).', annotations: W,
+  { name: 'add_todo', description: '할 일/일정 1건 추가. 사용자가 직접 요청했을 때만. 사용자가 알림을 말하면 alarm 을 넣는다(앱의 알림 선택과 같음). 같은 내용을 2분 안에 다시 부르면 중복으로 막힌다(정말 하나 더면 allow_duplicate=true).', annotations: W,
     inputSchema: { type: 'object', required: ['title'], properties: { title: { type: 'string' }, date: { type: 'string' }, time: { type: 'string', description: 'HH:MM' },
-      end_time: { type: 'string' }, end_date: { type: 'string' }, category: { type: 'string', enum: TODO_CATS }, memo: { type: 'string' }, allow_duplicate: { type: 'boolean' } } } },
+      end_time: { type: 'string' }, end_date: { type: 'string' }, category: { type: 'string', enum: TODO_CATS }, memo: { type: 'string' }, allow_duplicate: { type: 'boolean' },
+      alarm: ALARM_SCHEMA } } },
   { name: 'complete_todo', description: '할 일 1건 완료(또는 done=false 로 완료 취소). 반복 할 일은 date 의 그날만.', annotations: W,
     inputSchema: { type: 'object', required: ['todo_id'], properties: { todo_id: { type: 'string' }, done: { type: 'boolean' }, date: { type: 'string' } } } },
-  { name: 'update_todo', description: '할 일 1건의 제목·날짜·시간·분류·메모 수정 (사용자가 직접 요청했을 때만).', annotations: W,
+  { name: 'update_todo', description: '할 일 1건의 제목·날짜·시간·분류·메모·알림 수정 (사용자가 직접 요청했을 때만). 알림만 바꿀 때도 이걸 쓴다.', annotations: W,
     inputSchema: { type: 'object', required: ['todo_id'], properties: { todo_id: { type: 'string' }, title: { type: 'string' }, date: { type: 'string' }, time: { type: 'string' },
-      end_time: { type: 'string' }, category: { type: 'string', enum: TODO_CATS }, memo: { type: 'string' } } } },
+      end_time: { type: 'string' }, category: { type: 'string', enum: TODO_CATS }, memo: { type: 'string' }, alarm: ALARM_SCHEMA } } },
   { name: 'add_expense', description: '가계부 1건 추가 (지출 또는 입금). 사용자가 직접 요청했을 때만.', annotations: W,
     inputSchema: { type: 'object', required: ['amount', 'category'], properties: { amount: { type: 'number' }, category: { type: 'string', enum: EXP_CATS },
       memo: { type: 'string' }, date: { type: 'string' }, kind: { type: 'string', enum: ['expense', 'income'] }, allow_duplicate: { type: 'boolean' } } } },
@@ -458,18 +491,20 @@ async function callTool(env, ctx, name, a) {
     if (!title) throw new Error('제목이 비어 있어요');
     const date = dateArg(a.date);
     const nt = { id: Date.now() + Math.floor(Math.random() * 1000), title, tag: TODO_CATS.includes(a.category) ? a.category : '업무', dateKey: date,
-      flag: false, priority: 3, subtasks: [], time: TIME_RE.test(String(a.time || '')) ? a.time : '', memo: str(a.memo, 200), done: false, alarmBefore: -1, fromAI: ctx.profile };
+      flag: false, priority: 3, subtasks: [], time: TIME_RE.test(String(a.time || '')) ? a.time : '', memo: str(a.memo, 200), done: false, alarmBefore: a.alarm in ALARM_MIN ? ALARM_MIN[a.alarm] : -1, fromAI: ctx.profile };
+    if (nt.alarmBefore >= 0 && !nt.time) throw new Error('알림은 시간이 있어야 걸 수 있어요. 몇 시인지 알려 주세요');
     if (nt.time && TIME_RE.test(String(a.end_time || '')) && a.end_time > nt.time) nt.endTime = a.end_time;
     if (DATE_RE.test(String(a.end_date || '')) && a.end_date > date) nt.endDateKey = a.end_date;
     const r = await writeChange(env, ctx, name, a.allow_duplicate ? { ...a, n: crypto.randomUUID() } : a, [], () => ({
       fields: {}, mask: [], transforms: [{ fieldPath: 'todos', appendMissingElements: { values: [toFs(nt)] } }],
-      summary: `할 일 추가: ${date}${nt.time ? ' ' + nt.time : ''} ${title}`, target: { kind: 'todo', id: String(nt.id) }, after: nt, result: todoBrief(nt, date),
+      summary: `할 일 추가: ${date}${nt.time ? ' ' + nt.time : ''} ${title}${nt.alarmBefore >= 0 ? ' · ' + ALARM_LABEL[nt.alarmBefore] : ''}`, target: { kind: 'todo', id: String(nt.id) }, after: nt, result: todoBrief(nt, date),
     }), { dedupe: true });
+    if (r && r.ok && nt.alarmBefore >= 0) r.alarm = (await syncAlarm(env, uid, null, nt).catch(() => false)) ? '예약됨' : '앱을 한 번 열면 예약돼요';
     return r;
   }
   if (name === 'complete_todo' || name === 'update_todo') {
     const id = str(a.todo_id, 40);
-    let before = null;
+    let before = null, afterT = null;
     const r = await writeChange(env, ctx, name, a, ['todos'], (data) => {
       const todos = data.todos || [];
       const i = findTodo(todos, id);
@@ -497,9 +532,11 @@ async function callTool(env, ctx, name, a) {
         if (a.end_time !== undefined) { if (TIME_RE.test(String(a.end_time)) && t.time && a.end_time > t.time) t.endTime = a.end_time; else delete t.endTime; }
         if (a.category !== undefined && TODO_CATS.includes(a.category)) t.tag = a.category;
         if (a.memo !== undefined) t.memo = str(a.memo, 200);
-        what = '수정';
+        if (a.alarm !== undefined && a.alarm in ALARM_MIN) t.alarmBefore = ALARM_MIN[a.alarm];
+        if (a.alarm !== undefined && Number(t.alarmBefore) >= 0 && !t.time) return { error: '알림은 시간이 있어야 걸 수 있어요. 몇 시인지 알려 주세요' };
+        what = '수정' + (a.alarm !== undefined && a.alarm in ALARM_MIN ? ' · ' + ALARM_LABEL[ALARM_MIN[a.alarm]] : '');
       }
-      const next = todos.slice(); next[i] = t;
+      const next = todos.slice(); next[i] = t; afterT = t;
       return { fields: { todos: next }, mask: ['todos'], summary: `할 일 ${what}: ${t.title}`, target: { kind: 'todo', id }, before, after: t, result: todoBrief(t, dateArg(a.date)) };
     }, {
       // 그 사이 이 할 일이 바뀌었으면(다른 기기) 덮어쓰지 않고 멈춘다
@@ -509,6 +546,11 @@ async function callTool(env, ctx, name, a) {
         return JSON.stringify(data.todos[i]) !== JSON.stringify(before) ? '그 사이 다른 기기에서 이 할 일이 바뀌어서 멈췄어요. 다시 확인해 주세요' : '';
       },
     });
+    // 시각·제목·알림·완료가 바뀌면 서버 알림 예약도 맞춘다
+    if (r && r.ok && before && afterT && (Number(before.alarmBefore) >= 0 || Number(afterT.alarmBefore) >= 0)) {
+      const on = await syncAlarm(env, uid, before, afterT).catch(() => false);
+      if (Number(afterT.alarmBefore) >= 0 && !afterT.done) r.alarm = on ? '예약됨' : '앱을 한 번 열면 예약돼요';
+    }
     return r;
   }
   if (name === 'add_expense') {
