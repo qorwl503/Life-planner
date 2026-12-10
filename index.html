@@ -1177,6 +1177,51 @@ function cleanForFirebase() {
   return JSON.parse(str);
 }
 
+// 📦 무엇이 공간을 쓰는지 — 항목별·연도별 크기 (4단계 저장 구조 나누기의 기준을 정하려고)
+//   내용은 보여주지 않고 크기(KB)와 개수만 보여준다.
+function storageBreakdown() {
+  const kb = (x) => new TextEncoder().encode(JSON.stringify(x === undefined ? null : x)).length / 1024;
+  const data = { todos, budget, workoutLog, assets, settings, userChannels, economySites, challenges, watchlist };
+  const rows = [];
+  for (const [k, v] of Object.entries(data)) {
+    const sub = [];
+    if (v && typeof v === 'object' && !Array.isArray(v)) {
+      for (const [k2, v2] of Object.entries(v)) sub.push([k2, kb(v2), Array.isArray(v2) ? v2.length : (v2 && typeof v2 === 'object' ? Object.keys(v2).length : 0)]);
+      sub.sort((a, b) => b[1] - a[1]);
+    }
+    // 연도별 (날짜가 붙은 목록만)
+    const years = {};
+    const list = Array.isArray(v) ? v : (k === 'budget' && v && Array.isArray(v.expenses) ? v.expenses : null);
+    if (list) for (const it of list) {
+      const d = String((it && (it.dateKey || it.date || it.day)) || '').slice(0, 4);
+      if (/^\d{4}$/.test(d)) { years[d] = years[d] || [0, 0]; years[d][0] += kb(it); years[d][1]++; }
+    }
+    if (k === 'workoutLog' && v && typeof v === 'object' && !Array.isArray(v)) for (const [d, it] of Object.entries(v)) {
+      const y = String(d).slice(0, 4);
+      if (/^\d{4}$/.test(y)) { years[y] = years[y] || [0, 0]; years[y][0] += kb(it); years[y][1]++; }
+    }
+    rows.push({ k, size: kb(v), count: Array.isArray(v) ? v.length : (v && typeof v === 'object' ? Object.keys(v).length : 0), sub: sub.slice(0, 6), years });
+  }
+  rows.sort((a, b) => b.size - a.size);
+  return rows;
+}
+function storageBreakdownHTML() {
+  let rows;
+  try { rows = storageBreakdown(); } catch (e) { return ''; }
+  const total = rows.reduce((a, r) => a + r.size, 0) || 1;
+  const NAMES = { todos: '할 일·일정', budget: '가계부', workoutLog: '운동', assets: '자산', settings: '설정·기타', userChannels: '채널', economySites: '경제 사이트', challenges: '챌린지', watchlist: '관심 종목' };
+  const f = (n) => n >= 10 ? Math.round(n) : n.toFixed(1);
+  return `<details style="margin-top:8px; font-size:12px; color:var(--text-secondary);">
+    <summary style="cursor:pointer; font-weight:700;">📦 무엇이 공간을 쓰나요</summary>
+    <div id="storage-breakdown" style="margin-top:6px; line-height:1.75;">
+      ${rows.map(r => `<div style="margin-top:4px;"><b>${escapeHTML(NAMES[r.k] || r.k)}</b> ${f(r.size)}KB (${Math.round(r.size / total * 100)}%) · ${r.count}개
+        ${Object.keys(r.years).length ? `<div style="font-size:11px; color:var(--text-tertiary); padding-left:10px;">${Object.keys(r.years).sort().map(y => `${y}년 ${f(r.years[y][0])}KB·${r.years[y][1]}건`).join(' / ')}</div>` : ''}
+        ${r.sub.length ? `<div style="font-size:11px; color:var(--text-tertiary); padding-left:10px;">${r.sub.filter(x => x[1] >= 1).map(x => `${escapeHTML(x[0])} ${f(x[1])}KB`).join(' · ')}</div>` : ''}
+      </div>`).join('')}
+    </div>
+  </details>`;
+}
+
 // 📦 저장 공간 — 서버 문서 한 개의 한도는 1MiB. 넘으면 저장이 통째로 실패한다.
 //   글자 수(UTF-8 바이트)로 어림한다 (Firestore 실제 계산과 몇 % 차이는 있음 → 넉넉하게 경고).
 //   80·85·90% 를 처음 넘을 때 알리고, 90% 이상이면 하루 한 번 다시 알린다.
@@ -1407,6 +1452,7 @@ function openSyncDetails() {
           저장 공간: <b style="color:${(window._capPct || 0) >= 85 ? 'var(--text-danger)' : 'inherit'};">${window._capPct ? window._capPct + '% (약 ' + Math.round(window._capBytes / 1024) + 'KB / 1024KB)' : '다음 저장 때 계산'}</b><br>
           서버 자동 백업: <b>${escapeHTML(backupHealthText())}</b> · <a href="#" onclick="event.preventDefault(); openServerBackups();" style="color:var(--accent-tab, #3D8168);">백업 보기</a>
         </div>
+        ${storageBreakdownHTML()}
         ${rescues.map((r, i) => `
           <div style="display:flex; align-items:center; gap:6px; margin-top:8px; padding:8px 10px; border:0.5px solid var(--border-tertiary); border-radius:9px; font-size:12px;">
             <span style="flex:1;">${fmt(r.at)} 보관${Date.now() - r.at > RESCUE_DAYS * 86400000 ? ' <b style="color:var(--text-danger);">· 오래됨</b>' : ''}</span>
