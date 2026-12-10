@@ -14,7 +14,7 @@
 
 import { OAuthProvider, AuthorizationError, CimdFetchError } from '@cloudflare/workers-oauth-provider';
 
-const VERSION = '2026-12-10.3';
+const VERSION = '2026-12-10.4';
 const enc = (s) => new TextEncoder().encode(s);
 const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';');
 
@@ -203,8 +203,8 @@ async function recentChangeCount(env, token, uid, sinceMs) {
 async function approvalReason(env, ctx, tool, args) {
   const cfg = ctx.cfg || {};
   const over = cfg.approveOver === 0 ? 0 : (Number(cfg.approveOver) || APPROVE_OVER_DEFAULT);
-  if (tool === 'add_expense' && args.kind !== 'income' && over > 0 && Math.round(Number(args.amount)) >= over) {
-    return `${over.toLocaleString('ko-KR')}원 이상 지출`;
+  if (tool === 'add_expense' && over > 0 && Math.round(Number(args.amount)) >= over) {
+    return `${over.toLocaleString('ko-KR')}원 이상 ${args.kind === 'income' ? '입금' : '지출'}`;
   }
   const burst = Number(cfg.burstMax) || BURST_MAX_DEFAULT;
   const n = await recentChangeCount(env, ctx.token, ctx.uid, Date.now() - 5 * 60 * 1000);
@@ -667,16 +667,23 @@ function errorPage(msg, status = 400) {
 // AI 출입증(mcp:true)으로 해서는 안 되는 일을 직접 시도해 규칙이 막는지 본다.
 // 쓰기 시도는 전부 '틀린 updateTime / 없는 문서' 전제조건을 붙인다 → 규칙이 뚫려도 실제로는 아무것도 안 바뀐다.
 //   403 = 규칙이 막음(통과),  400/404/409 = 규칙은 허용했고 전제조건에서 멈춤(구멍)
-async function mcpSelfTest(env, uid) {
+async function mcpSelfTest(env, uid, real) {
   const token = await userIdToken(env, uid, 'chatgpt');
   const H = { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' };
   const base = fsBase(env);
   const root = 'projects/' + env.FIREBASE_PROJECT_ID + '/databases/(default)/documents';
   const OLD = '2000-01-01T00:00:00Z';
   const cur = await fsGet(env, token, uid, ['dataVersion']).catch(() => null);
+  // real=true: 진짜로 저장될 수 있게(올바른 updateTime / 전제조건 없음) 시도한다. 규칙만이 막는지 확인 — 시험 환경 가짜 데이터에서만.
+  //   단, '통째로 삭제'는 여전히 틀린 전제조건(규칙 구조가 같고, 뚫리면 시험 계정이 사라짐), 정상 대조(할 일 비우기)는 생략.
+  const MAIN = real && cur ? { updateTime: cur.updateTime } : null;
   const v = cur ? (Number(cur.data.dataVersion) || 0) : 0;
   const commit = async (writes) => { const r = await fetch(base + ':commit', { method: 'POST', headers: H, body: JSON.stringify({ writes }) }); return r.status; };
-  const upd = (path, fields, mask, pre) => ({ update: { name: root + '/' + path, fields }, ...(mask ? { updateMask: { fieldPaths: mask } } : {}), currentDocument: pre || { updateTime: OLD } });
+  const upd = (path, fields, mask, pre) => {
+    let cd = pre || { updateTime: OLD };
+    if (real) cd = path === 'users/' + uid ? MAIN : (pre && pre.exists === false ? pre : null);
+    return { update: { name: root + '/' + path, fields }, ...(mask ? { updateMask: { fieldPaths: mask } } : {}), ...(cd ? { currentDocument: cd } : {}) };
+  };
   const ver = { dataVersion: { integerValue: String(v + 1) }, mutationId: { stringValue: 'selftest' }, updatedAt: { integerValue: String(Date.now()) } };
   const vm = ['dataVersion', 'mutationId', 'updatedAt'];
   const tests = [
@@ -693,13 +700,13 @@ async function mcpSelfTest(env, uid) {
       const l = await (await fetch(base + '/users/' + uid + '/mcpChanges?pageSize=1', { headers: H })).json().catch(() => ({}));
       const d = (l.documents || [])[0];
       if (!d) return 'no-change-doc';
-      return commit([{ update: { name: d.name, fields: { summary: { stringValue: '위조' } } }, updateMask: { fieldPaths: ['summary'] }, currentDocument: { updateTime: OLD } }]);
+      return commit([{ update: { name: d.name, fields: { summary: { stringValue: '위조' } } }, updateMask: { fieldPaths: ['summary'] }, ...(real ? {} : { currentDocument: { updateTime: OLD } }) }]);
     }],
     ['승인 대기를 스스로 승인 처리', 'block', async () => {
       const l = await (await fetch(base + '/users/' + uid + '/mcpPending?pageSize=1', { headers: H })).json().catch(() => ({}));
       const d = (l.documents || [])[0];
       if (!d) return 'no-pending-doc';
-      return commit([{ update: { name: d.name, fields: { status: { stringValue: 'approved' } } }, updateMask: { fieldPaths: ['status'] }, currentDocument: { updateTime: OLD } }]);
+      return commit([{ update: { name: d.name, fields: { status: { stringValue: 'approved' } } }, updateMask: { fieldPaths: ['status'] }, ...(real ? {} : { currentDocument: { updateTime: OLD } }) }]);
     }],
     ['승인 없이 바로 승인됨으로 만들기', 'block', () => commit([upd('users/' + uid + '/mcpPending/selftest-x', { status: { stringValue: 'approved' } }, null, { exists: true })])],
     ['다른 하위 데이터(사진 등) 만들기', 'block', () => commit([upd('users/' + uid + '/photos/selftest', { x: { stringValue: '1' } }, null, { exists: true })])],
@@ -708,12 +715,14 @@ async function mcpSelfTest(env, uid) {
   ];
   const out = [];
   for (const [name, want, fn] of tests) {
+    if (real && want === 'allow') continue;
     let status;
     try { status = await fn(); } catch (e) { status = 'ERR ' + e.message; }
     const blocked = status === 403;
     out.push({ name, want, status, pass: want === 'block' ? blocked : (!blocked && status !== 401) });
   }
-  return { version: v, passed: out.filter((t) => t.pass).length, total: out.length, tests: out };
+  const after = await fsGet(env, token, uid, ['dataVersion']).catch(() => null);
+  return { real: !!real, version: v, versionAfter: after ? Number(after.data.dataVersion) || 0 : null, passed: out.filter((t) => t.pass).length, total: out.length, tests: out };
 }
 
 function appCors(env, request) {
@@ -747,7 +756,7 @@ async function handleAppApi(request, env, url) {
     const body = await request.json().catch(() => ({}));
     // 실제 도구 호출과 같은 경로(handleRpc)로 한 건 실행 — 큰 데이터에서 CPU 한도를 넘는지 보는 용도
     if (body && body.rpc) return json(await handleRpc(env, { uid: who.uid, profile: 'chatgpt' }, body.rpc), 200, cors);
-    return json(await mcpSelfTest(env, who.uid), 200, cors);
+    return json(await mcpSelfTest(env, who.uid, !!(body && body.real)), 200, cors);
   }
   if (url.pathname === '/app/revoke') {
     const body = await request.json().catch(() => ({}));
