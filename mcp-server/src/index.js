@@ -786,7 +786,7 @@ const AuthUi = {
         const consent = await oauth.beginConsent(req);
         consent.headers.set('Content-Type', 'text/html; charset=utf-8');
         consent.headers.set('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self' https://identitytoolkit.googleapis.com; frame-ancestors 'none'; form-action 'none'; base-uri 'none'");
-        consent.headers.set('Referrer-Policy', 'strict-origin'); // 로그인 요청에 주소창(OAuth 값) 말고 출처만 보낸다 — 운영 웹 키의 리퍼러 제한 통과용
+        consent.headers.set('Referrer-Policy', 'no-referrer'); // 운영 웹 키는 리퍼러 없이도 통과 확인(2026-12-10) — 아무것도 보내지 않는다
         consent.headers.set('Cache-Control', 'no-store');
         return new Response(consentPage(env, details, consent.handle), { headers: consent.headers });
       }
