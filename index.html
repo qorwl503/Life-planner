@@ -24,7 +24,7 @@
     deleteUser, reauthenticateWithCredential, EmailAuthProvider
   } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
   import {
-    getFirestore, doc, setDoc, getDoc, deleteDoc, collection, getDocs, query, where, orderBy, limit, enableIndexedDbPersistence
+    getFirestore, doc, setDoc, getDoc, deleteDoc, collection, getDocs, query, where, orderBy, limit, writeBatch, enableIndexedDbPersistence
   } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 
 const firebaseConfig = {
@@ -59,7 +59,7 @@ const firebaseConfig = {
     auth, db, signInWithEmailAndPassword, createUserWithEmailAndPassword,
     signOut, onAuthStateChanged, sendPasswordResetEmail,
     deleteUser, reauthenticateWithCredential, EmailAuthProvider,
-    doc, setDoc, getDoc, deleteDoc, collection, getDocs, query, where, orderBy, limit
+    doc, setDoc, getDoc, deleteDoc, collection, getDocs, query, where, orderBy, limit, writeBatch
   };
 
   // Firebase 준비 완료 알림
@@ -1278,6 +1278,101 @@ async function runCloudSave() {
   }
 }
 
+// ===== 🧾 가계부 변경 이력 (4단계, 2026-12-10) =====
+// 저장할 때마다 '서버에 마지막으로 있던 가계부'와 비교해 생긴·바뀐·지운 항목을 users/{uid}/ledgerLog 에 남긴다.
+//   · 본 문서 저장과 같은 묶음(writeBatch)으로 쓴다 → 저장이 되면 이력도 되고, 안 되면 둘 다 안 된다
+//   · 어느 경로(직접 입력·문자·캡처·취소 연결·삭제)로 바뀌든 비교로 잡으니 빠지는 경로가 없다
+//   · 이력은 만들기만 (규칙에서 고치기·지우기 막음). 지운 항목은 이력에서 되살릴 수 있다
+const LEDGER_LOG_MAX = 400;   // 한 번 저장에 남길 최대 건수 (Firestore 묶음 한도 500 안쪽)
+window._ledgerBase = null;    // id → JSON 글자 (서버에 있던 상태). null 이면 아직 모름 → 비교하지 않음
+function setLedgerBase(list) {
+  const m = new Map();
+  (Array.isArray(list) ? list : []).forEach(e => { if (e && e.id != null) m.set(String(e.id), JSON.stringify(e)); });
+  window._ledgerBase = m;
+}
+function ledgerDiff(list) {
+  const base = window._ledgerBase;
+  if (!base) return null;
+  const now = new Map();
+  (Array.isArray(list) ? list : []).forEach(e => { if (e && e.id != null) now.set(String(e.id), JSON.stringify(e)); });
+  const out = [];
+  for (const [id, j] of now) {
+    const b = base.get(id);
+    if (b === undefined) out.push({ op: 'create', eid: id, before: null, after: JSON.parse(j) });
+    else if (b !== j) out.push({ op: 'update', eid: id, before: JSON.parse(b), after: JSON.parse(j) });
+  }
+  for (const [id, b] of base) if (!now.has(id)) out.push({ op: 'delete', eid: id, before: JSON.parse(b), after: null });
+  return { out, next: now };
+}
+function ledgerDevice() {
+  try {
+    let d = localStorage.getItem('mp_dev_id');
+    if (!d) { d = Math.random().toString(36).slice(2, 10); localStorage.setItem('mp_dev_id', d); }
+    return d;
+  } catch (e) { return 'unknown'; }
+}
+
+// 이력 보기 — 최근 것부터. eid 를 주면 그 항목 것만
+async function openLedgerLog(eid) {
+  if (!currentUser || !window._fb) { showToast('로그인 후에 볼 수 있어요'); return; }
+  const { db, collection, getDocs, query, where, orderBy, limit } = window._fb;
+  modal.innerHTML = `<div class="modal"><div class="modal-handle"></div><div style="padding:18px 16px 20px;"><h3 style="margin:0; font-size:16px;">🧾 가계부 변경 이력</h3><div style="font-size:12px; color:var(--text-tertiary); margin-top:10px;">불러오는 중…</div></div></div>`;
+  modal.classList.add('show');
+  let rows = [];
+  try {
+    const col = collection(db, 'users', currentUser.uid, 'ledgerLog');
+    const q = eid != null ? query(col, where('eid', '==', String(eid))) : query(col, orderBy('at', 'desc'), limit(60));
+    const snap = await getDocs(q);
+    snap.forEach(d => rows.push({ _id: d.id, ...d.data() }));
+    rows.sort((a, b) => (Number(b.at) || 0) - (Number(a.at) || 0));
+  } catch (e) {
+    modal.querySelector('.modal div div:last-child').textContent = '이력을 불러오지 못했어요 (' + String((e && e.code) || e).slice(0, 40) + ')';
+    return;
+  }
+  window._ledgerRows = rows;
+  const fmt = (t) => { const d = new Date(Number(t) || 0); return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+  const one = (x) => x ? `${escapeHTML(x.dateKey || '')} ${escapeHTML(x.memo || x.cat || '')} ${x.type === 'income' ? '+' : ''}${Number(x.amt || 0).toLocaleString()}원` : '';
+  const OP = { create: '➕ 추가', update: '✏️ 수정', delete: '🗑️ 삭제', bulk: '📦 한꺼번에' };
+  const have = new Set((budget.expenses || []).map(e => String(e.id)));
+  const btn = 'padding:5px 9px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); border-radius:7px; font-size:11px; font-family:inherit;';
+  modal.innerHTML = `<div class="modal"><div class="modal-handle"></div><div style="padding:18px 16px 20px;">
+    <h3 style="margin:0 0 4px; font-size:16px;">🧾 가계부 변경 이력${eid != null ? ' · 이 항목' : ''}</h3>
+    <div style="font-size:11.5px; color:var(--text-tertiary); margin-bottom:10px;">저장할 때마다 바뀐 내용이 남아요. 이력은 고치거나 지울 수 없어요.</div>
+    ${rows.length ? rows.map((r, i) => `<div style="padding:8px 10px; border:0.5px solid var(--border-tertiary); border-radius:9px; margin-bottom:6px; font-size:12px;">
+      <div style="display:flex; justify-content:space-between; gap:6px;"><b>${OP[r.op] || escapeHTML(String(r.op))}</b><span style="color:var(--text-tertiary); font-size:11px;">${fmt(r.at)}</span></div>
+      ${r.op === 'bulk' ? `<div style="color:var(--text-secondary);">${Number(r.after && r.after.count) || 0}건 (추가 ${Number(r.after && r.after.create) || 0} · 수정 ${Number(r.after && r.after.update) || 0} · 삭제 ${Number(r.after && r.after.delete) || 0})</div>` : ''}
+      ${r.op === 'update' ? `<div style="color:var(--text-tertiary); text-decoration:line-through;">${one(r.before)}</div><div>${one(r.after)}</div>` : ''}
+      ${r.op === 'create' ? `<div>${one(r.after)}</div>` : ''}
+      ${r.op === 'delete' ? `<div>${one(r.before)}</div>${!have.has(String(r.eid)) ? `<button onclick="ledgerRestore(${i})" style="${btn} margin-top:5px;">↩️ 되살리기</button>` : ''}` : ''}
+      ${r.op === 'update' && have.has(String(r.eid)) ? `<button onclick="ledgerRestore(${i})" style="${btn} margin-top:5px;">↩️ 이전 값으로</button>` : ''}
+    </div>`).join('') : '<div style="font-size:12px; color:var(--text-tertiary);">아직 남은 이력이 없어요. 이 기능을 켠 뒤의 변경부터 쌓여요.</div>'}
+    <button onclick="closeModal()" style="width:100%; margin-top:8px; padding:11px; border:1px solid var(--border-tertiary); background:var(--bg-secondary); border-radius:10px; font-family:inherit;">닫기</button>
+  </div></div>`;
+}
+function ledgerRestore(i) {
+  const r = (window._ledgerRows || [])[i];
+  if (!r || !r.before) return;
+  const list = budget.expenses = budget.expenses || [];
+  const idx = list.findIndex(e => String(e.id) === String(r.eid));
+  if (r.op === 'delete') {
+    if (idx >= 0) { showToast('이미 가계부에 있어요'); return; }
+    if (!confirm(`${one2(r.before)}\n\n이 항목을 되살릴까요?`)) return;
+    list.push(r.before);
+  } else if (r.op === 'update') {
+    if (idx < 0) { showToast('지금 가계부에 없는 항목이에요'); return; }
+    if (JSON.stringify(list[idx]) !== JSON.stringify(r.after)
+        && !confirm('그 뒤에 또 바뀐 항목이에요. 그래도 이 이력의 이전 값으로 돌릴까요?')) return;
+    if (r.before.cancelOf == null && list.some(x => x.cancelOf != null && String(x.cancelOf) === String(r.eid))
+        && Number(r.before.amt) < cancelledSoFar(list[idx])) { showToast('이어진 취소 금액보다 작게 돌릴 수 없어요'); return; }
+    list[idx] = r.before;
+  }
+  saveData(true);
+  showToast('되돌렸어요 (이것도 이력에 남아요)');
+  closeModal();
+  try { render(); } catch (e) {}
+}
+function one2(x) { return x ? `${x.dateKey || ''} ${x.memo || x.cat || ''} ${Number(x.amt || 0).toLocaleString()}원` : ''; }
+
 async function cloudWrite(payload) {
   const { doc, setDoc, db } = window._fb;
   const base = Number(window._dataVersion) || 0;
@@ -1288,7 +1383,38 @@ async function cloudWrite(payload) {
   setSync('saving');
   const slow = setTimeout(() => { if (SYNC.state === 'saving') setSync('pending', 'network'); }, 8000);
   try {
-    await setDoc(doc(db, 'users', currentUser.uid), { ...payload, dataVersion: base + 1, mutationId });
+    const diff = window._ledgerOff ? null : ledgerDiff(payload && payload.budget && payload.budget.expenses);
+    window._lastAttempt.ledgerNext = diff ? diff.next : null;
+    if (diff && diff.out.length) {
+      const { writeBatch, collection } = window._fb;
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'users', currentUser.uid), { ...payload, dataVersion: base + 1, mutationId });
+      const at = Date.now(), dev = ledgerDevice();
+      const rows = diff.out.length > LEDGER_LOG_MAX
+        ? [{ op: 'bulk', eid: '', before: null, after: { count: diff.out.length,
+             create: diff.out.filter(x => x.op === 'create').length, update: diff.out.filter(x => x.op === 'update').length,
+             delete: diff.out.filter(x => x.op === 'delete').length } }]
+        : diff.out;
+      rows.forEach((r, i) => {
+        batch.set(doc(collection(db, 'users', currentUser.uid, 'ledgerLog')),
+          { op: r.op, eid: r.eid, before: r.before, after: r.after, at: at + i, ver: base + 1, dev, mid: mutationId });
+      });
+      try {
+        await batch.commit();
+      } catch (e) {
+        // 이력 규칙 때문에 막힌 거라면 저장 자체는 살린다 (이번 실행 동안 이력 끄기) — 버전 충돌이면 아래에서 똑같이 실패해 원래 처리로 간다
+        if (String((e && e.code) || '') === 'permission-denied' && !window._ledgerOff) {
+          console.warn('가계부 이력 저장이 막혀 이력 없이 저장합니다:', e && e.message);
+          window._ledgerOff = true;
+          window._lastAttempt.ledgerNext = null;
+          await setDoc(doc(db, 'users', currentUser.uid), { ...payload, dataVersion: base + 1, mutationId });
+        } else throw e;
+      }
+    } else {
+      await setDoc(doc(db, 'users', currentUser.uid), { ...payload, dataVersion: base + 1, mutationId });
+    }
+    if (window._lastAttempt.ledgerNext) window._ledgerBase = window._lastAttempt.ledgerNext;
+    else if (window._ledgerOff) setLedgerBase(payload && payload.budget && payload.budget.expenses);
     clearTimeout(slow);
     window._dataVersion = base + 1;
     window._lastSavedAt = Date.now(); // 🔧 다른 기기 변경 감지 기준
@@ -1317,6 +1443,7 @@ async function handleSaveError(e) {
       const la = window._lastAttempt;
       if (snap.exists() && la && cv === la.base + 1 && snap.data().mutationId === la.mutationId) {
         // 지난번 내 저장은 사실 서버에 들어가 있었다 (응답만 잃음) → 성공으로 처리, 보관본 만들지 않음
+        setLedgerBase(snap.data().budget && snap.data().budget.expenses);
         window._dataVersion = cv;
         window._lastSavedAt = Date.now();
         clearPending();
@@ -1347,6 +1474,7 @@ window.addEventListener('online', () => { if (readPending() && SYNC.state !== 'o
 function adoptCloud(cloud, why) {
   rescueLocal(why);
   applyData(cloud);
+  setLedgerBase(cloud.budget && cloud.budget.expenses);
   window._dataVersion = Number(cloud.dataVersion) || 0;
   window._lastSavedAt = Number(cloud.updatedAt) || Date.now();
   clearPending();
@@ -1453,6 +1581,7 @@ function openSyncDetails() {
           서버 자동 백업: <b>${escapeHTML(backupHealthText())}</b> · <a href="#" onclick="event.preventDefault(); openServerBackups();" style="color:var(--accent-tab, #3D8168);">백업 보기</a>
         </div>
         ${storageBreakdownHTML()}
+        <button onclick="openLedgerLog()" style="width:100%; margin-top:10px; padding:10px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); border-radius:10px; font-size:12.5px; font-family:inherit;">🧾 가계부 변경 이력 보기</button>
         ${rescues.map((r, i) => `
           <div style="display:flex; align-items:center; gap:6px; margin-top:8px; padding:8px 10px; border:0.5px solid var(--border-tertiary); border-radius:9px; font-size:12px;">
             <span style="flex:1;">${fmt(r.at)} 보관${Date.now() - r.at > RESCUE_DAYS * 86400000 ? ' <b style="color:var(--text-danger);">· 오래됨</b>' : ''}</span>
@@ -2083,6 +2212,7 @@ async function refreshFromCloudIfStale() {
     if (newer && readPending()) { adoptCloud(cloud, 'conflict'); return; }
     if (newer) {
       applyData(cloud);
+      setLedgerBase(cloud.budget && cloud.budget.expenses);
       saveLocal();
       window._dataVersion = cv;
       window._lastSavedAt = cloudAt; // 이 시점까지는 반영됨
@@ -18612,6 +18742,7 @@ function editExpense(id) {
       </div>
 
       <div style="display:flex; gap:6px; margin-top:14px;">
+        <button onclick="openLedgerLog(${id})" style="flex:1; padding:10px; border:0.5px solid var(--border-tertiary); background:transparent; color:var(--text-secondary); border-radius:var(--radius-md); font-size:12px; cursor:pointer; font-family:inherit;">🧾 이력</button>
         <button onclick="deleteExpense(${id})" style="flex:1; padding:10px; border:0.5px solid var(--text-danger); background:transparent; color:var(--text-danger); border-radius:var(--radius-md); font-size:12px; cursor:pointer; font-family:inherit;">🗑️ 삭제</button>
       </div>
     </div>
@@ -35223,6 +35354,8 @@ function initAuth() {
         const cloudData = await loadFromFirebase(user.uid);
         const pend = readPending();
         const local = pend ? loadLocal() : null;
+        if (cloudData && cloudData.__empty) setLedgerBase([]);
+        else if (cloudData) setLedgerBase(cloudData.budget && cloudData.budget.expenses);   // 서버에 있던 가계부 = 이력 비교 기준
         if (cloudData && cloudData.__empty) {
           window._cloudLoadPending = false;
           if (pend && local) { applyData(local); setTimeout(() => saveData(true), 1500); }

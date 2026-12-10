@@ -51,9 +51,19 @@ service cloud.firestore {
       // AI 끄기 스위치 — AI 는 읽기만 (쓰기는 아래 일반 규칙으로 앱만)
       match /config/mcp { allow read: if owner(); }
 
+      // 가계부 변경 이력 — 만들기만. 실제 저장(본 문서 버전 +1, 같은 mutationId)과 같은 묶음일 때만 받는다
+      match /ledgerLog/{id} {
+        allow read: if owner() && !isMcp();
+        allow create: if owner() && !isMcp()
+          && request.resource.data.keys().hasOnly(['op', 'eid', 'before', 'after', 'at', 'ver', 'dev', 'mid'])
+          && request.resource.data.op in ['create', 'update', 'delete', 'bulk']
+          && request.resource.data.ver == getAfter(/databases/$(database)/documents/users/$(userId)).data.dataVersion
+          && request.resource.data.ver == get(/databases/$(database)/documents/users/$(userId)).data.dataVersion + 1
+          && request.resource.data.mid == getAfter(/databases/$(database)/documents/users/$(userId)).data.mutationId;
+      }
       // ⚠️ 하위 컬렉션만. {document=**} 는 rules v2 에서 문서 자신까지 매칭해 위 버전 검사를 무력화한다.
       match /{coll}/{rest=**} {
-        allow read, write: if owner() && !isMcp() && coll != 'mcpChanges' && coll != 'mcpPending';
+        allow read, write: if owner() && !isMcp() && coll != 'mcpChanges' && coll != 'mcpPending' && coll != 'ledgerLog';
       }
     }
 
