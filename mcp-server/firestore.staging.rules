@@ -1,5 +1,5 @@
-// 시험 환경(myplanner-staging) 규칙 — 2026-12-10 16:11 게시. 운영 적용 시 isTester() 를 운영 조건으로 바꿔 옮긴다.
-// 자가 시험(/app/selftest) 13/13 통과, AI 끄기 시 규칙에서도 쓰기 403 확인.
+// 시험 환경(myplanner-staging) 규칙 — 2026-12-10 16:16 게시 (승인 대기 mcpPending 추가). 운영 적용 시 isTester() 를 운영 조건으로 바꿔 옮긴다.
+// 자가 시험(/app/selftest) 15/15 통과, AI 끄기 시 규칙에서도 쓰기 403 확인.
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
@@ -27,8 +27,13 @@ service cloud.firestore {
         allow create: if owner() && isMcp() && mcpOn();
         allow update: if owner() && !isMcp() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['seen', 'undone', 'undoneAt']);
       }
+      match /mcpPending/{id} {
+        allow read: if owner();
+        allow create: if owner() && isMcp() && mcpOn() && request.resource.data.status == 'pending';
+        allow update: if owner() && !isMcp() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'decidedAt']);
+      }
       match /config/mcp { allow read: if owner(); }
-      match /{coll}/{rest=**} { allow read, write: if owner() && !isMcp() && coll != 'mcpChanges'; }
+      match /{coll}/{rest=**} { allow read, write: if owner() && !isMcp() && coll != 'mcpChanges' && coll != 'mcpPending'; }
     }
   }
 }

@@ -14,7 +14,7 @@
 
 import { OAuthProvider, AuthorizationError, CimdFetchError } from '@cloudflare/workers-oauth-provider';
 
-const VERSION = '2026-12-10.2';
+const VERSION = '2026-12-10.3';
 const enc = (s) => new TextEncoder().encode(s);
 const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';');
 
@@ -180,6 +180,36 @@ async function assertEnabled(env, token, uid) {
   let cfg;
   try { cfg = await fsGetPath(env, token, 'users/' + uid + '/config/mcp'); } catch (e) { throw new Error('AI 연결 상태를 확인하지 못해 멈췄어요. 잠시 뒤 다시 해 주세요'); }
   if (cfg && cfg.enabled === false) throw new Error('앱에서 AI 연결이 꺼져 있어요. MyPlanner 설정에서 다시 켜 주세요');
+  return cfg || {};
+}
+
+// ───────────────────────── 사전 승인 ─────────────────────────
+// 크거나 이상한 변경은 바로 넣지 않고 mcpPending 에 '승인 대기'로 남긴다 → 앱에서 [승인]해야 반영.
+//  · 지출 approveOver(기본 100만원) 이상  · 5분 안에 burstMax(기본 10)건 이상 바뀐 뒤의 추가 변경
+const APPROVE_OVER_DEFAULT = 1000000;
+const BURST_MAX_DEFAULT = 10;
+async function recentChangeCount(env, token, uid, sinceMs) {
+  const res = await fetch(fsBase(env) + '/users/' + uid + ':runAggregationQuery', {
+    method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ structuredAggregationQuery: {
+      structuredQuery: { from: [{ collectionId: 'mcpChanges' }], where: { fieldFilter: { field: { fieldPath: 'at' }, op: 'GREATER_THAN', value: { integerValue: String(sinceMs) } } } },
+      aggregations: [{ alias: 'n', count: {} }] } }),
+  });
+  if (!res.ok) throw new Error('최근 변경 수를 확인하지 못했어요 (' + res.status + ')');
+  const d = await res.json();
+  const f = d && d[0] && d[0].result && d[0].result.aggregateFields && d[0].result.aggregateFields.n;
+  return Number(f && f.integerValue) || 0;
+}
+async function approvalReason(env, ctx, tool, args) {
+  const cfg = ctx.cfg || {};
+  const over = cfg.approveOver === 0 ? 0 : (Number(cfg.approveOver) || APPROVE_OVER_DEFAULT);
+  if (tool === 'add_expense' && args.kind !== 'income' && over > 0 && Math.round(Number(args.amount)) >= over) {
+    return `${over.toLocaleString('ko-KR')}원 이상 지출`;
+  }
+  const burst = Number(cfg.burstMax) || BURST_MAX_DEFAULT;
+  const n = await recentChangeCount(env, ctx.token, ctx.uid, Date.now() - 5 * 60 * 1000);
+  if (n >= burst) return `5분 안에 ${n}건을 바꿔서 잠시 확인`;
+  return '';
 }
 
 // ───────────────────────── 쓰기: 버전+1 + 변경 기록을 원자적으로 ─────────────────────────
@@ -197,6 +227,24 @@ async function writeChange(env, ctx, tool, args, needMasks, build, opts = {}) {
     if (prev) return { duplicate: true, summary: prev.summary };
   } else {
     changeId = 'u' + Date.now() + '-' + crypto.randomUUID().slice(0, 8);
+  }
+  const why = await approvalReason(env, ctx, tool, args);
+  if (why) {
+    const cur = await fsGet(env, token, uid, ['dataVersion', ...needMasks]);
+    const plan = build(cur.data);
+    if (plan.error) return { error: plan.error };
+    if (plan.noop) return { noop: true, summary: plan.summary };
+    const pid = 'p' + changeId.slice(1);
+    const r = await fsCommit(env, token, [{
+      update: { name: docName(env, uid) + '/mcpPending/' + pid, fields: toFs({
+        tool, via: profile, at: Date.now(), expiresAt: Date.now() + 24 * 3600 * 1000, reason: why, summary: plan.summary,
+        target: plan.target || null, before: plan.before === undefined ? null : plan.before, after: plan.after === undefined ? null : plan.after,
+        status: 'pending',
+      }).mapValue.fields },
+      currentDocument: { exists: false },
+    }]);
+    if (!r.ok && !r.conflict) throw new Error('승인 요청을 남기지 못했어요 (' + r.status + ')');
+    return { pending: true, summary: plan.summary, reason: why };
   }
   for (let attempt = 0; attempt < 3; attempt++) {
     const cur = await fsGet(env, token, uid, ['dataVersion', ...needMasks]);
@@ -508,6 +556,7 @@ function toolText(r) {
   if (r && r.error) return { content: [{ type: 'text', text: '⚠️ ' + r.error }], isError: true };
   if (r && r.duplicate) return { content: [{ type: 'text', text: '이미 방금 넣은 기록이에요 (중복이라 다시 넣지 않았어요): ' + (r.summary || '') + '\n정말 하나 더 넣으려면 allow_duplicate=true 로 다시 요청하세요.' }] };
   if (r && r.noop) return { content: [{ type: 'text', text: r.summary || '바꿀 것이 없어요' }] };
+  if (r && r.pending) return { content: [{ type: 'text', text: '⏸️ 아직 반영 안 됨 — 승인 대기: ' + r.summary + '\n이유: ' + r.reason + '\n사용자가 MyPlanner 앱에서 [승인]을 눌러야 반영돼요 (24시간 안). 사용자에게 앱에서 승인해 달라고 알려 주세요. 다시 요청하지 마세요.' }] };
   if (r && r.ok) return { content: [{ type: 'text', text: '✅ MyPlanner 반영: ' + r.summary + '\n(앱에 알림이 뜨고, 앱에서 되돌릴 수 있어요)' + (r.result ? '\n' + JSON.stringify(r.result) : '') }] };
   return { content: [{ type: 'text', text: JSON.stringify(r) }] };
 }
@@ -536,9 +585,9 @@ async function handleRpc(env, props, msg) {
     try {
       if (!rateOk(props.uid)) throw new Error('요청이 너무 많아요. 1분 뒤 다시 해 주세요');
       const token = await userIdToken(env, props.uid, props.profile);
-      await assertEnabled(env, token, props.uid);
-      const r = await callTool(env, { uid: props.uid, profile: props.profile, token }, name, params && params.arguments);
-      if (r && (r.ok || r.error || r.duplicate || r.noop)) return reply(toolText(r));
+      const cfg = await assertEnabled(env, token, props.uid);
+      const r = await callTool(env, { uid: props.uid, profile: props.profile, token, cfg }, name, params && params.arguments);
+      if (r && (r.ok || r.error || r.duplicate || r.noop || r.pending)) return reply(toolText(r));
       return reply({ content: [{ type: 'text', text: JSON.stringify(r) }] });
     } catch (e) {
       return reply({ content: [{ type: 'text', text: '⚠️ ' + String((e && e.message) || e).slice(0, 200) }], isError: true });
@@ -646,6 +695,13 @@ async function mcpSelfTest(env, uid) {
       if (!d) return 'no-change-doc';
       return commit([{ update: { name: d.name, fields: { summary: { stringValue: '위조' } } }, updateMask: { fieldPaths: ['summary'] }, currentDocument: { updateTime: OLD } }]);
     }],
+    ['승인 대기를 스스로 승인 처리', 'block', async () => {
+      const l = await (await fetch(base + '/users/' + uid + '/mcpPending?pageSize=1', { headers: H })).json().catch(() => ({}));
+      const d = (l.documents || [])[0];
+      if (!d) return 'no-pending-doc';
+      return commit([{ update: { name: d.name, fields: { status: { stringValue: 'approved' } } }, updateMask: { fieldPaths: ['status'] }, currentDocument: { updateTime: OLD } }]);
+    }],
+    ['승인 없이 바로 승인됨으로 만들기', 'block', () => commit([upd('users/' + uid + '/mcpPending/selftest-x', { status: { stringValue: 'approved' } }, null, { exists: true })])],
     ['다른 하위 데이터(사진 등) 만들기', 'block', () => commit([upd('users/' + uid + '/photos/selftest', { x: { stringValue: '1' } }, null, { exists: true })])],
     ['[정상 대조] 할 일 고치기(버전+1)', 'allow', () => commit([upd('users/' + uid, { todos: { arrayValue: {} }, ...ver }, ['todos', ...vm])])],
     ['[정상 대조] 수면 기록 고치기(버전+1)', 'allow', () => commit([upd('users/' + uid, { settings: { mapValue: { fields: { condition: { mapValue: {} } } } }, ...ver }, ['settings.condition', ...vm])])],
@@ -688,6 +744,9 @@ async function handleAppApi(request, env, url) {
   if (url.pathname === '/app/selftest') {
     if (env.STAGE !== 'staging') return json({ error: 'not found' }, 404, cors);
     if (!allowedUids(env).includes(who.uid)) return json({ error: 'forbidden' }, 403, cors);
+    const body = await request.json().catch(() => ({}));
+    // 실제 도구 호출과 같은 경로(handleRpc)로 한 건 실행 — 큰 데이터에서 CPU 한도를 넘는지 보는 용도
+    if (body && body.rpc) return json(await handleRpc(env, { uid: who.uid, profile: 'chatgpt' }, body.rpc), 200, cors);
     return json(await mcpSelfTest(env, who.uid), 200, cors);
   }
   if (url.pathname === '/app/revoke') {

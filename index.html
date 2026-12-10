@@ -1579,6 +1579,13 @@ async function checkAiChanges(force) {
     const snap = await getDocs(query(collection(db, 'users', currentUser.uid, 'mcpChanges'), where('seen', '==', false), limit(20)));
     const list = snap.docs.map(d => ({ id: d.id, ...d.data() })).filter(c => !c.undone).sort((a, b) => (b.at || 0) - (a.at || 0));
     window._aiUnseen = list;
+    let pend = [];
+    try {
+      const ps = await getDocs(query(collection(db, 'users', currentUser.uid, 'mcpPending'), where('status', '==', 'pending'), limit(20)));
+      pend = ps.docs.map(d => ({ id: d.id, ...d.data() })).filter(c => (c.expiresAt || 0) > Date.now()).sort((a, b) => (a.at || 0) - (b.at || 0));
+    } catch (e) { console.warn('승인 대기 확인 실패:', e.message); }
+    window._aiPending = pend;
+    if (pend.length) { showAiPendingBar(pend); return; }
     if (!list.length) { hideAiBar(); return; }
     const maxV = Math.max(...list.map(c => Number(c.dataVersion) || 0));
     if (maxV > (Number(window._dataVersion) || 0)) { _lastCloudCheckAt = 0; await refreshFromCloudIfStale(); }
@@ -1609,6 +1616,99 @@ function showAiBar(list) {
       <button onclick="aiAck()" style="flex:1; padding:8px; border:none; background:var(--accent-tab, #3D8168); color:#fff; font-weight:700; border-radius:9px; font-family:inherit; font-size:12.5px;">확인</button>
     </div>`;
   document.body.appendChild(el);
+}
+
+function showAiPendingBar(list) {
+  hideAiBar();
+  const c = list[0];
+  const el = document.createElement('div');
+  el.id = 'ai-change-bar';
+  el.style.cssText = 'position:fixed;left:12px;right:12px;bottom:calc(env(safe-area-inset-bottom) + 84px);z-index:9000;max-width:520px;margin:0 auto;'
+    + 'background:var(--bg-primary);border:1.5px solid #D9A441;border-radius:14px;box-shadow:0 6px 24px rgba(0,0,0,.18);padding:11px 12px;font-size:12.5px;';
+  el.innerHTML = `
+    <div style="display:flex; align-items:flex-start; gap:8px;">
+      <span style="font-size:18px; line-height:1.2;">⏸️</span>
+      <div style="flex:1; min-width:0;">
+        <div style="font-weight:700;">${escapeHTML(aiWho(c.via))}가 승인을 기다려요${list.length > 1 ? ' (' + list.length + '건)' : ''}</div>
+        <div style="margin-top:3px; line-height:1.5;">${escapeHTML(c.summary || '')}</div>
+        <div style="color:var(--text-tertiary); font-size:11.5px; margin-top:2px;">이유: ${escapeHTML(c.reason || '')} · 승인해야 반영돼요</div>
+      </div>
+    </div>
+    <div style="display:flex; gap:6px; margin-top:9px;">
+      <button onclick="aiDecide('${escapeHTML(c.id)}', false)" style="flex:1; padding:8px; border:1px solid var(--border-tertiary); background:var(--bg-secondary); border-radius:9px; font-family:inherit; font-size:12.5px;">거절</button>
+      <button onclick="hideAiBar()" style="flex:1; padding:8px; border:1px solid var(--border-tertiary); background:var(--bg-secondary); border-radius:9px; font-family:inherit; font-size:12.5px;">나중에</button>
+      <button onclick="aiDecide('${escapeHTML(c.id)}', true)" style="flex:1; padding:8px; border:none; background:var(--accent-tab, #3D8168); color:#fff; font-weight:700; border-radius:9px; font-family:inherit; font-size:12.5px;">승인</button>
+    </div>`;
+  document.body.appendChild(el);
+}
+
+// 승인 = AI 가 만들어 둔 '이후 값'을 앱이 직접 넣는다 (일반 저장 경로, 버전+1). 그 사이 바뀌었으면 한 번 더 묻는다
+function aiApplyPlan(c) {
+  const t = c.target || {};
+  const before = c.before === undefined ? null : c.before;
+  const after = c.after === undefined ? null : c.after;
+  if (after === null) return { error: '반영할 내용이 비어 있어요' };
+  if (t.kind === 'todo') {
+    const i = todos.findIndex(x => String(x.id) === String(t.id));
+    if (before === null) { if (i >= 0) return { gone: true }; return { run: () => { todos.push(after); } }; }
+    if (i < 0) return { error: '그 할 일이 지워져서 반영할 수 없어요' };
+    return { changed: !aiSame(todos[i], before), run: () => { todos[i] = after; } };
+  }
+  if (t.kind === 'expense') {
+    if (!budget.expenses) budget.expenses = [];
+    if (budget.expenses.some(x => String(x.id) === String(t.id))) return { gone: true };
+    return { run: () => { budget.expenses.push(after); } };
+  }
+  if (t.kind === 'workout') return { changed: !aiSame(workoutLog[t.date], before), run: () => { workoutLog[t.date] = after; } };
+  if (t.kind === 'sleep') {
+    if (!settings.condition || typeof settings.condition !== 'object') settings.condition = {};
+    const day = settings.condition[t.date] || {};
+    return { changed: !aiSame(day.sleep, before), run: () => { settings.condition[t.date] = { ...(settings.condition[t.date] || {}), sleep: after }; } };
+  }
+  if (t.kind === 'goal') {
+    if (!settings.monthlyGoals) settings.monthlyGoals = {};
+    const list = Array.isArray(settings.monthlyGoals[t.period]) ? settings.monthlyGoals[t.period] : [];
+    const i = list.findIndex(g => String(g.id) === String(t.id));
+    if (before === null) { if (i >= 0) return { gone: true }; return { run: () => { list.push(after); settings.monthlyGoals[t.period] = list; } }; }
+    if (i < 0) return { error: '그 목표가 지워져서 반영할 수 없어요' };
+    return { changed: !aiSame(list[i], before), run: () => { list[i] = after; settings.monthlyGoals[t.period] = list; } };
+  }
+  return { error: '이 요청은 앱에서 반영할 수 없어요' };
+}
+
+async function aiDecide(id, approve) {
+  try {
+    const { db, doc, getDoc, setDoc } = window._fb;
+    const ref = doc(db, 'users', currentUser.uid, 'mcpPending', id);
+    const snap = await getDoc(ref);
+    if (!snap.exists()) { showToast('승인 요청을 찾지 못했어요'); return; }
+    const c = { id, ...snap.data() };
+    if (c.status !== 'pending') { showToast('이미 처리한 요청이에요'); }
+    else if (!approve) {
+      await setDoc(ref, { status: 'rejected', decidedAt: Date.now() }, { merge: true });
+      showToast('🚫 거절했어요: ' + (c.summary || ''));
+    } else if ((c.expiresAt || 0) <= Date.now()) {
+      await setDoc(ref, { status: 'expired', decidedAt: Date.now() }, { merge: true });
+      showToast('24시간이 지나 만료된 요청이에요. 필요하면 AI에게 다시 요청하세요');
+    } else {
+      _lastCloudCheckAt = 0; await refreshFromCloudIfStale();
+      const p = aiApplyPlan(c);
+      if (p.error) { showToast(p.error); return; }
+      if (p.gone) { showToast('이미 들어가 있어서 따로 넣지 않았어요'); }
+      else {
+        if (p.changed && !confirm(`'${c.summary}'\n\n요청 뒤에 이 항목이 바뀌었어요. 그래도 AI가 요청한 내용으로 바꿀까요?`)) return;
+        p.run();
+        saveData(true);
+        try { render(); } catch (e) {}
+        showToast('✅ 승인해서 반영했어요: ' + (c.summary || ''));
+      }
+      await setDoc(ref, { status: 'approved', decidedAt: Date.now() }, { merge: true });
+    }
+    window._aiPending = (window._aiPending || []).filter(x => x.id !== id);
+    if (window._aiPending.length) showAiPendingBar(window._aiPending);
+    else if ((window._aiUnseen || []).length) showAiBar(window._aiUnseen); else hideAiBar();
+    if (document.getElementById('ai-changes-list')) openAiChanges();
+  } catch (e) { showToast('처리 실패: ' + e.message); }
 }
 async function aiAck() {
   const ids = (window._aiUnseen || []).map(c => c.id);
@@ -1697,17 +1797,28 @@ async function openAiChanges() {
   modal.innerHTML = `<div class="modal"><div class="modal-handle"></div><div style="padding:18px 16px 20px;">
     <h3 style="margin:0 0 6px; font-size:16px;">🤖 AI가 바꾼 기록</h3><div style="font-size:12.5px; color:var(--text-tertiary);">불러오는 중…</div></div></div>`;
   modal.classList.add('show');
-  let list = [], err = '';
+  let list = [], pend = [], err = '';
   try {
-    const { db, collection, getDocs, query, orderBy, limit } = window._fb;
+    const { db, collection, getDocs, query, orderBy, where, limit } = window._fb;
     const snap = await getDocs(query(collection(db, 'users', currentUser.uid, 'mcpChanges'), orderBy('at', 'desc'), limit(40)));
     list = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+    const ps = await getDocs(query(collection(db, 'users', currentUser.uid, 'mcpPending'), where('status', '==', 'pending'), limit(20)));
+    pend = ps.docs.map(d => ({ id: d.id, ...d.data() })).filter(c => (c.expiresAt || 0) > Date.now());
   } catch (e) { err = e.message; }
   modal.innerHTML = `<div class="modal"><div class="modal-handle"></div><div style="padding:18px 16px 20px;">
     <h3 style="margin:0 0 6px; font-size:16px;">🤖 AI가 바꾼 기록</h3>
     <div style="font-size:12px; color:var(--text-secondary); line-height:1.7; margin-bottom:10px;">ChatGPT 같은 AI가 넣거나 고친 것만 보여요 (최근 40건). 잘못 들어간 건 되돌리기를 누르세요.</div>
     ${err ? `<div style="padding:10px 12px; border-radius:10px; background:var(--bg-warning); color:var(--text-warning); font-size:12.5px; margin-bottom:10px;">${escapeHTML(err)}</div>` : ''}
     <div id="ai-changes-list" style="max-height:52vh; overflow:auto;">
+    ${pend.map(c => `
+      <div style="padding:9px 10px; border:1.5px solid #D9A441; border-radius:9px; margin-bottom:6px; font-size:12px;">
+        <div><b>⏸️ 승인 대기: ${escapeHTML(c.summary || '')}</b></div>
+        <div style="color:var(--text-tertiary); margin-top:2px;">${aiWhen(c.at)} · ${escapeHTML(aiWho(c.via))} · 이유: ${escapeHTML(c.reason || '')}</div>
+        <div style="display:flex; gap:6px; margin-top:7px;">
+          <button onclick="aiDecide('${escapeHTML(c.id)}', false)" style="flex:1; padding:6px; border:1px solid var(--border-tertiary); background:var(--bg-secondary); border-radius:7px; font-size:12px; font-family:inherit;">거절</button>
+          <button onclick="aiDecide('${escapeHTML(c.id)}', true)" style="flex:1; padding:6px; border:none; background:var(--accent-tab, #3D8168); color:#fff; font-weight:700; border-radius:7px; font-size:12px; font-family:inherit;">승인</button>
+        </div>
+      </div>`).join('')}
     ${list.map(c => `
       <div style="display:flex; align-items:center; gap:6px; padding:8px 10px; border:0.5px solid var(--border-tertiary); border-radius:9px; margin-bottom:6px; font-size:12px;${c.undone ? ' opacity:.55;' : ''}">
         <span style="flex:1; min-width:0;"><b>${escapeHTML(c.summary || '')}</b><br><span style="color:var(--text-tertiary);">${aiWhen(c.at)} · ${escapeHTML(aiWho(c.via))}${c.undone ? ' · 되돌림' : ''}</span></span>
@@ -1737,11 +1848,12 @@ async function openAiSettings() {
   modal.innerHTML = `<div class="modal"><div class="modal-handle"></div><div style="padding:18px 16px 20px;">
     <h3 style="margin:0 0 6px; font-size:16px;">🤖 AI 연결</h3><div style="font-size:12.5px; color:var(--text-tertiary);">불러오는 중…</div></div></div>`;
   modal.classList.add('show');
-  let enabled = true, conns = null, connErr = '';
+  let enabled = true, conns = null, connErr = '', over = 1000000;
   try {
     const { db, doc, getDoc } = window._fb;
     const s = await getDoc(doc(db, 'users', currentUser.uid, 'config', 'mcp'));
     enabled = !(s.exists() && s.data().enabled === false);
+    if (s.exists() && s.data().approveOver !== undefined) over = Number(s.data().approveOver) || 0;
   } catch (e) { console.warn(e); }
   try { const d = await mcpApi('/app/connections'); conns = d.connections || []; if (!d.allowed) connErr = '이 계정은 아직 AI 연결이 허용되지 않았어요'; }
   catch (e) { connErr = '연결 목록을 불러오지 못했어요 (' + e.message + ')'; }
@@ -1758,6 +1870,13 @@ async function openAiSettings() {
         <div style="font-size:11px; color:var(--text-tertiary); margin-top:2px;">${enabled ? '켜짐 — 연결된 AI가 조회·기록할 수 있어요' : '꺼짐 — 모든 AI 요청을 바로 막아요'}</div></div>
       <button onclick="setAiEnabled(${enabled ? 'false' : 'true'})" style="padding:8px 14px; border:none; border-radius:999px; font-family:inherit; font-weight:700; font-size:12.5px; ${enabled ? 'background:var(--accent-tab, #3D8168); color:#fff;' : 'background:var(--bg-secondary); color:var(--text-secondary); border:1px solid var(--border-tertiary);'}">${enabled ? '켜짐' : '꺼짐'}</button>
     </div>
+    <div style="display:flex; align-items:center; gap:10px; padding:12px; border:0.5px solid var(--border-tertiary); border-radius:11px; margin-bottom:12px;">
+      <div style="flex:1;"><div style="font-size:13px; font-weight:700;">큰 지출은 내가 승인</div>
+        <div style="font-size:11px; color:var(--text-tertiary); margin-top:2px;">이 금액 이상 지출과 5분 안에 10건 넘는 변경은 앱에서 [승인]해야 반영돼요</div></div>
+      <select onchange="setAiApproveOver(this.value)" style="padding:7px 8px; border:1px solid var(--border-tertiary); border-radius:8px; background:var(--bg-secondary); font-family:inherit; font-size:12.5px;">
+        ${[[100000, '10만원'], [300000, '30만원'], [500000, '50만원'], [1000000, '100만원'], [3000000, '300만원'], [0, '지출은 안 물음']].map(([v, l]) => `<option value="${v}" ${v === over ? 'selected' : ''}>${l}</option>`).join('')}
+      </select>
+    </div>
     <div style="font-size:12.5px; font-weight:700; margin:4px 0 6px;">연결된 AI</div>
     ${connErr ? `<div style="padding:9px 11px; border-radius:9px; background:var(--bg-warning); color:var(--text-warning); font-size:12px; margin-bottom:8px;">${escapeHTML(connErr)}</div>` : ''}
     ${conns ? (conns.map(c => `
@@ -1773,9 +1892,16 @@ async function openAiSettings() {
 async function setAiEnabled(on) {
   try {
     const { db, doc, setDoc } = window._fb;
-    await setDoc(doc(db, 'users', currentUser.uid, 'config', 'mcp'), { enabled: !!on, at: Date.now() });
+    await setDoc(doc(db, 'users', currentUser.uid, 'config', 'mcp'), { enabled: !!on, at: Date.now() }, { merge: true });
     showToast(on ? '🤖 AI 연결을 켰어요' : '⛔ AI 연결을 껐어요 — 지금부터 AI 요청은 모두 막혀요');
     openAiSettings();
+  } catch (e) { showToast('바꾸지 못했어요: ' + e.message); }
+}
+async function setAiApproveOver(v) {
+  try {
+    const { db, doc, setDoc } = window._fb;
+    await setDoc(doc(db, 'users', currentUser.uid, 'config', 'mcp'), { approveOver: Number(v) || 0, at: Date.now() }, { merge: true });
+    showToast(Number(v) ? `💰 ${Number(v).toLocaleString('ko-KR')}원 이상 지출은 승인 후 반영돼요` : '지출 금액으로는 승인을 묻지 않아요');
   } catch (e) { showToast('바꾸지 못했어요: ' + e.message); }
 }
 async function aiRevoke(id) {
