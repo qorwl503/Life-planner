@@ -213,6 +213,29 @@ async function approvalReason(env, ctx, tool, args) {
   return '';
 }
 
+// 비서 여럿이 같은 일을 하므로, 표현이 조금 달라도 같은 기록이면 막는다 (정확히 같은 내용은 writeChange 의 2분 중복 차단이 맡음)
+const normT = (v) => String(v || '').toLowerCase().replace(/[\s\p{P}\p{S}]/gu, '');
+function bigrams(x) { const o = new Set(); for (let i = 0; i < x.length - 1; i++) o.add(x.slice(i, i + 2)); return o; }
+function similarTitle(a, b) {
+  const x = normT(a), y = normT(b);
+  if (!x || !y) return false;
+  if (x === y || (Math.min(x.length, y.length) >= 2 && (x.includes(y) || y.includes(x)))) return true;
+  const w1 = String(a).trim().split(/\s+/)[0], w2 = String(b).trim().split(/\s+/)[0];   // 첫 단어가 같으면 (치과 가기 / 치과 예약)
+  if (w1 && w1.length >= 2 && normT(w1) === normT(w2)) return true;
+  const A = bigrams(x), B = bigrams(y); if (!A.size || !B.size) return false;
+  let n = 0; for (const g of A) if (B.has(g)) n++;
+  return n / (A.size + B.size - n) >= 0.5;
+}
+async function findSimilarTodo(env, ctx, nt) {
+  const { data } = await fsGet(env, ctx.token, ctx.uid, ['todos']);
+  return (data.todos || []).find((t) => t && !t.done && t.dateKey === nt.dateKey && (!t.time || !nt.time || t.time === nt.time) && similarTitle(t.title, nt.title)) || null;
+}
+async function findSimilarExpense(env, ctx, row) {
+  const { data } = await fsGet(env, ctx.token, ctx.uid, [fpath('budget', 'expenses')]);
+  const ex = (data.budget && data.budget.expenses) || [];
+  return ex.find((e) => e && e.dateKey === row.dateKey && Number(e.amt) === row.amt && (e.type || 'expense') === row.type) || null;
+}
+
 // 보낸 비서 이름 (자기 신고 표시용 — 권한 구분 아님)
 function byName(v) { return String(v == null ? '' : v).replace(/[^\p{L}\p{N} ._-]/gu, '').trim().slice(0, 12); }
 
@@ -427,7 +450,8 @@ const TOOL_INBOX = { name: 'send_to_inbox', description: '정리한 내용(검�
   inputSchema: { type: 'object', required: ['title'], properties: { title: { type: 'string', description: '60자 이내' }, text: { type: 'string', description: '정리한 본문 (1500자 이내, 줄바꿈 가능)' },
     links: { type: 'array', maxItems: 5, items: { type: 'string' }, description: '출처 https 링크 (최대 5개)' }, by: BY_SCHEMA } } };
 for (const t of [...TOOLS_WRITE, ...TOOLS_GOALS, ...TOOLS_LIFE]) if (t.inputSchema && t.inputSchema.properties && !t.name.startsWith('get_')) t.inputSchema.properties.by = BY_SCHEMA;
-function toolsFor(profile) { return profile === 'chatgpt' ? [...TOOLS_READ, ...TOOLS_WRITE, TOOL_INBOX, ...TOOLS_GOALS, ...TOOLS_LIFE] : [...TOOLS_READ, ...TOOLS_WRITE, TOOL_INBOX, ...TOOLS_LIFE]; }
+// 주 AI·비서 모두 같은 도구 (2026-12-11 사용자 결정: 비서도 목표·인생 계획 가능). 인생 계획은 누구든 항상 앱 승인
+function toolsFor(profile) { return [...TOOLS_READ, ...TOOLS_WRITE, TOOL_INBOX, ...TOOLS_GOALS, ...TOOLS_LIFE]; }
 
 const LIFE_NUM = (v, lo, hi) => { const n = Number(v); return Number.isFinite(n) && n >= lo && n <= hi ? Math.round(n * 100) / 100 : undefined; };
 const LIFE_VISION_KEYS = ['statement', 'assetGoal', 'retireAge', 'retireYear', 'needFund', 'livingCost', 'inflation', 'targetReturn', 'retireYears', 'annualSaving'];
@@ -542,6 +566,10 @@ async function callTool(env, ctx, name, a) {
     if (nt.alarmBefore >= 0 && !nt.time) throw new Error('알림은 시간이 있어야 걸 수 있어요. 몇 시인지 알려 주세요');
     if (nt.time && TIME_RE.test(String(a.end_time || '')) && a.end_time > nt.time) nt.endTime = a.end_time;
     if (DATE_RE.test(String(a.end_date || '')) && a.end_date > date) nt.endDateKey = a.end_date;
+    if (!a.allow_duplicate) {
+      const same = await findSimilarTodo(env, ctx, nt);
+      if (same) return { similar: true, kind: 'todo', existing: todoBrief(same, date), summary: `${date}${same.time ? ' ' + same.time : ''} ${same.title}` };
+    }
     const r = await writeChange(env, ctx, name, a.allow_duplicate ? { ...a, n: crypto.randomUUID() } : a, [], () => ({
       fields: {}, mask: [], transforms: [{ fieldPath: 'todos', appendMissingElements: { values: [toFs(nt)] } }],
       summary: `할 일 추가: ${date}${nt.time ? ' ' + nt.time : ''} ${title}${nt.alarmBefore >= 0 ? ' · ' + ALARM_LABEL[nt.alarmBefore] : ''}`, target: { kind: 'todo', id: String(nt.id) }, after: nt, result: todoBrief(nt, date),
@@ -607,6 +635,10 @@ async function callTool(env, ctx, name, a) {
     const date = dateArg(a.date);
     const row = { id: Date.now() + Math.random(), dateKey: date, amt, cat: EXP_CATS.includes(a.category) ? a.category : '기타', memo: str(a.memo, 60),
       type: income ? 'income' : 'expense', fromAI: ctx.profile, src: 'ai' };
+    if (!a.allow_duplicate) {
+      const same = await findSimilarExpense(env, ctx, row);
+      if (same) return { similar: true, kind: 'expense', existing: { date: same.dateKey, amount: same.amt, category: same.cat, memo: same.memo || undefined }, summary: `${same.dateKey} ${same.cat} ${Number(same.amt).toLocaleString('ko-KR')}원${same.memo ? ' (' + same.memo + ')' : ''}` };
+    }
     return writeChange(env, ctx, name, a.allow_duplicate ? { ...a, n: crypto.randomUUID() } : a, [], () => ({
       fields: {}, mask: [], transforms: [{ fieldPath: 'budget.expenses', appendMissingElements: { values: [toFs(row)] } }],
       summary: `${income ? '입금' : '지출'} 기록: ${date} ${row.cat} ${amt.toLocaleString('ko-KR')}원${row.memo ? ' (' + row.memo + ')' : ''}`,
@@ -669,11 +701,6 @@ async function callTool(env, ctx, name, a) {
       for (const o of raw) {
         if (!o || !LIFE_OP_TYPES.includes(o.type)) return { error: '모르는 항목 종류가 있어요: ' + str(o && o.type, 20) };
         const T = o.type;
-        // 미니뚕 등 일반 비서: 이미 있는 버킷의 완료 체크만
-        if (ctx.profile !== 'chatgpt') {
-          const f = o.fields || {};
-          if (T !== 'bucket' || !o.id || o.remove || Object.keys(f).some((k) => k !== 'done')) return { error: '이 연결은 버킷리스트 완료 체크만 제안할 수 있어요' };
-        }
         const fields = lifeFields(T, o.fields);
         const op = { type: T };
         if (T === 'vision') {
@@ -697,7 +724,6 @@ async function callTool(env, ctx, name, a) {
           if (o.remove) { if (!cur) return { error: '지울 항목을 찾지 못했어요' }; op.remove = true; }
           else {
             if (!cur && !(fields.title || fields.text)) return { error: '새 항목은 이름(title/text)이 필요해요' };
-            if (ctx.profile !== 'chatgpt' && !cur) return { error: '그 버킷리스트 항목을 찾지 못했어요' };
             op.fields = fields;
           }
           before[T + ':' + op.id] = cur;
@@ -750,6 +776,8 @@ async function callTool(env, ctx, name, a) {
 function toolText(r) {
   if (r && r.error) return { content: [{ type: 'text', text: '⚠️ ' + r.error }], isError: true };
   if (r && r.duplicate) return { content: [{ type: 'text', text: '이미 방금 넣은 기록이에요 (중복이라 다시 넣지 않았어요): ' + (r.summary || '') + '\n정말 하나 더 넣으려면 allow_duplicate=true 로 다시 요청하세요.' }] };
+  if (r && r.similar) return { content: [{ type: 'text', text: '🔁 비슷한 기록이 이미 있어서 넣지 않았어요 (다른 비서가 먼저 넣었을 수 있어요): ' + r.summary + '\n' + JSON.stringify(r.existing)
+    + '\n· 같은 일이면: 넣지 말고 사용자에게 "이미 있어요"라고만 알려 주세요.\n· 내용이 다르면(시간·금액·메모 등): ' + (r.kind === 'todo' ? 'update_todo 로 그 항목을 고치세요.' : '사용자에게 어느 쪽이 맞는지 물어보세요.') + '\n· 정말 별개의 새 기록이면: allow_duplicate=true 로 다시 요청하세요.' }] };
   if (r && r.noop) return { content: [{ type: 'text', text: r.summary || '바꿀 것이 없어요' }] };
   if (r && r.pending) return { content: [{ type: 'text', text: '⏸️ 아직 반영 안 됨 — 승인 대기: ' + r.summary + '\n이유: ' + r.reason + '\n사용자가 MyPlanner 앱에서 [승인]을 눌러야 반영돼요 (24시간 안). 사용자에게 앱에서 승인해 달라고 알려 주세요. 다시 요청하지 마세요.' }] };
   if (r && r.ok) return { content: [{ type: 'text', text: '✅ MyPlanner 반영: ' + r.summary + '\n(앱에 알림이 뜨고, 앱에서 되돌릴 수 있어요)' + (r.result ? '\n' + JSON.stringify(r.result) : '') }] };
@@ -782,7 +810,7 @@ async function handleRpc(env, props, msg) {
       const token = await userIdToken(env, props.uid, props.profile);
       const cfg = await assertEnabled(env, token, props.uid);
       const r = await callTool(env, { uid: props.uid, profile: props.profile, token, cfg }, name, params && params.arguments);
-      if (r && (r.ok || r.error || r.duplicate || r.noop || r.pending)) return reply(toolText(r));
+      if (r && (r.ok || r.error || r.duplicate || r.similar || r.noop || r.pending)) return reply(toolText(r));
       return reply({ content: [{ type: 'text', text: JSON.stringify(r) }] });
     } catch (e) {
       return reply({ content: [{ type: 'text', text: '⚠️ ' + String((e && e.message) || e).slice(0, 200) }], isError: true });
@@ -834,7 +862,7 @@ ${d.redirectIsLoopback ? '<p class="warn">⚠️ 이 컴퓨터의 프로그램�
 ${env.STAGE === 'staging' ? '<p class="warn">🧪 시험 환경입니다 (실제 데이터 아님)</p>' : ''}</div>
 <div class="card"><b>허용 범위</b>
 <label class="opt"><input type="radio" name="profile" value="chatgpt" checked><span><b>주 AI용</b> <span class="sub">(지금은 ChatGPT)</span><br><span class="sub">조회 + 새 기록 + 할 일 수정 + 목표 수정</span></span></label>
-<label class="opt"><input type="radio" name="profile" value="assistant"><span><b>비서용</b><br><span class="sub">조회 + 새 기록 + 받은함 보내기 (목표 변경 불가)</span></span></label>
+<label class="opt"><input type="radio" name="profile" value="assistant"><span><b>비서용</b><br><span class="sub">주 AI와 같은 기능 (기록에 '비서'로 표시)</span></span></label>
 <ul><li>되는 것: 할 일·일정, 운동, 수면, 이번 달 지출 합계, 목표</li><li>안 되는 것: <b>삭제</b>, 자산 종목·계좌, 건강검진, 백업·설정</li>
 <li>AI가 바꾼 것은 앱에 알림이 뜨고 되돌릴 수 있어요. 앱 설정에서 언제든 연결을 끊을 수 있어요.</li></ul></div>
 <div class="card"><b>MyPlanner 로그인</b><div class="sub">MyPlanner 앱과 같은 이메일·비밀번호</div>
