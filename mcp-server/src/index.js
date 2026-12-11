@@ -382,8 +382,8 @@ const TOOLS_LIFE = [
   { name: 'get_life_plan', description: '인생 계획 조회: 비전(최종 자산·은퇴 목표·가정값), 인생 목표, 연도별 계획(로드맵·5개년), 습관, 버킷리스트, AI·부업.',
     inputSchema: { type: 'object', properties: {} } },
   { name: 'propose_life_changes', description: '인생 계획 변경을 제안한다. 바로 바뀌지 않고 사용자가 앱에서 [승인]해야 반영된다. 항목 단위 ops 로 보낸다 (전체 덮어쓰기 없음). '
-      + 'type: vision{fields:{statement,assetGoal,retireAge,retireYear,needFund,livingCost,inflation,targetReturn,retireYears,annualSaving,assumed:[가정값 필드명]}} · '
-      + 'goal{id?,fields:{title,desc,icon,tier:final|mid,metric:netWorth|manual,target,cur}} · year{year,fields:{title,age,assetGoal,milestone}} · '
+      + 'type: vision{fields:{statement,assetGoal,retireAge,retireYear,needFund,livingCost,inflation,targetReturn,retireYears,annualSaving,assumed:[가정값 필드명],scenarios:[{rate:수익률%,age:목표 도달 나이,year?,note?}] (최대 6개, 항상 가정으로 표시, 보내면 통째로 바뀜)}} · '
+      + 'goal{id?,fields:{title,desc,icon,tier:final|mid,metric:netWorth|manual,target,cur}} · year{year,fields:{title,age,assetGoal,milestone:true|false(이정표 표시만, 글 아님),note:그해 설명 글(120자)}} · '
       + 'year_item{year,id?,fields:{text,done}} · habit{id?,fields:{text,link:reading|workout|sleep|""}} · bucket{id?,fields:{text,cat,done}} · '
       + 'side{id?,fields:{title,stage:idea|review|doing|done,revenue,note}}. 지우려면 id 와 remove:true. 금액은 원 단위 숫자. 확정이 아닌 수치는 vision.assumed 에 적는다.', annotations: W,
     inputSchema: { type: 'object', required: ['ops'], properties: { note: { type: 'string' },
@@ -403,6 +403,14 @@ function lifeFields(type, f) {
     for (const k of ['assetGoal', 'needFund', 'livingCost', 'annualSaving']) if (k in f) put(k, LIFE_NUM(f[k], 0, 1e13));
     for (const [k, lo, hi] of [['retireAge', 20, 100], ['retireYear', 2000, 2100], ['inflation', 0, 30], ['targetReturn', -50, 100], ['retireYears', 0, 80]]) if (k in f) put(k, LIFE_NUM(f[k], lo, hi));
     if (Array.isArray(f.assumed)) put('assumed', f.assumed.filter((k) => LIFE_VISION_KEYS.includes(k)).slice(0, 10));
+    // 수익률별 시나리오 — 항상 '가정'. 통째로 바꾼다 (최대 6개)
+    if (Array.isArray(f.scenarios)) put('scenarios', f.scenarios.filter((x) => x && typeof x === 'object').slice(0, 6).map((x) => {
+      const r = { rate: LIFE_NUM(x.rate, -50, 100) };
+      if (x.age !== undefined) r.age = LIFE_NUM(x.age, 0, 120);
+      if (x.year !== undefined) r.year = LIFE_NUM(x.year, 2000, 2100);
+      if (x.note !== undefined) r.note = str(x.note, 40);
+      return r;
+    }).filter((x) => x.rate !== undefined));
   } else if (type === 'goal') {
     if ('title' in f) put('title', str(f.title, 40)); if ('desc' in f) put('desc', str(f.desc, 80)); if ('icon' in f) put('icon', str(f.icon, 4));
     if ('tier' in f) put('tier', f.tier === 'final' ? 'final' : 'mid'); if ('metric' in f) put('metric', f.metric === 'netWorth' ? 'netWorth' : 'manual');
@@ -410,6 +418,7 @@ function lifeFields(type, f) {
   } else if (type === 'year') {
     if ('title' in f) put('title', str(f.title, 40)); if ('age' in f) put('age', LIFE_NUM(f.age, 0, 120));
     if ('assetGoal' in f) put('assetGoal', LIFE_NUM(f.assetGoal, 0, 1e13)); if ('milestone' in f) put('milestone', !!f.milestone);
+    if ('note' in f) put('note', str(f.note, 120));
   } else if (type === 'year_item') {
     if ('text' in f) put('text', str(f.text, 80)); if ('done' in f) put('done', !!f.done);
   } else if (type === 'habit') {
