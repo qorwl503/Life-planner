@@ -213,13 +213,44 @@ async function approvalReason(env, ctx, tool, args) {
   return '';
 }
 
+// 보낸 비서 이름 (자기 신고 표시용 — 권한 구분 아님)
+function byName(v) { return String(v == null ? '' : v).replace(/[^\p{L}\p{N} ._-]/gu, '').trim().slice(0, 12); }
+
+// 📥 받은함 보내기 — 본 문서는 건드리지 않고 '보낸 기록' 한 건만 만든다. 앱이 열릴 때 받아서 받은함에 넣는다
+async function sendToInbox(env, ctx, a) {
+  const { uid, token, profile } = ctx;
+  const title = str(a.title, 60);
+  if (!title) throw new Error('제목(title)이 필요해요');
+  const text = str(a.text, 1500);
+  const links = (Array.isArray(a.links) ? a.links : []).map((u) => str(u, 300)).filter((u) => /^https:\/\/[^\s<>"']+$/.test(u)).slice(0, 5);
+  const by = byName(a.by);
+  const bucket = Math.floor(Date.now() / 120000);
+  const h = (await sha256hex(uid + '|inbox|' + title + '|' + text)).slice(0, 40);
+  const prev = await fsGetPath(env, token, 'users/' + uid + '/mcpChanges/a' + (bucket - 1) + '-' + h).catch(() => null);
+  if (prev) return { duplicate: true, summary: prev.summary };
+  const id = 'a' + bucket + '-' + h;
+  const item = { title, text, links, by };
+  const r = await fsCommit(env, token, [{
+    update: { name: docName(env, uid) + '/mcpChanges/' + id, fields: toFs({
+      tool: 'send_to_inbox', via: profile, by, at: Date.now(), summary: '받은함: ' + title, target: { kind: 'inbox', id },
+      before: null, after: item, seen: false, undone: false,
+    }).mapValue.fields },
+    currentDocument: { exists: false },
+  }]);
+  if (r.conflict) return { duplicate: true, summary: '받은함: ' + title };
+  if (!r.ok) throw new Error('받은함에 보내지 못했어요 (' + r.status + ')');
+  return { ok: true, summary: '받은함: ' + title, result: { inbox: '보냄 — 앱을 열면 📥 받은함에 들어가요', links: links.length } };
+}
+
 // ───────────────────────── 쓰기: 버전+1 + 변경 기록을 원자적으로 ─────────────────────────
 // build(data) → { fields: {top: value}, mask: [fieldPath], transforms: [...], summary, before, after, target }
 async function writeChange(env, ctx, tool, args, needMasks, build, opts = {}) {
   const { uid, profile, token } = ctx;
   // 중복 차단 키: 추가 도구는 같은 내용을 2분 안에 또 부르면 막는다 (AI 재시도·응답 유실 대비)
   const bucket = Math.floor(Date.now() / 120000);
-  const canon = JSON.stringify({ tool, args });
+  const { by: _by, ...argsNoBy } = args || {};
+  const by = byName(_by);
+  const canon = JSON.stringify({ tool, args: argsNoBy });   // 비서 이름은 빼고 비교 → 다른 비서가 같은 걸 넣어도 막힌다
   let changeId;
   if (opts.dedupe) {
     const h = (await sha256hex(uid + '|' + canon)).slice(0, 40);
@@ -238,7 +269,7 @@ async function writeChange(env, ctx, tool, args, needMasks, build, opts = {}) {
     const pid = 'p' + changeId.slice(1);
     const r = await fsCommit(env, token, [{
       update: { name: docName(env, uid) + '/mcpPending/' + pid, fields: toFs({
-        tool, via: profile, at: Date.now(), expiresAt: Date.now() + 24 * 3600 * 1000, reason: why, summary: plan.summary,
+        tool, via: profile, by, at: Date.now(), expiresAt: Date.now() + 24 * 3600 * 1000, reason: why, summary: plan.summary,
         target: plan.target || null, before: plan.before === undefined ? null : plan.before, after: plan.after === undefined ? null : plan.after,
         status: 'pending',
       }).mapValue.fields },
@@ -265,7 +296,7 @@ async function writeChange(env, ctx, tool, args, needMasks, build, opts = {}) {
       },
       {
         update: { name: docName(env, uid) + '/mcpChanges/' + changeId, fields: toFs({
-          tool, via: profile, at: Date.now(), summary: plan.summary, target: plan.target || null,
+          tool, via: profile, by, at: Date.now(), summary: plan.summary, target: plan.target || null,
           before: plan.before === undefined ? null : plan.before, after: plan.after === undefined ? null : plan.after,
           seen: false, undone: false, dataVersion: ver + 1,
         }).mapValue.fields },
@@ -390,7 +421,13 @@ const TOOLS_LIFE = [
       ops: { type: 'array', maxItems: 80, items: { type: 'object', required: ['type'], properties: { type: { type: 'string', enum: LIFE_OP_TYPES },
         id: { type: 'string' }, year: { type: 'number' }, remove: { type: 'boolean' }, fields: { type: 'object' } } } } } } },
 ];
-function toolsFor(profile) { return profile === 'chatgpt' ? [...TOOLS_READ, ...TOOLS_WRITE, ...TOOLS_GOALS, ...TOOLS_LIFE] : [...TOOLS_READ, ...TOOLS_WRITE, ...TOOLS_LIFE]; }
+const BY_SCHEMA = { type: 'string', description: '보낸 비서 이름 (예: 뮤즈, 듀엣, 미니뚕). 기록에 표시만 된다' };
+const TOOL_INBOX = { name: 'send_to_inbox', description: '정리한 내용(검색 결과 요약, 비교표, 브리핑 등)을 MyPlanner 할 일 탭의 📥 받은함으로 보낸다. 승인 없이 들어가고, 사용자가 받은함에서 할 일로 옮기거나 지운다. 할 일·지출 같은 기록은 이 도구 말고 각 기록 도구를 쓴다. by 에 자기 이름을 적는다.',
+  annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+  inputSchema: { type: 'object', required: ['title'], properties: { title: { type: 'string', description: '60자 이내' }, text: { type: 'string', description: '정리한 본문 (1500자 이내, 줄바꿈 가능)' },
+    links: { type: 'array', maxItems: 5, items: { type: 'string' }, description: '출처 https 링크 (최대 5개)' }, by: BY_SCHEMA } } };
+for (const t of [...TOOLS_WRITE, ...TOOLS_GOALS, ...TOOLS_LIFE]) if (t.inputSchema && t.inputSchema.properties && !t.name.startsWith('get_')) t.inputSchema.properties.by = BY_SCHEMA;
+function toolsFor(profile) { return profile === 'chatgpt' ? [...TOOLS_READ, ...TOOLS_WRITE, TOOL_INBOX, ...TOOLS_GOALS, ...TOOLS_LIFE] : [...TOOLS_READ, ...TOOLS_WRITE, TOOL_INBOX, ...TOOLS_LIFE]; }
 
 const LIFE_NUM = (v, lo, hi) => { const n = Number(v); return Number.isFinite(n) && n >= lo && n <= hi ? Math.round(n * 100) / 100 : undefined; };
 const LIFE_VISION_KEYS = ['statement', 'assetGoal', 'retireAge', 'retireYear', 'needFund', 'livingCost', 'inflation', 'targetReturn', 'retireYears', 'annualSaving'];
@@ -447,6 +484,7 @@ async function callTool(env, ctx, name, a) {
   a = a && typeof a === 'object' ? a : {};
   if (!toolsFor(ctx.profile).some((t) => t.name === name)) throw new Error('이 연결에서는 쓸 수 없는 기능이에요');
 
+  if (name === 'send_to_inbox') return sendToInbox(env, ctx, a);
   if (name === 'get_todos') {
     const r = DATE_RE.test(String(a.from || '')) || DATE_RE.test(String(a.to || '')) ? rangeArgs(a, 1) : { from: kstToday(), to: kstToday() };
     const { data } = await fsGet(env, token, uid, ['todos']);
@@ -795,8 +833,8 @@ label.opt{display:flex;gap:10px;padding:10px;border:1px solid var(--line);border
 ${d.redirectIsLoopback ? '<p class="warn">⚠️ 이 컴퓨터의 프로그램으로 전달돼요. 방금 직접 연결을 시작한 경우에만 계속하세요.</p>' : ''}
 ${env.STAGE === 'staging' ? '<p class="warn">🧪 시험 환경입니다 (실제 데이터 아님)</p>' : ''}</div>
 <div class="card"><b>허용 범위</b>
-<label class="opt"><input type="radio" name="profile" value="chatgpt" checked><span><b>ChatGPT용</b><br><span class="sub">조회 + 새 기록 + 할 일 수정 + 목표 수정</span></span></label>
-<label class="opt"><input type="radio" name="profile" value="assistant"><span><b>미니뚕·기타 AI용</b><br><span class="sub">조회 + 새 기록만 (목표 변경 불가)</span></span></label>
+<label class="opt"><input type="radio" name="profile" value="chatgpt" checked><span><b>주 AI용</b> <span class="sub">(지금은 ChatGPT)</span><br><span class="sub">조회 + 새 기록 + 할 일 수정 + 목표 수정</span></span></label>
+<label class="opt"><input type="radio" name="profile" value="assistant"><span><b>비서용</b><br><span class="sub">조회 + 새 기록 + 받은함 보내기 (목표 변경 불가)</span></span></label>
 <ul><li>되는 것: 할 일·일정, 운동, 수면, 이번 달 지출 합계, 목표</li><li>안 되는 것: <b>삭제</b>, 자산 종목·계좌, 건강검진, 백업·설정</li>
 <li>AI가 바꾼 것은 앱에 알림이 뜨고 되돌릴 수 있어요. 앱 설정에서 언제든 연결을 끊을 수 있어요.</li></ul></div>
 <div class="card"><b>MyPlanner 로그인</b><div class="sub">MyPlanner 앱과 같은 이메일·비밀번호</div>

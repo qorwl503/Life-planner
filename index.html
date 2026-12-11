@@ -1762,7 +1762,7 @@ async function serverBackupRestore(date) {
 //   'AI 연결 끄기' = users/{uid}/config/mcp.enabled=false → 서버가 매 요청마다 확인해 바로 막는다.
 const MCP_SERVER = 'https://myplanner-mcp.qorwl503.workers.dev';
 const AI_WHO = { chatgpt: 'ChatGPT', assistant: 'AI 비서' };
-function aiWho(v) { return AI_WHO[v] || 'AI'; }
+function aiWho(v, by) { const w = AI_WHO[v] || 'AI'; return by ? w + ' · ' + String(by).slice(0, 12) : w; }
 function aiStable(v) {
   if (v === undefined) return 'null';
   if (v === null || typeof v !== 'object') return JSON.stringify(v);
@@ -1794,7 +1794,10 @@ async function checkAiChanges(force) {
   try {
     const { db, collection, getDocs, query, where, limit } = window._fb;
     const snap = await getDocs(query(collection(db, 'users', currentUser.uid, 'mcpChanges'), where('seen', '==', false), limit(20)));
-    const list = snap.docs.map(d => ({ id: d.id, ...d.data() })).filter(c => !c.undone).sort((a, b) => (b.at || 0) - (a.at || 0));
+    const all = snap.docs.map(d => ({ id: d.id, ...d.data() })).filter(c => !c.undone).sort((a, b) => (b.at || 0) - (a.at || 0));
+    const ib = all.filter(c => c.target && c.target.kind === 'inbox');
+    if (ib.length) aiTakeInbox(ib);
+    const list = all.filter(c => !(c.target && c.target.kind === 'inbox'));
     window._aiUnseen = list;
     let pend = [];
     try {
@@ -1810,6 +1813,32 @@ async function checkAiChanges(force) {
   } catch (e) { console.warn('AI 변경 확인 실패:', e.message); }
 }
 
+// 비서가 보낸 정리 내용 → 받은함에 넣고 '받음' 표시. 이미 넣은 건 다시 안 넣는다
+function aiTakeInbox(recs) {
+  const box = inboxItems();
+  const have = new Set(box.map(x => x.aiId).concat((settings.inboxArchive || []).map(x => x.aiId)).filter(Boolean));
+  let n = 0; const names = new Set();
+  for (const c of recs.slice().reverse()) {
+    if (have.has(c.id)) continue;
+    const a = c.after || {};
+    box.unshift({ id: Date.now() + n, text: String(a.title || c.summary || '').slice(0, 60), body: String(a.text || '').slice(0, 1500),
+      links: (Array.isArray(a.links) ? a.links : []).filter(u => /^https:\/\//.test(String(u))).slice(0, 5), by: String(c.by || '').slice(0, 12), via: c.via || '', at: Number(c.at) || Date.now(), aiId: c.id });
+    n++; if (c.by) names.add(c.by);
+  }
+  // 100건 넘으면 오래된 비서 항목부터 보관함으로 (지우지 않음)
+  while (box.length > 100) { const i = box.map(x => !!x.aiId).lastIndexOf(true); if (i < 0) break; (settings.inboxArchive = settings.inboxArchive || []).unshift(box.splice(i, 1)[0]); }
+  if (settings.inboxArchive && settings.inboxArchive.length > 300) settings.inboxArchive.length = 300;
+  if (n) { saveData(); showToast('📥 ' + (names.size ? [...names].join('·') + '가 ' : '비서가 ') + '받은함에 ' + n + '건 보냈어요'); if (currentTab === 'todo') renderTodo(); }
+  aiMark(recs.map(c => c.id));
+}
+function archiveInboxItem(id) {
+  const it = inboxItems().find(x => x.id === id); if (!it) return;
+  settings.inbox = inboxItems().filter(x => x.id !== id);
+  (settings.inboxArchive = settings.inboxArchive || []).unshift(it);
+  if (settings.inboxArchive.length > 300) settings.inboxArchive.length = 300;
+  saveData(); showToast('보관했어요'); renderTodo();
+}
+
 function hideAiBar() { const el = document.getElementById('ai-change-bar'); if (el) el.remove(); }
 function showAiBar(list) {
   hideAiBar();
@@ -1823,7 +1852,7 @@ function showAiBar(list) {
     <div style="display:flex; align-items:flex-start; gap:8px;">
       <span style="font-size:18px; line-height:1.2;">🤖</span>
       <div style="flex:1; min-width:0;">
-        <div style="font-weight:700;">${escapeHTML(aiWho(c.via))}가 ${one ? '바꿨어요' : list.length + '건을 바꿨어요'}</div>
+        <div style="font-weight:700;">${escapeHTML(aiWho(c.via, c.by))}가 ${one ? '바꿨어요' : list.length + '건을 바꿨어요'}</div>
         <div style="color:var(--text-secondary); margin-top:2px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHTML(c.summary || '')}${one ? '' : ' 외 ' + (list.length - 1) + '건'}</div>
       </div>
     </div>
@@ -1846,7 +1875,7 @@ function showAiPendingBar(list) {
     <div style="display:flex; align-items:flex-start; gap:8px;">
       <span style="font-size:18px; line-height:1.2;">⏸️</span>
       <div style="flex:1; min-width:0;">
-        <div style="font-weight:700;">${escapeHTML(aiWho(c.via))}가 승인을 기다려요${list.length > 1 ? ' (' + list.length + '건)' : ''}</div>
+        <div style="font-weight:700;">${escapeHTML(aiWho(c.via, c.by))}가 승인을 기다려요${list.length > 1 ? ' (' + list.length + '건)' : ''}</div>
         <div style="margin-top:3px; line-height:1.5;">${escapeHTML(c.summary || '')}</div>
         <div style="color:var(--text-tertiary); font-size:11.5px; margin-top:2px;">이유: ${escapeHTML(c.reason || '')} · 승인해야 반영돼요</div>
       </div>
@@ -1941,7 +1970,7 @@ async function aiLifeDetail(id) {
   const cnt = (k) => all.filter(x => x.kind === k).length;
   modal.innerHTML = `<div class="modal"><div class="modal-handle"></div><div style="padding:18px 16px 20px;">
     <h3 style="margin:0 0 4px; font-size:16px;">⏸️ 인생 계획 변경 제안</h3>
-    <div style="font-size:12px; color:var(--text-secondary); margin-bottom:10px;">${escapeHTML(aiWho(c.via))} · ${total}건 (추가 ${cnt('추가')} · 수정 ${cnt('수정')} · 삭제 ${cnt('삭제')}) · 승인해야 반영돼요</div>
+    <div style="font-size:12px; color:var(--text-secondary); margin-bottom:10px;">${escapeHTML(aiWho(c.via, c.by))} · ${total}건 (추가 ${cnt('추가')} · 수정 ${cnt('수정')} · 삭제 ${cnt('삭제')}) · 승인해야 반영돼요</div>
     <div style="max-height:56vh; overflow:auto;">
     ${Object.keys(NAMES).filter(T => groups[T]).map(T => `
       <div style="font-size:12.5px; font-weight:800; margin:10px 0 4px;">${NAMES[T]} <span style="font-weight:500; color:var(--text-tertiary);">${groups[T].length}</span></div>
@@ -2094,7 +2123,7 @@ async function openAiChanges() {
     ${pend.map(c => `
       <div style="padding:9px 10px; border:1.5px solid #D9A441; border-radius:9px; margin-bottom:6px; font-size:12px;">
         <div><b>⏸️ 승인 대기: ${escapeHTML(c.summary || '')}</b></div>
-        <div style="color:var(--text-tertiary); margin-top:2px;">${aiWhen(c.at)} · ${escapeHTML(aiWho(c.via))} · 이유: ${escapeHTML(c.reason || '')}</div>
+        <div style="color:var(--text-tertiary); margin-top:2px;">${aiWhen(c.at)} · ${escapeHTML(aiWho(c.via, c.by))} · 이유: ${escapeHTML(c.reason || '')}</div>
         <div style="display:flex; gap:6px; margin-top:7px;">
           <button onclick="aiDecide('${escapeHTML(c.id)}', false)" style="flex:1; padding:6px; border:1px solid var(--border-tertiary); background:var(--bg-secondary); border-radius:7px; font-size:12px; font-family:inherit;">거절</button>
           <button onclick="aiDecide('${escapeHTML(c.id)}', true)" style="flex:1; padding:6px; border:none; background:var(--accent-tab, #3D8168); color:#fff; font-weight:700; border-radius:7px; font-size:12px; font-family:inherit;">승인</button>
@@ -2102,8 +2131,8 @@ async function openAiChanges() {
       </div>`).join('')}
     ${list.map(c => `
       <div style="display:flex; align-items:center; gap:6px; padding:8px 10px; border:0.5px solid var(--border-tertiary); border-radius:9px; margin-bottom:6px; font-size:12px;${c.undone ? ' opacity:.55;' : ''}">
-        <span style="flex:1; min-width:0;"><b>${escapeHTML(c.summary || '')}</b><br><span style="color:var(--text-tertiary);">${aiWhen(c.at)} · ${escapeHTML(aiWho(c.via))}${c.undone ? ' · 되돌림' : ''}</span></span>
-        ${c.undone ? '' : `<button onclick="aiUndo('${escapeHTML(c.id)}')" style="padding:5px 8px; border:1px solid var(--border-tertiary); background:var(--bg-secondary); border-radius:7px; font-size:11.5px; font-family:inherit; flex-shrink:0;">되돌리기</button>`}
+        <span style="flex:1; min-width:0;"><b>${escapeHTML(c.summary || '')}</b><br><span style="color:var(--text-tertiary);">${aiWhen(c.at)} · ${escapeHTML(aiWho(c.via, c.by))}${c.undone ? ' · 되돌림' : ''}</span></span>
+        ${c.undone || (c.target && c.target.kind === 'inbox') ? '' : `<button onclick="aiUndo('${escapeHTML(c.id)}')" style="padding:5px 8px; border:1px solid var(--border-tertiary); background:var(--bg-secondary); border-radius:7px; font-size:11.5px; font-family:inherit; flex-shrink:0;">되돌리기</button>`}
       </div>`).join('') || (err ? '' : '<div style="font-size:12px; color:var(--text-tertiary);">아직 AI가 바꾼 게 없어요</div>')}
     </div>
     <button onclick="closeModal()" style="width:100%; margin-top:12px; padding:11px; border:1px solid var(--border-tertiary); background:var(--bg-secondary); border-radius:10px; font-family:inherit;">닫기</button>
@@ -4950,6 +4979,7 @@ function inboxToTodo(id, dayOffset) {
   if (!item) return;
 
   const t = { id: Date.now(), title: item.text, done: false };
+  if (item.body) t.memo = String(item.body).slice(0, 200);
   if (dayOffset != null) t.dateKey = dayBefore(todayKey(), -Number(dayOffset));
   todos.push(t);
 
@@ -5000,12 +5030,16 @@ function renderInbox() {
 
   const list = items.map(it => `
     <div style="padding:9px 0; border-top:0.5px solid var(--border-tertiary);">
-      <div style="font-size:12.5px; font-weight:600; margin-bottom:6px; word-break:break-all;">${escapeHTML(it.text)}</div>
+      ${it.by || it.via ? `<div style="font-size:11px; color:var(--text-tertiary); margin-bottom:2px;">🤖 ${escapeHTML(aiWho(it.via, it.by))} · ${aiWhen(it.at)}</div>` : ''}
+      <div style="font-size:13px; font-weight:700; margin-bottom:${it.body ? 3 : 6}px; word-break:break-all;">${escapeHTML(it.text)}</div>
+      ${it.body ? `<div onclick="window._inboxFull = window._inboxFull === ${it.id} ? 0 : ${it.id}; renderTodo();" style="font-size:12.5px; color:var(--text-secondary); line-height:1.6; white-space:pre-wrap; word-break:break-all; margin-bottom:6px; cursor:pointer; ${window._inboxFull === it.id ? '' : 'display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden;'}">${escapeHTML(it.body)}</div>` : ''}
+      ${(it.links || []).length ? `<div style="display:flex; flex-direction:column; gap:2px; margin-bottom:6px;">${it.links.filter(u => /^https:\/\//.test(String(u))).map(u => `<a href="${escapeAttr(u)}" target="_blank" rel="noopener noreferrer" style="font-size:11.5px; color:var(--accent-tab, #6B5B96); word-break:break-all;">🔗 ${escapeHTML(String(u).replace(/^https:\/\//, '').slice(0, 60))}</a>`).join('')}</div>` : ''}
       <div style="display:flex; gap:5px; flex-wrap:wrap;">
         <button onclick="inboxToTodo(${it.id}, 0)" style="padding:5px 10px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); color:var(--text-secondary); border-radius:8px; font-size:11px; font-weight:700; cursor:pointer; font-family:inherit;">오늘</button>
         <button onclick="inboxToTodo(${it.id}, 1)" style="padding:5px 10px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); color:var(--text-secondary); border-radius:8px; font-size:11px; font-weight:700; cursor:pointer; font-family:inherit;">내일</button>
         <button onclick="inboxPickDate(${it.id})" style="padding:5px 10px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); color:var(--text-secondary); border-radius:8px; font-size:11px; font-weight:700; cursor:pointer; font-family:inherit;">날짜…</button>
         <button onclick="inboxToTodo(${it.id})" style="padding:5px 10px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); color:var(--text-tertiary); border-radius:8px; font-size:11px; font-weight:700; cursor:pointer; font-family:inherit;">언젠가</button>
+        ${it.aiId ? `<button onclick="archiveInboxItem(${it.id})" style="padding:5px 10px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); color:var(--text-tertiary); border-radius:8px; font-size:11px; font-weight:700; cursor:pointer; font-family:inherit;">보관</button>` : ''}
         <button onclick="removeInboxItem(${it.id})" style="padding:5px 10px; border:none; background:transparent; color:var(--text-tertiary); border-radius:8px; font-size:11px; cursor:pointer; font-family:inherit;">지우기</button>
       </div>
     </div>`).join('');
