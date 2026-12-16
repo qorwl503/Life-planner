@@ -2536,6 +2536,15 @@ async function removeServerAIKey() {
 }
 
 // AI 기능을 쓸 수 있나 — 화면마다 하던 `!window.GEMINI_API_KEY` 검사를 이걸로 바꾼다
+// AI 에 보내는 금액은 대략만 (2026-12-16) — 분석에는 규모만 있으면 되고, 정확한 개인 재무 숫자는 밖으로 안 보낸다
+function aiAmt(v) {
+  v = Math.round(Number(v) || 0);
+  const a = Math.abs(v), sg = v < 0 ? '-' : '';
+  if (a >= 1e8) return sg + '약 ' + (Math.round(a / 1e7) / 10) + '억원';
+  if (a >= 1e4) { const m = a / 1e4; return sg + '약 ' + (m >= 100 ? Math.round(m / 10) * 10 : Math.round(m)) + '만원'; }
+  return a ? sg + '1만원 미만' : '0원';
+}
+
 function hasAI() {
   return hasOwnAIKey() || sharedAIReady();
 }
@@ -15251,24 +15260,24 @@ async function loadAIBudgetCoach(spent, projected, byCategory, lastMonth, forceR
 
   const categoryList = Object.entries(byCategory)
     .sort((a, b) => b[1] - a[1])
-    .map(([cat, amt]) => `- ${cat}: ${amt.toLocaleString()}원`)
+    .map(([cat, amt]) => `- ${cat}: ${aiAmt(amt)}`)
     .join('\n');
 
   const lastMonthInfo = lastMonth
-    ? `\n## 지난달 비교\n- 지난달 총 지출: ${lastMonth.total?.toLocaleString() || 0}원\n- 지난달 카테고리: ${lastMonth.byCategory ? Object.entries(lastMonth.byCategory).map(([c, v]) => `${c} ${v.toLocaleString()}원`).join(', ') : '데이터 없음'}`
+    ? `\n## 지난달 비교\n- 지난달 총 지출: ${aiAmt(lastMonth.total || 0)}\n- 지난달 카테고리: ${lastMonth.byCategory ? Object.entries(lastMonth.byCategory).map(([c, v]) => `${c} ${aiAmt(v)}`).join(', ') : '데이터 없음'}`
     : '';
 
   // 고정지출 목록 (AI가 구독·통신비·공과금 등을 직접 판단하도록 원본 제공)
   const fixedList = (budget.fixed || [])
     .filter(f => f.cat !== '투자' && !f.autoBuy)
-    .map(f => `- ${f.name}: ${(Number(f.amt) || 0).toLocaleString()}원/월`)
+    .map(f => `- ${f.name}: ${aiAmt(Number(f.amt) || 0)}/월`)
     .join('\n');
 
   const prompt = `한국 개인 사용자의 가계부 분석 AI 코치입니다. 아래 실제 데이터를 바탕으로 세분화된 분석과 실용적 조언을 해주세요.
 
 ## 이번 달 지출 (${currentMonth+1}월 ${today}일 기준)
-- 총 변동지출: ${spent.toLocaleString()}원
-- 월말 예상 (현재 페이스): ${projected.toLocaleString()}원
+- 총 변동지출: ${aiAmt(spent)}
+- 월말 예상 (현재 페이스): ${aiAmt(projected)}
 
 ## 카테고리별 변동지출
 ${categoryList || '(데이터 없음)'}
@@ -26000,7 +26009,7 @@ ${indexInfo}
 ## 사용자 보유 자산
 ${assetSummary || '(자산 미등록)'}
 
-총 평가액: ${total.toLocaleString()}원
+총 평가액: ${aiAmt(total)}
 
 ## 오늘 주요 뉴스 헤드라인
 ${newsHeadlines || '(뉴스 없음)'}
@@ -26196,7 +26205,7 @@ async function generateActionAdvice(forceRefresh = false) {
 
   const typeSummary = Object.entries(byType).map(([type, v]) => {
     const pct = total > 0 ? ((v / total) * 100).toFixed(1) : '0';
-    return `- ${type}: ${v.toLocaleString()}원 (${pct}%)`;
+    return `- ${type}: ${pct}%`;
   }).join('\n');
 
   const monthlyIncome = settings.monthlyIncome || 0;
@@ -26209,12 +26218,12 @@ async function generateActionAdvice(forceRefresh = false) {
   const prompt = `한국 개인 투자자를 위한 자산관리 AI 코치입니다. 사용자의 자산/소득/시장 상황을 종합 분석해 이번 달 우선순위 액션 3가지를 추천해주세요.
 
 ## 사용자 정보
-- 월 소득: ${monthlyIncome.toLocaleString()}원
-- 월 변동지출 예산: ${(budget.total || 0).toLocaleString()}원
-- 월 저축 가능액: ${monthlySaving.toLocaleString()}원
-- 이번 달 변동지출: ${variableSpent.toLocaleString()}원 (${currentMonth+1}월 ${today}일 기준)
+- 월 소득: ${aiAmt(monthlyIncome)}
+- 월 변동지출 예산: ${aiAmt(budget.total || 0)}
+- 월 저축 가능액: ${aiAmt(monthlySaving)}
+- 이번 달 변동지출: ${aiAmt(variableSpent)} (${currentMonth+1}월 ${today}일 기준)
 
-## 자산 구성 (총 ${total.toLocaleString()}원)
+## 자산 구성 (총 ${aiAmt(total)})
 ${typeSummary || '(미등록)'}
 
 ## 오늘 글로벌 시장 상황
@@ -31337,7 +31346,7 @@ async function loadAIAssetCoach(total, byType, expected1Y, expected3Y, expected1
 
   const typeSummary = Object.entries(byType).map(([type, v]) => {
     const pct = total > 0 ? ((v / total) * 100).toFixed(1) : '0';
-    return `- ${type}: ${v.toLocaleString()}원 (${pct}%)`;
+    return `- ${type}: ${pct}%`;
   }).join('\n');
 
   const monthlyIncome = settings.monthlyIncome || 0;
@@ -31353,12 +31362,12 @@ async function loadAIAssetCoach(total, byType, expected1Y, expected3Y, expected1
     bonds: bpct(bk.bonds), gold: bpct(bk.gold), cash: bpct(bkCash),
   };
   const detailSummary =
-    `- 국내주식: ${bk.stockKr.toLocaleString()}원 (${currentAlloc.stockKr.toFixed(1)}%)\n` +
-    `- 미국·해외주식: ${bk.stockUs.toLocaleString()}원 (${currentAlloc.stockUs.toFixed(1)}%)\n` +
-    `- 채권: ${bk.bonds.toLocaleString()}원 (${currentAlloc.bonds.toFixed(1)}%)\n` +
-    `- 금: ${bk.gold.toLocaleString()}원 (${currentAlloc.gold.toFixed(1)}%)\n` +
-    `- 현금성(예적금·현금·달러): ${bkCash.toLocaleString()}원 (${currentAlloc.cash.toFixed(1)}%)` +
-    (bk.other > 0 ? `\n- 기타: ${bk.other.toLocaleString()}원 (${bpct(bk.other).toFixed(1)}%)` : '');
+    `- 국내주식: 비중 (${currentAlloc.stockKr.toFixed(1)}%)\n` +
+    `- 미국·해외주식: 비중 (${currentAlloc.stockUs.toFixed(1)}%)\n` +
+    `- 채권: 비중 (${currentAlloc.bonds.toFixed(1)}%)\n` +
+    `- 금: 비중 (${currentAlloc.gold.toFixed(1)}%)\n` +
+    `- 현금성(예적금·현금·달러): 비중 (${currentAlloc.cash.toFixed(1)}%)` +
+    (bk.other > 0 ? `\n- 기타: 비중 (${bpct(bk.other).toFixed(1)}%)` : '');
 
   // ★ 사용자가 설정한 목표 자산 배분 (있을 때만)
   // 🔧 목표 배분 — 7항목이면 5항목으로 합쳐서 AI에 전달 (현재 자산 5버킷과 비교 맞춤)
@@ -31394,10 +31403,10 @@ async function loadAIAssetCoach(total, byType, expected1Y, expected3Y, expected1
 
 ## 사용자 정보
 - 나이: ${userAge}
-- 월 소득: ${monthlyIncome.toLocaleString()}원
-- 월 저축 가능액: ${monthlySaving.toLocaleString()}원
+- 월 소득: ${aiAmt(monthlyIncome)}
+- 월 저축 가능액: ${aiAmt(monthlySaving)}
 
-## 현재 자산 — 자산군별 세부 배분 (총 ${total.toLocaleString()}원)
+## 현재 자산 — 자산군별 세부 배분 (총 ${aiAmt(total)})
 ${detailSummary}
 (참고: 'ETF'로 등록된 자산은 위 분류에서 이미 미국/국내/채권/금으로 나뉘어 반영됨)
 
@@ -31406,9 +31415,9 @@ ${targetSummary}
 
 ${target ? `## 목표 대비 현재 차이 (이 차이를 바탕으로 조언할 것)\n${gapSummary}\n` : ''}
 ## 미래 시뮬레이션
-- 1년 후 예상: ${expected1Y.toLocaleString()}원
-- 3년 후: ${expected3Y.toLocaleString()}원
-- 10년 후: ${expected10Y.toLocaleString()}원
+- 1년 후 예상: ${aiAmt(expected1Y)}
+- 3년 후: ${aiAmt(expected3Y)}
+- 10년 후: ${aiAmt(expected10Y)}
 
 ---
 
