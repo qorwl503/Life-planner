@@ -9729,60 +9729,10 @@ function renderWorkout() {
     </div>`;
   html += renderInbodyCard();
 
-  // 오늘 빠른 체크 (현재 월일 때만)
-  //   ⚡ 빠른 기록으로 종목을 넣으면 recalcWorkoutDay 가 done 을 켜준다.
-  //   그런데도 '오늘 운동했어요?' 를 계속 물으면 같은 일을 두 번 누르게 된다.
-  //   기록이 이미 있으면 묻지 않고 무엇을 했는지만 보여준다.
-  if (isWorkoutCurrentMonth()) {
-    const todayLog = workoutLog[todayKey()];
-    const isDone = dayWorkedOut(todayKey());
-    const isMarkedX = !isDone && todayLog && todayLog.done === false && todayLog.marked === true;
-    const todaySessions = workoutSessions(todayLog || {});
-
-    if (todaySessions.length > 0) {
-      // 기록이 있다 — O/X 를 묻지 않는다
-      html += `
-      <div style="margin-bottom:12px; padding:11px 13px; border-radius:11px; background:var(--bg-success); border:0.5px solid var(--text-success);">
-        <div style="display:flex; align-items:center; justify-content:space-between;">
-          <div style="flex:1; min-width:0;">
-            <div style="font-size:12px; font-weight:700; color:var(--text-success);">
-              💪 오늘 ${todaySessions.length}건 기록됨
-            </div>
-            <div style="font-size:11px; color:var(--text-success); opacity:0.85; margin-top:3px; line-height:1.5;">
-              ${escapeHTML(todaySessions.map(x => formatWorkoutNote(x.sport, x.dist, x.unit)).join(' · '))}
-              ${Number(todayLog.minutes) > 0 ? ` · ${todayLog.minutes}분` : ''}
-              ${Number(todayLog.kcal) > 0 ? ` · ${todayLog.kcal}kcal` : ''}
-            </div>
-          </div>
-          <button onclick="openWorkoutModal('${todayKey()}')" style="flex:none; border:none; background:var(--bg-primary); color:var(--text-info); padding:5px 11px; border-radius:999px; font-size:11px; font-weight:600; cursor:pointer; font-family:inherit; box-shadow:var(--shadow-card);">상세</button>
-        </div>
-      </div>`;
-    } else {
-      // 기록이 없을 때만 묻는다. '했음' 은 종목 없이 표시만 남기는 길이다.
-      html += `
-      <div style="margin-bottom:12px; padding:11px 13px; border-radius:11px; background:${isDone ? 'var(--bg-success)' : 'var(--bg-secondary)'}; border:0.5px solid ${isDone ? 'var(--text-success)' : 'var(--border-tertiary)'};">
-        <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:7px;">
-          <div style="font-size:12px; font-weight:600; color:${isDone ? 'var(--text-success)' : 'var(--text-primary)'};">
-            오늘 운동했어요?
-          </div>
-          ${isDone || isMarkedX ? `<button onclick="openWorkoutModal('${todayKey()}')" style="border:none; background:var(--bg-primary); color:var(--text-info); padding:3px 9px; border-radius:999px; font-size:11px; font-weight:500; cursor:pointer; font-family:inherit; box-shadow:var(--shadow-card);">상세</button>` : ''}
-        </div>
-        <div style="display:flex; background:rgba(0,0,0,0.05); border-radius:9px; padding:3px; position:relative;">
-          <button onclick="setTodayWorkout(true)" style="flex:1; padding:7px; border-radius:7px; border:none; background:${isDone ? 'var(--text-success)' : 'transparent'}; color:${isDone ? 'white' : 'var(--text-secondary)'}; font-size:12px; font-weight:600; cursor:pointer; font-family:inherit; transition: all 0.2s; ${isDone ? 'box-shadow: 0 1px 3px rgba(0,0,0,0.12);' : ''}">
-            💪 했음
-          </button>
-          <button onclick="setTodayWorkout(false)" style="flex:1; padding:7px; border-radius:7px; border:none; background:${isMarkedX ? 'white' : 'transparent'}; color:var(--text-secondary); font-size:12px; font-weight:600; cursor:pointer; font-family:inherit; transition: all 0.2s; ${isMarkedX ? 'box-shadow: 0 1px 3px rgba(0,0,0,0.12);' : ''}">
-            😴 쉼
-          </button>
-        </div>
-        <div style="margin-top:6px; font-size:10.5px; color:var(--text-tertiary); line-height:1.6;">
-          위 <b>⚡ 빠른 기록</b> 에서 종목을 넣으면 <b>'했음' 은 자동</b>이에요. 따로 안 눌러도 됩니다.
-        </div>
-      </div>`;
-    }
-  }
+  // '오늘 운동했어요?' 카드는 뺐다 (2026-12-16) — 아래 운동 캘린더에서 날짜를 누르면 완료로 표시된다
 
   // 월간 체크 그리드 — 가로 요일 / 세로 주차 (일반 달력 모양)
+  html += `<div class="sec-title" style="margin-top:6px;">🗓️ 운동 캘린더</div>`;
   html += woHead;
   html += `<div class="workout-month">
     <div style="display:flex; gap:6px; margin-bottom:8px;">
@@ -9835,7 +9785,7 @@ function renderWorkout() {
   html += `</div>`;
 
   html += `<div style="font-size:11px; color:var(--text-tertiary); text-align:center; margin-bottom:14px;">
-    빈 날 탭 = 운동 O/X · 기록 있는 날 탭 = 크게 보기(사진·삭제)
+    날짜를 누르면 운동 완료 · 기록 있는 날은 사진·삭제
   </div>`;
 
   // 이번 주 상세 제거됨 - 위 달력에 통합
