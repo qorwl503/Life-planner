@@ -40,7 +40,7 @@
 // CORS 헤더를 만들 때 쓰려고 이번 요청의 env 를 잠깐 들고 있는다.
 // ALLOWED_ORIGIN 은 배포마다 고정된 값이라, 요청이 겹쳐도 결과가 달라지지 않는다.
 // 배포가 실제로 반영됐는지 주소창에서 확인하려고 둔다. 코드를 고칠 때마다 올린다.
-const WORKER_VERSION = '2026-12-16.1';
+const WORKER_VERSION = '2026-12-16.2';
 const ROUTE_LIST = ['/push/subscribe', '/push/unsubscribe', '/push/test', '/push/send',
   '/push/plan', '/push/status', '/relay/workout', '/relay/expense', '/relay/ping', '/widget', '/version', '/keys/status', '/keys/issue', '/keys/revoke', '/account/delete', '/widget/todo', '/holidays', '/backup/now', '/backup/list', '/backup/get', '/backup/restore', '/backup/status'];
 
@@ -137,6 +137,8 @@ async function bumpAIUsage(env, uid) {
 //   암호 열쇠(AI_KEY_SECRET)는 Worker Secret 에만 있다 → KV 만 새도 키는 못 읽는다.
 //   키는 어떤 응답에도 다시 내보내지 않는다 (있다/없다만 알려 준다).
 const AIKEY_KV = 'aikey:owner';
+// AI 금고 주인: AI_OWNER_UID (실제 로그인 UID). MY_UID 는 옛 단축어용이라 로그인 UID 와 다를 수 있어 따로 둔다 (2026-12-16)
+const isAIOwner = (env, uid) => !!uid && uid === String(env.AI_OWNER_UID || env.MY_UID || '').trim();
 async function aiCryptoKey(env) {
   if (!env.AI_KEY_SECRET) throw new Error('서버에 AI_KEY_SECRET 이 없어요');
   const raw = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(env.AI_KEY_SECRET)));
@@ -162,7 +164,7 @@ async function requireOwnerToken(request, env) {
   let who;
   try { who = await requireUser(request, env, {}, { tokenOnly: true }); } catch (e) { who = null; }
   if (!who || who.via !== 'token') return { err: json({ error: '로그인이 확인되지 않았어요. 앱을 껐다 켜주세요' }, 401) };
-  if (!env.MY_UID || who.uid !== env.MY_UID) return { err: json({ error: '주인 계정만 할 수 있어요' }, 403) };
+  if (!isAIOwner(env, who.uid)) return { err: json({ error: '주인 계정만 할 수 있어요' }, 403) };
   return { who };
 }
 async function handleAIKey(request, env) {
@@ -179,7 +181,7 @@ async function handleAIStatus(request, env) {
   let who;
   try { who = await requireUser(request, env, {}, { tokenOnly: true }); } catch (e) { who = null; }
   if (!who || who.via !== 'token') return json({ error: '로그인이 확인되지 않았어요' }, 401);
-  const owner = !!env.MY_UID && who.uid === env.MY_UID;
+  const owner = isAIOwner(env, who.uid);
   return json({ owner, serverKey: owner ? !!(await loadOwnerAIKey(env)) : false, fallback: !!env.AI, guest: env.GUEST_AI === 'on' });
 }
 
@@ -228,7 +230,7 @@ async function handleAI(request, env, url) {
   const uid = who.uid;
 
   // 주인은 무제한, 손님은 하루 상한 — 손님 사용은 기본 꺼짐 (공개 전 요금·한도 구조를 정한 뒤 GUEST_AI=on)
-  const isOwner = !!env.MY_UID && uid === env.MY_UID;
+  const isOwner = isAIOwner(env, uid);
   if (!isOwner && env.GUEST_AI !== 'on') return json({ error: '지금은 앱 주인 계정만 서버 AI를 쓸 수 있어요. 설정에서 내 AI 키를 넣으면 쓸 수 있어요' }, 403);
   // 손님은 이메일 인증을 마쳐야 한다 — 계정을 여러 개 만들어 상한을 피하지 못하게
   if (!isOwner && !who.emailVerified) return json({ error: '이메일 인증을 마친 뒤 쓸 수 있어요' }, 403);
