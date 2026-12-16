@@ -1756,13 +1756,14 @@ async function serverBackupRestore(date) {
   }
 }
 
-// ====== 🤖 AI 연결 (ChatGPT 등 MCP) ======
+// ====== 🤖 AI 연결 (Claude·ChatGPT·Gemini 등 MCP) ======
 //   AI 가 바꾼 것은 서버가 users/{uid}/mcpChanges 에 한 건씩 남긴다 (무엇을·이전값·이후값).
 //   앱은 안 본 변경을 알려 주고, 되돌리기는 일반 저장 경로(버전+1)로 처리한다.
 //   'AI 연결 끄기' = users/{uid}/config/mcp.enabled=false → 서버가 매 요청마다 확인해 바로 막는다.
 const MCP_SERVER = 'https://myplanner-mcp.qorwl503.workers.dev';
+// app = 연결한 AI 프로그램 (Claude·ChatGPT·Gemini…, 서버가 연결할 때 기록). 예전 기록은 app 이 없어 via 로 짐작
 const AI_WHO = { chatgpt: 'ChatGPT', assistant: 'AI 비서' };
-function aiWho(v, by) { const w = AI_WHO[v] || 'AI'; return by ? w + ' · ' + String(by).slice(0, 12) : w; }
+function aiWho(v, by, app) { const w = app ? String(app).slice(0, 16) : (AI_WHO[v] || 'AI'); return by ? w + ' · ' + String(by).slice(0, 12) : w; }
 function aiStable(v) {
   if (v === undefined) return 'null';
   if (v === null || typeof v !== 'object') return JSON.stringify(v);
@@ -1822,7 +1823,7 @@ function aiTakeInbox(recs) {
     if (have.has(c.id)) continue;
     const a = c.after || {};
     box.unshift({ id: Date.now() + n, text: String(a.title || c.summary || '').slice(0, 60), body: String(a.text || '').slice(0, 1500),
-      links: (Array.isArray(a.links) ? a.links : []).filter(u => /^https:\/\//.test(String(u))).slice(0, 5), by: String(c.by || '').slice(0, 12), via: c.via || '', at: Number(c.at) || Date.now(), aiId: c.id });
+      links: (Array.isArray(a.links) ? a.links : []).filter(u => /^https:\/\//.test(String(u))).slice(0, 5), by: String(c.by || '').slice(0, 12), via: c.via || '', app: String(c.app || '').slice(0, 16), at: Number(c.at) || Date.now(), aiId: c.id });
     n++; if (c.by) names.add(c.by);
   }
   // 100건 넘으면 오래된 비서 항목부터 보관함으로 (지우지 않음)
@@ -1852,7 +1853,7 @@ function showAiBar(list) {
     <div style="display:flex; align-items:flex-start; gap:8px;">
       <span style="font-size:18px; line-height:1.2;">🤖</span>
       <div style="flex:1; min-width:0;">
-        <div style="font-weight:700;">${escapeHTML(aiWho(c.via, c.by))}가 ${one ? '바꿨어요' : list.length + '건을 바꿨어요'}</div>
+        <div style="font-weight:700;">${escapeHTML(aiWho(c.via, c.by, c.app))}가 ${one ? '바꿨어요' : list.length + '건을 바꿨어요'}</div>
         <div style="color:var(--text-secondary); margin-top:2px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHTML(c.summary || '')}${one ? '' : ' 외 ' + (list.length - 1) + '건'}</div>
       </div>
     </div>
@@ -1875,7 +1876,7 @@ function showAiPendingBar(list) {
     <div style="display:flex; align-items:flex-start; gap:8px;">
       <span style="font-size:18px; line-height:1.2;">⏸️</span>
       <div style="flex:1; min-width:0;">
-        <div style="font-weight:700;">${escapeHTML(aiWho(c.via, c.by))}가 승인을 기다려요${list.length > 1 ? ' (' + list.length + '건)' : ''}</div>
+        <div style="font-weight:700;">${escapeHTML(aiWho(c.via, c.by, c.app))}가 승인을 기다려요${list.length > 1 ? ' (' + list.length + '건)' : ''}</div>
         <div style="margin-top:3px; line-height:1.5;">${escapeHTML(c.summary || '')}</div>
         <div style="color:var(--text-tertiary); font-size:11.5px; margin-top:2px;">이유: ${escapeHTML(c.reason || '')} · 승인해야 반영돼요</div>
       </div>
@@ -1970,7 +1971,7 @@ async function aiLifeDetail(id) {
   const cnt = (k) => all.filter(x => x.kind === k).length;
   modal.innerHTML = `<div class="modal"><div class="modal-handle"></div><div style="padding:18px 16px 20px;">
     <h3 style="margin:0 0 4px; font-size:16px;">⏸️ 인생 계획 변경 제안</h3>
-    <div style="font-size:12px; color:var(--text-secondary); margin-bottom:10px;">${escapeHTML(aiWho(c.via, c.by))} · ${total}건 (추가 ${cnt('추가')} · 수정 ${cnt('수정')} · 삭제 ${cnt('삭제')}) · 승인해야 반영돼요</div>
+    <div style="font-size:12px; color:var(--text-secondary); margin-bottom:10px;">${escapeHTML(aiWho(c.via, c.by, c.app))} · ${total}건 (추가 ${cnt('추가')} · 수정 ${cnt('수정')} · 삭제 ${cnt('삭제')}) · 승인해야 반영돼요</div>
     <div style="max-height:56vh; overflow:auto;">
     ${Object.keys(NAMES).filter(T => groups[T]).map(T => `
       <div style="font-size:12.5px; font-weight:800; margin:10px 0 4px;">${NAMES[T]} <span style="font-weight:500; color:var(--text-tertiary);">${groups[T].length}</span></div>
@@ -2117,13 +2118,13 @@ async function openAiChanges() {
   } catch (e) { err = e.message; }
   modal.innerHTML = `<div class="modal"><div class="modal-handle"></div><div style="padding:18px 16px 20px;">
     <h3 style="margin:0 0 6px; font-size:16px;">🤖 AI가 바꾼 기록</h3>
-    <div style="font-size:12px; color:var(--text-secondary); line-height:1.7; margin-bottom:10px;">ChatGPT 같은 AI가 넣거나 고친 것만 보여요 (최근 40건). 잘못 들어간 건 되돌리기를 누르세요.</div>
+    <div style="font-size:12px; color:var(--text-secondary); line-height:1.7; margin-bottom:10px;">Claude·ChatGPT 같은 AI가 넣거나 고친 것만 보여요 (최근 40건). 잘못 들어간 건 되돌리기를 누르세요.</div>
     ${err ? `<div style="padding:10px 12px; border-radius:10px; background:var(--bg-warning); color:var(--text-warning); font-size:12.5px; margin-bottom:10px;">${escapeHTML(err)}</div>` : ''}
     <div id="ai-changes-list" style="max-height:52vh; overflow:auto;">
     ${pend.map(c => `
       <div style="padding:9px 10px; border:1.5px solid #D9A441; border-radius:9px; margin-bottom:6px; font-size:12px;">
         <div><b>⏸️ 승인 대기: ${escapeHTML(c.summary || '')}</b></div>
-        <div style="color:var(--text-tertiary); margin-top:2px;">${aiWhen(c.at)} · ${escapeHTML(aiWho(c.via, c.by))} · 이유: ${escapeHTML(c.reason || '')}</div>
+        <div style="color:var(--text-tertiary); margin-top:2px;">${aiWhen(c.at)} · ${escapeHTML(aiWho(c.via, c.by, c.app))} · 이유: ${escapeHTML(c.reason || '')}</div>
         <div style="display:flex; gap:6px; margin-top:7px;">
           <button onclick="aiDecide('${escapeHTML(c.id)}', false)" style="flex:1; padding:6px; border:1px solid var(--border-tertiary); background:var(--bg-secondary); border-radius:7px; font-size:12px; font-family:inherit;">거절</button>
           <button onclick="aiDecide('${escapeHTML(c.id)}', true)" style="flex:1; padding:6px; border:none; background:var(--accent-tab, #3D8168); color:#fff; font-weight:700; border-radius:7px; font-size:12px; font-family:inherit;">승인</button>
@@ -2131,7 +2132,7 @@ async function openAiChanges() {
       </div>`).join('')}
     ${list.map(c => `
       <div style="display:flex; align-items:center; gap:6px; padding:8px 10px; border:0.5px solid var(--border-tertiary); border-radius:9px; margin-bottom:6px; font-size:12px;${c.undone ? ' opacity:.55;' : ''}">
-        <span style="flex:1; min-width:0;"><b>${escapeHTML(c.summary || '')}</b><br><span style="color:var(--text-tertiary);">${aiWhen(c.at)} · ${escapeHTML(aiWho(c.via, c.by))}${c.undone ? ' · 되돌림' : ''}</span></span>
+        <span style="flex:1; min-width:0;"><b>${escapeHTML(c.summary || '')}</b><br><span style="color:var(--text-tertiary);">${aiWhen(c.at)} · ${escapeHTML(aiWho(c.via, c.by, c.app))}${c.undone ? ' · 되돌림' : ''}</span></span>
         ${c.undone || (c.target && c.target.kind === 'inbox') ? '' : `<button onclick="aiUndo('${escapeHTML(c.id)}')" style="padding:5px 8px; border:1px solid var(--border-tertiary); background:var(--bg-secondary); border-radius:7px; font-size:11.5px; font-family:inherit; flex-shrink:0;">되돌리기</button>`}
       </div>`).join('') || (err ? '' : '<div style="font-size:12px; color:var(--text-tertiary);">아직 AI가 바꾼 게 없어요</div>')}
     </div>
@@ -2171,7 +2172,7 @@ async function openAiSettings() {
   modal.innerHTML = `<div class="modal"><div class="modal-handle"></div><div style="padding:18px 16px 20px;">
     <h3 style="margin:0 0 6px; font-size:16px;">🤖 AI 연결</h3>
     <div style="font-size:12px; color:var(--text-secondary); line-height:1.7; margin-bottom:12px;">
-      ChatGPT 같은 AI에게 "내일 3시 치과 넣어줘"라고 하면 바로 기록돼요.<br>
+      Claude 같은 AI에게 "내일 3시 치과 넣어줘"라고 하면 바로 기록돼요.<br>
       · 되는 것: 할 일·일정, 지출, 운동, 수면, 목표 조회·기록<br>
       · 안 되는 것: <b>삭제</b>, 자산 종목·계좌, 건강검진, 백업·설정
     </div>
@@ -5030,7 +5031,7 @@ function renderInbox() {
 
   const list = items.map(it => `
     <div style="padding:9px 0; border-top:0.5px solid var(--border-tertiary);">
-      ${it.by || it.via ? `<div style="font-size:11px; color:var(--text-tertiary); margin-bottom:2px;">🤖 ${escapeHTML(aiWho(it.via, it.by))} · ${aiWhen(it.at)}</div>` : ''}
+      ${it.by || it.via ? `<div style="font-size:11px; color:var(--text-tertiary); margin-bottom:2px;">🤖 ${escapeHTML(aiWho(it.via, it.by, it.app))} · ${aiWhen(it.at)}</div>` : ''}
       <div style="font-size:13px; font-weight:700; margin-bottom:${it.body ? 3 : 6}px; word-break:break-all;">${escapeHTML(it.text)}</div>
       ${it.body ? `<div onclick="window._inboxFull = window._inboxFull === ${it.id} ? 0 : ${it.id}; renderTodo();" style="font-size:12.5px; color:var(--text-secondary); line-height:1.6; white-space:pre-wrap; word-break:break-all; margin-bottom:6px; cursor:pointer; ${window._inboxFull === it.id ? '' : 'display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden;'}">${escapeHTML(it.body)}</div>` : ''}
       ${(it.links || []).length ? `<div style="display:flex; flex-direction:column; gap:2px; margin-bottom:6px;">${it.links.filter(u => /^https:\/\//.test(String(u))).map(u => `<a href="${escapeAttr(u)}" target="_blank" rel="noopener noreferrer" style="font-size:11.5px; color:var(--accent-tab, #6B5B96); word-break:break-all;">🔗 ${escapeHTML(String(u).replace(/^https:\/\//, '').slice(0, 60))}</a>`).join('')}</div>` : ''}
@@ -33709,7 +33710,7 @@ function openSettingsModal() {
         <div style="display:flex; align-items:center; gap:10px;">
           <span style="font-size:20px;">🤖</span>
           <div style="flex:1;">
-            <div style="font-size:13px; font-weight:600;">AI 연결 (ChatGPT)</div>
+            <div style="font-size:13px; font-weight:600;">AI 연결 (Claude 등)</div>
             <div style="font-size:11px; color:var(--text-tertiary); margin-top:1px;">켜기·끄기 · 연결된 AI · AI가 바꾼 기록</div>
           </div>
           <i class="ti ti-chevron-right" style="color:var(--text-tertiary);"></i>

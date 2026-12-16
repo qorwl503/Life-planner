@@ -236,6 +236,15 @@ async function findSimilarExpense(env, ctx, row) {
   return ex.find((e) => e && e.dateKey === row.dateKey && Number(e.amt) === row.amt && (e.type || 'expense') === row.type) || null;
 }
 
+// 연결한 AI 프로그램 이름 (OAuth 등록 이름 기준, 표시용 — 권한 구분 아님). Claude 기본, 나중에 Gemini·ChatGPT 추가
+function appLabel(n) {
+  const x = String(n || '');
+  if (/claude|anthropic/i.test(x)) return 'Claude';
+  if (/chatgpt|openai/i.test(x)) return 'ChatGPT';
+  if (/gemini|google/i.test(x)) return 'Gemini';
+  return x.replace(/[^\p{L}\p{N} ._-]/gu, '').trim().slice(0, 16) || null;
+}
+
 // 보낸 비서 이름 (자기 신고 표시용 — 권한 구분 아님)
 function byName(v) { return String(v == null ? '' : v).replace(/[^\p{L}\p{N} ._-]/gu, '').trim().slice(0, 12); }
 
@@ -255,7 +264,7 @@ async function sendToInbox(env, ctx, a) {
   const item = { title, text, links, by };
   const r = await fsCommit(env, token, [{
     update: { name: docName(env, uid) + '/mcpChanges/' + id, fields: toFs({
-      tool: 'send_to_inbox', via: profile, by, at: Date.now(), summary: '받은함: ' + title, target: { kind: 'inbox', id },
+      tool: 'send_to_inbox', via: profile, app: ctx.app || null, by, at: Date.now(), summary: '받은함: ' + title, target: { kind: 'inbox', id },
       before: null, after: item, seen: false, undone: false,
     }).mapValue.fields },
     currentDocument: { exists: false },
@@ -292,7 +301,7 @@ async function writeChange(env, ctx, tool, args, needMasks, build, opts = {}) {
     const pid = 'p' + changeId.slice(1);
     const r = await fsCommit(env, token, [{
       update: { name: docName(env, uid) + '/mcpPending/' + pid, fields: toFs({
-        tool, via: profile, by, at: Date.now(), expiresAt: Date.now() + 24 * 3600 * 1000, reason: why, summary: plan.summary,
+        tool, via: profile, app: ctx.app || null, by, at: Date.now(), expiresAt: Date.now() + 24 * 3600 * 1000, reason: why, summary: plan.summary,
         target: plan.target || null, before: plan.before === undefined ? null : plan.before, after: plan.after === undefined ? null : plan.after,
         status: 'pending',
       }).mapValue.fields },
@@ -319,7 +328,7 @@ async function writeChange(env, ctx, tool, args, needMasks, build, opts = {}) {
       },
       {
         update: { name: docName(env, uid) + '/mcpChanges/' + changeId, fields: toFs({
-          tool, via: profile, by, at: Date.now(), summary: plan.summary, target: plan.target || null,
+          tool, via: profile, app: ctx.app || null, by, at: Date.now(), summary: plan.summary, target: plan.target || null,
           before: plan.before === undefined ? null : plan.before, after: plan.after === undefined ? null : plan.after,
           seen: false, undone: false, dataVersion: ver + 1,
         }).mapValue.fields },
@@ -809,7 +818,7 @@ async function handleRpc(env, props, msg) {
       if (!rateOk(props.uid)) throw new Error('요청이 너무 많아요. 1분 뒤 다시 해 주세요');
       const token = await userIdToken(env, props.uid, props.profile);
       const cfg = await assertEnabled(env, token, props.uid);
-      const r = await callTool(env, { uid: props.uid, profile: props.profile, token, cfg }, name, params && params.arguments);
+      const r = await callTool(env, { uid: props.uid, profile: props.profile, app: props.app || (props.profile === 'chatgpt' ? 'ChatGPT' : null), token, cfg }, name, params && params.arguments);
       if (r && (r.ok || r.error || r.duplicate || r.similar || r.noop || r.pending)) return reply(toolText(r));
       return reply({ content: [{ type: 'text', text: JSON.stringify(r) }] });
     } catch (e) {
@@ -861,7 +870,7 @@ label.opt{display:flex;gap:10px;padding:10px;border:1px solid var(--line);border
 ${d.redirectIsLoopback ? '<p class="warn">⚠️ 이 컴퓨터의 프로그램으로 전달돼요. 방금 직접 연결을 시작한 경우에만 계속하세요.</p>' : ''}
 ${env.STAGE === 'staging' ? '<p class="warn">🧪 시험 환경입니다 (실제 데이터 아님)</p>' : ''}</div>
 <div class="card"><b>허용 범위</b>
-<label class="opt"><input type="radio" name="profile" value="chatgpt" checked><span><b>주 AI용</b> <span class="sub">(지금은 ChatGPT)</span><br><span class="sub">조회 + 새 기록 + 할 일 수정 + 목표 수정</span></span></label>
+<label class="opt"><input type="radio" name="profile" value="chatgpt" checked><span><b>주 AI용</b><br><span class="sub">조회 + 새 기록 + 할 일 수정 + 목표 수정</span></span></label>
 <label class="opt"><input type="radio" name="profile" value="assistant"><span><b>비서용</b><br><span class="sub">주 AI와 같은 기능 (기록에 '비서'로 표시)</span></span></label>
 <ul><li>되는 것: 할 일·일정, 운동, 수면, 이번 달 지출 합계, 목표</li><li>안 되는 것: <b>삭제</b>, 자산 종목·계좌, 건강검진, 백업·설정</li>
 <li>AI가 바꾼 것은 앱에 알림이 뜨고 되돌릴 수 있어요. 앱 설정에서 언제든 연결을 끊을 수 있어요.</li></ul></div>
@@ -1025,9 +1034,11 @@ const AuthUi = {
         if (!allowedUids(env).includes(who.uid)) return json({ error: '이 계정은 아직 AI 연결이 허용되지 않았어요 (지금은 주인 계정만)' }, 403);
         const profile = body.profile === 'chatgpt' ? 'chatgpt' : 'assistant';
         const approved = await oauth.approveConsent(request, handle, { scope: [] });
+        const cl = await oauth.lookupClient(approved.request.clientId).catch(() => null);
+        const app = appLabel(cl && cl.clientName);
         const { redirectTo } = await oauth.completeAuthorization({
           request: approved.request, userId: who.uid, scope: approved.request.scope,
-          metadata: { profile, at: Date.now() }, props: { uid: who.uid, profile },
+          metadata: { profile, app, at: Date.now() }, props: { uid: who.uid, profile, app },
           revokeExistingGrants: false,
         });
         const h = Object.fromEntries(approved.headers);
