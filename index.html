@@ -5085,6 +5085,58 @@ function inboxAssignPicked(id) {
   renderTodo();
 }
 
+// ====== 🤖 AI 비서에게 분석 요청 (2026-12-16) ======
+//   앱이 비서를 직접 부를 수는 없다 (비서 쪽에 외부 호출 통로가 없음). 그래서 질문을 채운 채 비서 화면을 열어 주고,
+//   비서가 MyPlanner 연결로 데이터를 직접 읽어 분석한 뒤 받은함(send_to_inbox)으로 보낸다.
+//   주소에는 '요청 문장'만 들어가고 내 데이터는 절대 넣지 않는다.
+const AI_ASSISTANTS = [
+  { id: 'claude', name: 'Claude', open: (q) => 'https://claude.ai/new?q=' + encodeURIComponent(q) },
+  { id: 'muse', name: 'Muse', open: () => 'https://muse.ai/', paste: true },   // 미리 채우기 주소가 없어 복사해서 붙여넣기
+];
+function assistantTopics() {
+  const ym = new Date(); const mon = (ym.getMonth() + 1) + '월';
+  return [
+    { id: 'week', icon: '🗓️', title: '이번 주 브리핑', what: '이번 주 일정·할 일, 이번 달 지출 합계, 최근 운동·수면, 목표 진행', inbox: '이번 주 브리핑' },
+    { id: 'budget', icon: '💳', title: mon + ' 가계부 분석', what: '이번 달 지출 기록과 합계(분류별)', inbox: mon + ' 가계부 분석' },
+    { id: 'health', icon: '🏃', title: '운동·수면 점검', what: '최근 2주 운동 기록과 수면 기록', inbox: '운동·수면 점검' },
+    { id: 'goal', icon: '🎯', title: '목표·인생 계획 점검', what: '이번 달 목표와 인생 계획(올해 항목·습관)', inbox: '목표 점검' },
+  ];
+}
+function assistantPrompt(t) {
+  return `MyPlanner 도구로 ${t.what}을(를) 조회해서 분석해줘.\n`
+    + `- 결과는 핵심 3~5줄 + 실천할 것 1~3개로 짧게 정리해줘.\n`
+    + `- 정리한 내용은 send_to_inbox 로 MyPlanner 받은함에 보내줘 (제목: "${t.inbox}", by 에 네 이름).\n`
+    + `- 기록을 새로 넣거나 고치지는 말고, 내 데이터는 MyPlanner와 이 대화 밖으로 보내지 마.`;
+}
+function openAssistantRequest() {
+  modal.innerHTML = `<div class="modal"><div class="modal-handle"></div><div style="padding:18px 16px 20px;">
+    <h3 style="margin:0 0 6px; font-size:16px;">🤖 AI 비서에게 분석 요청</h3>
+    <div style="font-size:12px; color:var(--text-secondary); line-height:1.7; margin-bottom:12px;">
+      고른 AI가 질문이 채워진 채 열려요. 보내기만 누르면 비서가 MyPlanner를 직접 읽고 분석해서 <b>📥 받은함</b>으로 보내 줘요.
+      여러 AI에게 같은 걸 맡기면 서로 비교해 볼 수 있어요.
+    </div>
+    ${assistantTopics().map(t => `
+      <div style="padding:11px 12px; border-radius:12px; background:var(--bg-secondary); margin-bottom:8px;">
+        <div style="font-size:13px; font-weight:700; margin-bottom:8px;">${t.icon} ${escapeHTML(t.title)}</div>
+        <div style="display:flex; gap:6px;">
+          ${AI_ASSISTANTS.map(a => `<button onclick="sendAssistantRequest('${t.id}','${a.id}')" style="flex:1; padding:9px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); color:var(--text-primary); border-radius:9px; font-size:12px; font-weight:600; cursor:pointer;">${escapeHTML(a.name)}에게</button>`).join('')}
+        </div>
+      </div>`).join('')}
+    <div style="font-size:11px; color:var(--text-tertiary); line-height:1.6; margin:6px 0 12px;">Muse는 질문을 미리 채울 수 없어서, 질문을 복사해 두고 Muse를 열어요. 입력창에 붙여넣고 보내세요.</div>
+    <button onclick="closeModal()" style="width:100%; padding:11px; border:none; border-radius:10px; background:var(--bg-secondary); color:var(--text-secondary); font-size:13px;">닫기</button>
+  </div></div>`;
+  modal.classList.add('show');
+}
+async function sendAssistantRequest(topicId, aiId) {
+  const t = assistantTopics().find(x => x.id === topicId), a = AI_ASSISTANTS.find(x => x.id === aiId);
+  if (!t || !a) return;
+  const q = assistantPrompt(t);
+  let copied = false;
+  try { await navigator.clipboard.writeText(q); copied = true; } catch (e) {}
+  window.open(a.open(q), '_blank', 'noopener');
+  showToast(a.paste ? (copied ? '질문을 복사했어요. ' + a.name + ' 입력창에 붙여넣고 보내세요' : a.name + '를 열었어요. 복사가 안 돼서 직접 말해 주세요') : a.name + '에서 보내기를 누르면 결과가 받은함으로 와요');
+}
+
 function renderInbox() {
   const items = inboxItems();
   const open = !!window._inboxOpen;
@@ -5119,6 +5171,7 @@ function renderInbox() {
             style="flex:1; min-width:0; padding:10px 11px; border:0.5px solid var(--border-tertiary); border-radius:9px; font-size:12.5px; background:var(--bg-primary); color:var(--text-primary); font-family:inherit;" />
           <button onclick="addInboxItem()" style="flex-shrink:0; padding:10px 14px; border:none; background:var(--accent-tab, #6B5B96); color:#fff; border-radius:9px; font-size:12px; font-weight:800; cursor:pointer; font-family:inherit;">담기</button>
         </div>
+        <button onclick="openAssistantRequest()" style="width:100%; margin-top:8px; padding:9px; border:0.5px dashed var(--border-secondary, var(--border-tertiary)); background:transparent; color:var(--text-secondary); border-radius:9px; font-size:12px; font-weight:600; cursor:pointer;">🤖 AI 비서에게 분석 요청</button>
         ${items.length === 0
           ? `<div style="font-size:11px; color:var(--text-tertiary); margin-top:10px; line-height:1.7;">날짜·분류는 나중에 정하면 돼요. 일단 던져두세요.</div>`
           : `<div style="margin-top:6px;">${list}</div>`}
