@@ -359,11 +359,36 @@ const dateArg = (v) => (DATE_RE.test(String(v || '')) ? String(v) : kstToday());
 function todoBrief(t, date) {
   const done = t.repeat && t.repeat.type ? !!(t.doneDates && t.doneDates[date]) : !!t.done;
   return { id: String(t.id), title: t.title, date: t.dateKey || '', end_date: t.endDateKey || undefined, time: t.time || undefined,
-    end_time: t.endTime || undefined, category: t.tag || undefined, done, repeat: t.repeat && t.repeat.type ? t.repeat.type : undefined,
+    end_time: t.endTime || undefined, category: t.tag || undefined, done, repeat: repeatText(t),
     memo: t.memo ? String(t.memo).slice(0, 80) : undefined, alarm: Number(t.alarmBefore) >= 0 && t.time ? ALARM_LABEL[Number(t.alarmBefore)] : undefined };
 }
+// 🔁 반복 규칙 — 앱의 todoRepeatsOn 과 같은 판정 (2026-12-16: 예전엔 시작일 이후 '모든 날'로 보여
+//    매주 화·목 수영이 매일 있는 것처럼, 다른 수영 기록과 겹쳐 중복처럼 보였다)
+function repeatsOn(t, d) {
+  const r = t && t.repeat;
+  if (!r || !r.type || !t.dateKey || d < t.dateKey) return false;
+  if (r.until && d > r.until) return false;
+  if (t.skipDates && t.skipDates[d]) return false;
+  const x = new Date(d + 'T00:00:00Z');
+  if (isNaN(x.getTime())) return false;
+  if (r.type === 'daily') return true;
+  if (r.type === 'weekly') { const w = Array.isArray(r.dows) ? r.dows : []; return !w.length || w.includes(x.getUTCDay()); }
+  if (r.type === 'monthly') {
+    const dim = new Date(Date.UTC(x.getUTCFullYear(), x.getUTCMonth() + 1, 0)).getUTCDate();
+    return x.getUTCDate() === Math.min(Number(r.day) || Number(t.dateKey.slice(8, 10)) || 1, dim);
+  }
+  return false;
+}
+function repeatText(t) {
+  const r = t && t.repeat; if (!r || !r.type) return undefined;
+  const nm = ['일', '월', '화', '수', '목', '금', '토'];
+  if (r.type === 'daily') return '매일';
+  if (r.type === 'weekly') { const w = Array.isArray(r.dows) ? r.dows.slice().sort() : []; return w.length ? '매주 ' + w.map((i) => nm[i]).join('·') : '매주'; }
+  if (r.type === 'monthly') return '매월 ' + (Number(r.day) || Number(String(t.dateKey || '').slice(8, 10)) || 1) + '일';
+  return undefined;
+}
 function todoOnDate(t, d) {
-  if (t.repeat && t.repeat.type) return (t.dateKey || '') <= d;   // 반복 규칙 세부는 앱이 판단 — 후보로만 표시
+  if (t.repeat && t.repeat.type) return repeatsOn(t, d);
   if (t.endDateKey) return (t.dateKey || '') <= d && d <= t.endDateKey;
   return t.dateKey === d;
 }
@@ -522,9 +547,15 @@ async function callTool(env, ctx, name, a) {
     const r = DATE_RE.test(String(a.from || '')) || DATE_RE.test(String(a.to || '')) ? rangeArgs(a, 1) : { from: kstToday(), to: kstToday() };
     const { data } = await fsGet(env, token, uid, ['todos']);
     const days = datesBetween(r.from, r.to);
-    const list = (data.todos || []).filter((t) => days.some((d) => todoOnDate(t, d))).map((t) => todoBrief(t, r.to))
-      .filter((t) => a.include_done || !t.done).slice(0, 80);
-    return { from: r.from, to: r.to, count: list.length, todos: list };
+    // 반복 할 일은 기간 안에서 '실제로 있는 날'마다 한 줄씩 — 날짜별 완료도 그 날 기준
+    const list = [];
+    for (const t of (data.todos || [])) {
+      if (t.repeat && t.repeat.type) { for (const d of days) if (repeatsOn(t, d)) list.push({ ...todoBrief(t, d), date: d, start_date: t.dateKey || undefined }); }
+      else if (days.some((d) => todoOnDate(t, d))) list.push(todoBrief(t, r.to));
+    }
+    list.sort((x, y) => String(x.date).localeCompare(String(y.date)) || String(x.time || '').localeCompare(String(y.time || '')));
+    const shown = list.filter((t) => a.include_done || !t.done).slice(0, 80);
+    return { from: r.from, to: r.to, count: shown.length, todos: shown };
   }
   if (name === 'get_month_spending') {
     const month = /^\d{4}-\d{2}$/.test(String(a.month || '')) ? a.month : kstToday().slice(0, 7);
@@ -664,6 +695,14 @@ async function callTool(env, ctx, name, a) {
     const s = { sport, minutes, kcal: Math.max(0, Math.round(Number(a.kcal) || 0)), at: Date.now(), via: 'ai' };
     if (Number(a.distance) > 0) { s.dist = Math.round(Number(a.distance) * 100) / 100; s.unit = a.unit === 'm' ? 'm' : 'km'; }
     const path = fpath('workoutLog', date);
+    // 🔁 같은 날 같은 종목이 이미 있으면 먼저 알린다 (워치·빠른 기록·다른 비서가 넣었을 수 있음)
+    if (!a.allow_duplicate) {
+      const { data: cur } = await fsGet(env, token, uid, [path]);
+      const day = (cur.workoutLog && cur.workoutLog[date]) || {};
+      const ss = Array.isArray(day.sessions) ? day.sessions : (day.note ? [{ sport: day.note, minutes: day.minutes }] : []);
+      const same = ss.find((x) => x && similarTitle(String(x.sport || ''), sport));
+      if (same) return { similar: true, kind: 'workout', existing: { date, sport: same.sport, minutes: Number(same.minutes) || 0 }, summary: `${date} ${same.sport} ${Number(same.minutes) || 0}분` };
+    }
     return writeChange(env, ctx, name, a.allow_duplicate ? { ...a, n: crypto.randomUUID() } : a, [path], (data) => {
       const old = (data.workoutLog && data.workoutLog[date]) || null;
       const log = old ? JSON.parse(JSON.stringify(old)) : { done: false };
