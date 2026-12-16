@@ -818,7 +818,7 @@ async function handleRpc(env, props, msg) {
       if (!rateOk(props.uid)) throw new Error('요청이 너무 많아요. 1분 뒤 다시 해 주세요');
       const token = await userIdToken(env, props.uid, props.profile);
       const cfg = await assertEnabled(env, token, props.uid);
-      const r = await callTool(env, { uid: props.uid, profile: props.profile, app: props.app || (props.profile === 'chatgpt' ? 'ChatGPT' : null), token, cfg }, name, params && params.arguments);
+      const r = await callTool(env, { uid: props.uid, profile: props.profile, app: props.app || null, token, cfg }, name, params && params.arguments);
       if (r && (r.ok || r.error || r.duplicate || r.similar || r.noop || r.pending)) return reply(toolText(r));
       return reply({ content: [{ type: 'text', text: JSON.stringify(r) }] });
     } catch (e) {

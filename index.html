@@ -1763,7 +1763,8 @@ async function serverBackupRestore(date) {
 const MCP_SERVER = 'https://myplanner-mcp.qorwl503.workers.dev';
 // app = 연결한 AI 프로그램 (Claude·ChatGPT·Gemini…, 서버가 연결할 때 기록). 예전 기록은 app 이 없어 via 로 짐작
 const AI_WHO = { chatgpt: 'ChatGPT', assistant: 'AI 비서' };
-function aiWho(v, by, app) { const w = app ? String(app).slice(0, 16) : (AI_WHO[v] || 'AI'); return by ? w + ' · ' + String(by).slice(0, 12) : w; }
+// app 칸이 아예 없으면(2026-12-16 이전 기록) 그때는 ChatGPT 뿐이었으니 via 로 짐작, 칸은 있는데 비었으면(이름 모르는 연결) 'AI'
+function aiWho(v, by, app) { const w = app ? String(app).slice(0, 16) : (app === undefined ? (AI_WHO[v] || 'AI') : 'AI'); return by ? w + ' · ' + String(by).slice(0, 12) : w; }
 function aiStable(v) {
   if (v === undefined) return 'null';
   if (v === null || typeof v !== 'object') return JSON.stringify(v);
@@ -1823,7 +1824,7 @@ function aiTakeInbox(recs) {
     if (have.has(c.id)) continue;
     const a = c.after || {};
     box.unshift({ id: Date.now() + n, text: String(a.title || c.summary || '').slice(0, 60), body: String(a.text || '').slice(0, 1500),
-      links: (Array.isArray(a.links) ? a.links : []).filter(u => /^https:\/\//.test(String(u))).slice(0, 5), by: String(c.by || '').slice(0, 12), via: c.via || '', app: String(c.app || '').slice(0, 16), at: Number(c.at) || Date.now(), aiId: c.id });
+      links: (Array.isArray(a.links) ? a.links : []).filter(u => /^https:\/\//.test(String(u))).slice(0, 5), by: String(c.by || '').slice(0, 12), via: c.via || '', app: c.app ? String(c.app).slice(0, 16) : null, at: Number(c.at) || Date.now(), aiId: c.id });
     n++; if (c.by) names.add(c.by);
   }
   // 100건 넘으면 오래된 비서 항목부터 보관함으로 (지우지 않음)
