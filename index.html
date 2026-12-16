@@ -2189,6 +2189,7 @@ async function openAiSettings() {
         ${[[100000, '10만원'], [300000, '30만원'], [500000, '50만원'], [1000000, '100만원'], [3000000, '300만원'], [0, '지출은 안 물음']].map(([v, l]) => `<option value="${v}" ${v === over ? 'selected' : ''}>${l}</option>`).join('')}
       </select>
     </div>
+    <button onclick="closeModal(); setTimeout(openAIKeyModal, 200);" style="width:100%; margin:2px 0 10px; padding:11px 12px; border:1px solid var(--border-tertiary); background:var(--bg-secondary); border-radius:10px; font-family:inherit; text-align:left; cursor:pointer; color:var(--text-primary);"><b style="font-size:12.5px;">✨ 앱 안 AI (Gemini · 대체 AI)</b><br><span style="font-size:11px; color:var(--text-tertiary);">${window._aiSrv && window._aiSrv.serverKey ? '🔐 서버 금고 사용 중' : hasOwnAIKey() ? '이 기기에 키 있음 — 금고로 옮기기 권장' : '키 없음 · 대체 AI로 작동'}</span></button>
     <div style="font-size:12.5px; font-weight:700; margin:4px 0 6px;">연결된 AI</div>
     ${connErr ? `<div style="padding:9px 11px; border-radius:9px; background:var(--bg-warning); color:var(--text-warning); font-size:12px; margin-bottom:8px;">${escapeHTML(connErr)}</div>` : ''}
     ${conns ? (conns.map(c => `
@@ -31535,6 +31536,7 @@ function formatMoney(v) {
 function openAIKeyModal() {
   if (!window._aiSrv && !window._aiSrvAsked) { window._aiSrvAsked = true; refreshAIServerStatus().then(st => { if (st && st.owner && modal.classList.contains('show')) openAIKeyModal(); }); }
   const currentKey = window.GEMINI_API_KEY || '';
+  const vaulted = !!(window._aiSrv && window._aiSrv.serverKey) && !currentKey;   // 금고에 있고 이 기기엔 없음 → 설명·입력칸은 접어 둔다
   const maskedKey = currentKey ? currentKey.substring(0, 10) + '••••••••' + currentKey.substring(currentKey.length - 4) : '';
 
   modal.innerHTML = `
@@ -31566,6 +31568,7 @@ function openAIKeyModal() {
         </div>
       ` : ''}
 
+      ${vaulted ? `<details style="margin-bottom:14px;"><summary style="cursor:pointer; font-size:12px; color:var(--text-tertiary); padding:6px 0;">고급: 키 직접 넣기 · YouTube 키</summary>` : ''}
       ${!currentKey ? `
         <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" style="display:block; text-align:center; padding:13px; background:var(--accent-tab, #6B5B96); color:#fff; border-radius:11px; font-size:13px; font-weight:800; text-decoration:none; margin-bottom:8px;">
           무료 키 받으러 가기 →
@@ -31619,6 +31622,7 @@ function openAIKeyModal() {
         </div>
       </div>
 
+      ${vaulted ? `</details>` : ''}
       ${currentKey ? `
         <button onclick="deleteAIKey()" style="width:100%; padding:12px; border:none; border-radius:var(--radius-md); background:var(--bg-danger); color:var(--text-danger); font-size:13px; font-weight:500; cursor:pointer; font-family:inherit;">
           <i class="ti ti-trash" style="font-size:14px; vertical-align:-2px;"></i> 키 삭제
@@ -33720,19 +33724,6 @@ function openSettingsModal() {
         </div>
       </button>
 
-      <!-- ✨ AI 키 -->
-      <button onclick="closeModal(); setTimeout(()=>openAIKeyModal(),100);" style="width:100%; padding:14px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); border-radius:var(--radius-md); cursor:pointer; font-family:inherit; text-align:left; margin-bottom:10px; position:relative;">
-        <div style="display:flex; align-items:center; gap:10px;">
-          <span style="font-size:20px;">✨</span>
-          <div style="flex:1;">
-            <div style="font-size:13px; font-weight:600;">AI 설정</div>
-            <div style="font-size:11px; color:var(--text-tertiary); margin-top:1px;">${hasOwnAIKey() ? '✓ 내 키 사용 중' : sharedAIReady() ? '✓ 지정한 AI 서버 사용 중' : '키 입력 필요'}</div>
-          </div>
-          ${!hasAI() ? `<span style="width:7px; height:7px; border-radius:50%; background:#9B3A33; margin-right:6px;"></span>` : ''}
-          <i class="ti ti-chevron-right" style="color:var(--text-tertiary);"></i>
-        </div>
-      </button>
-
       <!-- 🔒 화면 잠금 -->
       <button onclick="openAppLockSetup()" style="width:100%; padding:14px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); border-radius:var(--radius-md); cursor:pointer; font-family:inherit; text-align:left; margin-bottom:10px;">
         <div style="display:flex; align-items:center; gap:10px;">
@@ -33745,63 +33736,57 @@ function openSettingsModal() {
         </div>
       </button>
 
-      <!-- 🌐 서버 -->
-      <button onclick="closeModal(); setTimeout(()=>openServerSettings(),100);" style="width:100%; padding:14px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); border-radius:var(--radius-md); cursor:pointer; font-family:inherit; text-align:left; margin-bottom:10px;">
+      <!-- 🤖 AI 연결 -->
+      <button onclick="openAiSettings()" style="width:100%; padding:14px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); border-radius:var(--radius-md); cursor:pointer; font-family:inherit; text-align:left; margin-bottom:10px;">
         <div style="display:flex; align-items:center; gap:10px;">
-          <span style="font-size:20px;">🌐</span>
+          <span style="font-size:20px;">🤖</span>
           <div style="flex:1;">
-            <div style="font-size:13px; font-weight:600;">서버 설정</div>
-            <div style="font-size:11px; color:var(--text-tertiary); margin-top:1px;">${usingDefaultProxy() ? '기본 중계 서버 사용 중' : '내 서버 사용 중'}</div>
+            <div style="font-size:13px; font-weight:600;">AI</div>
+            <div style="font-size:11px; color:var(--text-tertiary); margin-top:1px;">연결된 비서(Claude·Muse) · 앱 안 AI · AI가 바꾼 기록</div>
           </div>
           <i class="ti ti-chevron-right" style="color:var(--text-tertiary);"></i>
         </div>
       </button>
 
-      <button onclick="openDataCheck()" style="width:100%; padding:14px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); border-radius:var(--radius-md); cursor:pointer; font-family:inherit; text-align:left; margin-bottom:10px;">
+      <!-- 🌟 인생 계획 -->
+      <button onclick="closeModal(); nav('goal');" style="width:100%; padding:14px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); border-radius:var(--radius-md); cursor:pointer; font-family:inherit; text-align:left; margin-bottom:10px;">
         <div style="display:flex; align-items:center; gap:10px;">
-          <span style="font-size:20px;">🩺</span>
+          <span style="font-size:20px;">🌟</span>
           <div style="flex:1;">
-            <div style="font-size:13px; font-weight:600;">데이터 점검</div>
-            <div style="font-size:11px; color:var(--text-tertiary); margin-top:1px;">빠지거나 이상한 데이터를 한눈에 확인</div>
+            <div style="font-size:13px; font-weight:600;">목표 · 인생 계획</div>
+            <div style="font-size:11px; color:var(--text-tertiary); margin-top:1px;">비전 · 연도별 로드맵 · 버킷리스트 · 부업 · 습관</div>
           </div>
+          <i class="ti ti-chevron-right" style="color:var(--text-tertiary);"></i>
         </div>
       </button>
-      <!-- 🟦 토스증권 동기화 -->
-      <button onclick="closeModal(); openTossSyncModal();" style="width:100%; padding:14px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); border-radius:var(--radius-md); cursor:pointer; font-family:inherit; text-align:left; margin-bottom:10px;">
-        <div style="display:flex; align-items:center; gap:10px;">
-          <span style="font-size:20px;">🟦</span>
-          <div style="flex:1;">
-            <div style="font-size:13px; font-weight:600;">토스증권 기준으로 동기화</div>
-            <div style="font-size:11px; color:var(--text-tertiary); margin-top:1px;">토스 실제 잔고로 수량·평단 맞추기 (조회 전용)</div>
-          </div>
-          <i class="ti ti-refresh" style="color:var(--text-tertiary);"></i>
-        </div>
-      </button>
-      ${settings.ipoHidden ? `
-      <!-- 📋 공모주 탭 다시 켜기 (숨긴 상태일 때만 노출) -->
-      <button onclick="showIpoTab()" style="width:100%; padding:14px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); border-radius:var(--radius-md); cursor:pointer; font-family:inherit; text-align:left; margin-bottom:10px;">
-        <div style="display:flex; align-items:center; gap:10px;">
-          <span style="font-size:20px;">📋</span>
-          <div style="flex:1;">
-            <div style="font-size:13px; font-weight:600;">공모주 탭 다시 켜기</div>
-            <div style="font-size:11px; color:var(--text-tertiary); margin-top:1px;">숨겨둔 공모주 일정 기능을 자산 탭에 다시 표시</div>
-          </div>
-          <i class="ti ti-eye" style="color:var(--text-tertiary);"></i>
-        </div>
-      </button>
-      ` : ''}
 
-      <!-- 🔍 가계부 누락 점검 -->
-      <button onclick="closeModal(); setTimeout(()=>openReconcileModal(12), 150);" style="width:100%; padding:14px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); border-radius:var(--radius-md); cursor:pointer; font-family:inherit; text-align:left; margin-bottom:10px;">
+      <details id="set-grp-backup" style="margin:10px 0 8px; border:0.5px solid var(--border-tertiary); border-radius:var(--radius-md); background:var(--bg-secondary);">
+        <summary style="list-style:none; cursor:pointer; padding:13px 14px; display:flex; align-items:center; gap:10px;"><span style="flex:1;"><span style="font-size:13px; font-weight:700;">💾 백업·복원</span><br><span style="font-size:11px; color:var(--text-tertiary);">서버 자동 백업 · 되돌리기 · 파일로 백업/복원</span></span><i class="ti ti-chevron-down" style="color:var(--text-tertiary);"></i></summary>
+        <div style="padding:0 10px 4px;">
+      <!-- ☁️ 서버 자동 백업 -->
+      <button onclick="openServerBackups()" style="width:100%; padding:14px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); border-radius:var(--radius-md); cursor:pointer; font-family:inherit; text-align:left; margin-bottom:10px;">
         <div style="display:flex; align-items:center; gap:10px;">
-          <span style="font-size:20px;">🔍</span>
+          <span style="font-size:20px;">☁️</span>
           <div style="flex:1;">
-            <div style="font-size:13px; font-weight:600;">가계부에 빠진 투자 지출 찾기</div>
-            <div style="font-size:11px; color:var(--text-tertiary); margin-top:1px;">자산엔 있는데 가계부엔 없는 매수를 한 번에 반영</div>
+            <div style="font-size:13px; font-weight:600;">서버 백업</div>
+            <div style="font-size:11px; color:var(--text-tertiary); margin-top:1px;">매일 자동 · 35일 보관 · 마지막: ${escapeHTML(backupHealthText())}</div>
           </div>
-          <i class="ti ti-search" style="color:var(--text-tertiary);"></i>
+          <i class="ti ti-cloud" style="color:var(--text-tertiary);"></i>
         </div>
       </button>
+
+      <!-- ⏪ 복원 지점 되돌리기 -->
+      ${listRestorePoints().length > 0 ? `
+      <button onclick="openRestorePointsModal()" style="width:100%; padding:14px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); border-radius:var(--radius-md); cursor:pointer; font-family:inherit; text-align:left; margin-bottom:10px;">
+        <div style="display:flex; align-items:center; gap:10px;">
+          <span style="font-size:20px;">⏪</span>
+          <div style="flex:1;">
+            <div style="font-size:13px; font-weight:600;">이전 상태로 되돌리기</div>
+            <div style="font-size:11px; color:var(--text-tertiary); margin-top:1px;">복원 직전 자동 저장된 지점 ${listRestorePoints().length}개</div>
+          </div>
+          <i class="ti ti-history" style="color:var(--text-tertiary);"></i>
+        </div>
+      </button>` : ''}
 
       <!-- 💾 데이터 백업 -->
       <button onclick="exportBackup()" style="width:100%; padding:14px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); border-radius:var(--radius-md); cursor:pointer; font-family:inherit; text-align:left; margin-bottom:10px;">
@@ -33828,30 +33813,63 @@ function openSettingsModal() {
       </button>
       <input type="file" id="backup-restore-input" accept="application/json,.json" style="display:none;" onchange="importBackup(this)" />
 
-      <!-- 🤖 AI 연결 -->
-      <button onclick="openAiSettings()" style="width:100%; padding:14px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); border-radius:var(--radius-md); cursor:pointer; font-family:inherit; text-align:left; margin-bottom:10px;">
+        </div>
+      </details>
+      <details id="set-grp-tools" style="margin:10px 0 8px; border:0.5px solid var(--border-tertiary); border-radius:var(--radius-md); background:var(--bg-secondary);">
+        <summary style="list-style:none; cursor:pointer; padding:13px 14px; display:flex; align-items:center; gap:10px;"><span style="flex:1;"><span style="font-size:13px; font-weight:700;">🧰 자산·가계부 도구</span><br><span style="font-size:11px; color:var(--text-tertiary);">토스 잔고 맞추기 · 빠진 투자 지출 찾기</span></span><i class="ti ti-chevron-down" style="color:var(--text-tertiary);"></i></summary>
+        <div style="padding:0 10px 4px;">
+      <!-- 🟦 토스증권 동기화 -->
+      <button onclick="closeModal(); openTossSyncModal();" style="width:100%; padding:14px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); border-radius:var(--radius-md); cursor:pointer; font-family:inherit; text-align:left; margin-bottom:10px;">
         <div style="display:flex; align-items:center; gap:10px;">
-          <span style="font-size:20px;">🤖</span>
+          <span style="font-size:20px;">🟦</span>
           <div style="flex:1;">
-            <div style="font-size:13px; font-weight:600;">AI 연결 (Claude 등)</div>
-            <div style="font-size:11px; color:var(--text-tertiary); margin-top:1px;">켜기·끄기 · 연결된 AI · AI가 바꾼 기록</div>
+            <div style="font-size:13px; font-weight:600;">토스증권 기준으로 동기화</div>
+            <div style="font-size:11px; color:var(--text-tertiary); margin-top:1px;">토스 실제 잔고로 수량·평단 맞추기 (조회 전용)</div>
           </div>
-          <i class="ti ti-chevron-right" style="color:var(--text-tertiary);"></i>
+          <i class="ti ti-refresh" style="color:var(--text-tertiary);"></i>
+        </div>
+      </button>
+      ${settings.ipoHidden ? `
+      <!-- 🔍 가계부 누락 점검 -->
+      <button onclick="closeModal(); setTimeout(()=>openReconcileModal(12), 150);" style="width:100%; padding:14px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); border-radius:var(--radius-md); cursor:pointer; font-family:inherit; text-align:left; margin-bottom:10px;">
+        <div style="display:flex; align-items:center; gap:10px;">
+          <span style="font-size:20px;">🔍</span>
+          <div style="flex:1;">
+            <div style="font-size:13px; font-weight:600;">가계부에 빠진 투자 지출 찾기</div>
+            <div style="font-size:11px; color:var(--text-tertiary); margin-top:1px;">자산엔 있는데 가계부엔 없는 매수를 한 번에 반영</div>
+          </div>
+          <i class="ti ti-search" style="color:var(--text-tertiary);"></i>
         </div>
       </button>
 
-      <!-- 🌟 인생 계획 -->
-      <button onclick="closeModal(); nav('goal');" style="width:100%; padding:14px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); border-radius:var(--radius-md); cursor:pointer; font-family:inherit; text-align:left; margin-bottom:10px;">
+      <!-- 📋 공모주 탭 다시 켜기 (숨긴 상태일 때만 노출) -->
+      <button onclick="showIpoTab()" style="width:100%; padding:14px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); border-radius:var(--radius-md); cursor:pointer; font-family:inherit; text-align:left; margin-bottom:10px;">
         <div style="display:flex; align-items:center; gap:10px;">
-          <span style="font-size:20px;">🌟</span>
+          <span style="font-size:20px;">📋</span>
           <div style="flex:1;">
-            <div style="font-size:13px; font-weight:600;">목표 · 인생 계획</div>
-            <div style="font-size:11px; color:var(--text-tertiary); margin-top:1px;">비전 · 연도별 로드맵 · 버킷리스트 · 부업 · 습관</div>
+            <div style="font-size:13px; font-weight:600;">공모주 탭 다시 켜기</div>
+            <div style="font-size:11px; color:var(--text-tertiary); margin-top:1px;">숨겨둔 공모주 일정 기능을 자산 탭에 다시 표시</div>
           </div>
-          <i class="ti ti-chevron-right" style="color:var(--text-tertiary);"></i>
+          <i class="ti ti-eye" style="color:var(--text-tertiary);"></i>
         </div>
       </button>
+      ` : ''}
 
+        </div>
+      </details>
+      <details id="set-grp-adv" style="margin:10px 0 8px; border:0.5px solid var(--border-tertiary); border-radius:var(--radius-md); background:var(--bg-secondary);">
+        <summary style="list-style:none; cursor:pointer; padding:13px 14px; display:flex; align-items:center; gap:10px;"><span style="flex:1;"><span style="font-size:13px; font-weight:700;">⚙️ 고급</span><br><span style="font-size:11px; color:var(--text-tertiary);">데이터 점검 · 저장 공간 · 서버 설정 · 진단 정보</span></span><i class="ti ti-chevron-down" style="color:var(--text-tertiary);"></i></summary>
+        <div style="padding:0 10px 4px;">
+      <!-- 🩺 데이터 점검 -->
+      <button onclick="openDataCheck()" style="width:100%; padding:14px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); border-radius:var(--radius-md); cursor:pointer; font-family:inherit; text-align:left; margin-bottom:10px;">
+        <div style="display:flex; align-items:center; gap:10px;">
+          <span style="font-size:20px;">🩺</span>
+          <div style="flex:1;">
+            <div style="font-size:13px; font-weight:600;">데이터 점검</div>
+            <div style="font-size:11px; color:var(--text-tertiary); margin-top:1px;">빠지거나 이상한 데이터를 한눈에 확인</div>
+          </div>
+        </div>
+      </button>
       <!-- 📦 저장 상태·공간 -->
       <button onclick="closeModal(); setTimeout(openSyncDetails, 250);" style="width:100%; padding:14px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); border-radius:var(--radius-md); cursor:pointer; font-family:inherit; text-align:left; margin-bottom:10px;">
         <div style="display:flex; align-items:center; gap:10px;">
@@ -33864,31 +33882,19 @@ function openSettingsModal() {
         </div>
       </button>
 
-      <!-- ☁️ 서버 자동 백업 -->
-      <button onclick="openServerBackups()" style="width:100%; padding:14px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); border-radius:var(--radius-md); cursor:pointer; font-family:inherit; text-align:left; margin-bottom:10px;">
+      <!-- 🌐 서버 -->
+      <button onclick="closeModal(); setTimeout(()=>openServerSettings(),100);" style="width:100%; padding:14px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); border-radius:var(--radius-md); cursor:pointer; font-family:inherit; text-align:left; margin-bottom:10px;">
         <div style="display:flex; align-items:center; gap:10px;">
-          <span style="font-size:20px;">☁️</span>
+          <span style="font-size:20px;">🌐</span>
           <div style="flex:1;">
-            <div style="font-size:13px; font-weight:600;">서버 백업</div>
-            <div style="font-size:11px; color:var(--text-tertiary); margin-top:1px;">매일 자동 · 35일 보관 · 마지막: ${escapeHTML(backupHealthText())}</div>
+            <div style="font-size:13px; font-weight:600;">서버 설정</div>
+            <div style="font-size:11px; color:var(--text-tertiary); margin-top:1px;">${usingDefaultProxy() ? '기본 중계 서버 사용 중' : '내 서버 사용 중'}</div>
           </div>
-          <i class="ti ti-cloud" style="color:var(--text-tertiary);"></i>
+          <i class="ti ti-chevron-right" style="color:var(--text-tertiary);"></i>
         </div>
       </button>
 
-      <!-- ⏪ 복원 지점 되돌리기 -->
-      ${listRestorePoints().length > 0 ? `
-      <button onclick="openRestorePointsModal()" style="width:100%; padding:14px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); border-radius:var(--radius-md); cursor:pointer; font-family:inherit; text-align:left; margin-bottom:10px;">
-        <div style="display:flex; align-items:center; gap:10px;">
-          <span style="font-size:20px;">⏪</span>
-          <div style="flex:1;">
-            <div style="font-size:13px; font-weight:600;">이전 상태로 되돌리기</div>
-            <div style="font-size:11px; color:var(--text-tertiary); margin-top:1px;">복원 직전 자동 저장된 지점 ${listRestorePoints().length}개</div>
-          </div>
-          <i class="ti ti-history" style="color:var(--text-tertiary);"></i>
-        </div>
-      </button>` : ''}
-
+      <!-- 🩺 진단 -->
       <button onclick="copyDebugSnapshot()" style="width:100%; padding:14px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); border-radius:var(--radius-md); cursor:pointer; font-family:inherit; text-align:left; margin-bottom:10px;">
         <div style="display:flex; align-items:center; gap:10px;">
           <span style="font-size:20px;">🩺</span>
@@ -33899,6 +33905,8 @@ function openSettingsModal() {
           <i class="ti ti-clipboard" style="color:var(--text-tertiary);"></i>
         </div>
       </button>
+        </div>
+      </details>
       <div style="text-align:center; font-size:11px; color:var(--text-tertiary); margin-top:4px;">버전 ${APP_VERSION}</div>
     </div>
   `;
