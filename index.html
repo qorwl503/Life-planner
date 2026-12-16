@@ -107,12 +107,51 @@ const firebaseConfig = {
 
   /* 탭마다 바탕에 아주 옅은 색조를 얹어 화면이 서로 구분되게 한다.
      카드는 그대로 밝게 두고 '바닥'만 물들이므로 글자 대비는 영향받지 않는다. */
-  body[data-tab="calendar"] { --bg-page: #CFDAE4; --bg-primary: #E7EEF4; --bg-secondary: #C2D1DE; --accent-tab: #456E9E; }
-  body[data-tab="todo"]     { --bg-page: #D8D0E0; --bg-primary: #EDE7F2; --bg-secondary: #CBC0D6; --accent-tab: #6B5B96; }
-  body[data-tab="goal"]     { --bg-page: #D3DBE2; --bg-primary: #EAEFF3; --bg-secondary: #C6D1DA; --accent-tab: #253C4D; }
-  body[data-tab="workout"]  { --bg-page: #D2E0CF; --bg-primary: #E8F0E6; --bg-secondary: #C4D6C1; --accent-tab: #3D8168; }
-  body[data-tab="money"]    { --bg-page: #E3D6BC; --bg-primary: #F3EBDA; --bg-secondary: #D6C6A6; --accent-tab: #B87D3C; }
-  body[data-tab="asset"]    { --bg-page: #CFDFDA; --bg-primary: #E6F0EC; --bg-secondary: #C1D5CF; --accent-tab: #456E9E; }
+  /* ===== 6단계 디자인: B++ 탭별 파스텔 (2026-12-16) =====
+     바탕·카드는 모든 탭이 같고, 탭마다 '요약 카드(히어로)'와 강조색만 연한 파스텔로 다르다.
+     진한 남색·회색 요약 카드(흰 글자)는 아래 규칙이 파스텔 + 진한 글자로 바꾼다. */
+  :root {
+    --bg-page: #F5F6FA;
+    --bg-primary: #FFFFFF;
+    --bg-secondary: #EEF1F6;
+    --bg-tertiary: #E2E7EF;
+    --bg-info: #E8EFFB;
+    --bg-success: #E5F6EF;
+    --bg-warning: #FBF1DF;
+    --bg-danger: #FBE9E6;
+    --text-primary: #1F2A37;
+    --text-secondary: #4A5462;
+    --text-tertiary: #5B6573;   /* #EEF1F6 위에서도 4.9:1 */
+    --border-tertiary: rgba(31,42,55,0.08);
+    --border-secondary: rgba(31,42,55,0.15);
+    --shadow-card: 0 1px 2px rgba(31,42,55,0.04), 0 4px 14px rgba(31,42,55,0.05);
+    --radius-md: 10px;
+    --radius-lg: 16px;
+    --accent-tab: #4A6FB0; --tab-hero: #E8EFFB; --tab-bar: #A9C2EC; --hero-text: #1F2A37;
+  }
+  body[data-tab="calendar"] { --accent-tab: #4A6FB0; --tab-hero: #E8EFFB; --tab-bar: #A9C2EC; }
+  body[data-tab="todo"]     { --accent-tab: #6A55AE; --tab-hero: #F0EBFB; --tab-bar: #C2B3EA; }
+  body[data-tab="goal"]     { --accent-tab: #A2466F; --tab-hero: #FCEBF2; --tab-bar: #EFB3CE; }
+  body[data-tab="workout"]  { --accent-tab: #2B7A5F; --tab-hero: #E5F6EF; --tab-bar: #9AD9C0; }
+  body[data-tab="money"]    { --accent-tab: #84509A; --tab-hero: #F6ECF9; --tab-bar: #D6B2E2; }
+  body[data-tab="asset"]    { --accent-tab: #2A7184; --tab-hero: #E3F4F7; --tab-bar: #93D2DD; }
+
+  .budget-hero, .ai-card, [style*="#47515B 0%, #2E3A40 100%"], [style*="#2D3748 0%, #4A5568 100%"], [style*="#253C4D, #36566B"], [style*="#185FA5 0%, #2D7BC9 100%"] { background: var(--tab-hero) !important; color: var(--hero-text) !important; border: none !important; box-shadow: var(--shadow-card); }
+  [style*="#2A4D1B 0%, #327059 100%"] { background: var(--bg-success) !important; color: var(--hero-text) !important; }
+  .budget-hero.warning { background: var(--bg-warning) !important; }
+  .budget-hero.danger { background: var(--bg-danger) !important; }
+  .budget-hero [style*="color:white"], .budget-hero [style*="color: white"], .budget-hero [style*="color:#fff"], .budget-hero [style*="color: #fff"], .budget-hero [style*="color:#FFF"], .budget-hero [style*="color: #FFF"], .budget-hero [style*="color:rgba(255,255,255"], .budget-hero [style*="color: rgba(255,255,255"], .budget-hero [style*="color:#E2E8F0"], .ai-card [style*="color:white"], .ai-card [style*="color: white"], .ai-card [style*="color:#fff"], .ai-card [style*="color: #fff"], .ai-card [style*="color:#FFF"], .ai-card [style*="color: #FFF"], .ai-card [style*="color:rgba(255,255,255"], .ai-card [style*="color: rgba(255,255,255"], .ai-card [style*="color:#E2E8F0"], [style*="#47515B 0%, #2E3A40 100%"] [style*="color:white"], [style*="#47515B 0%, #2E3A40 100%"] [style*="color: white"], [style*="#47515B 0%, #2E3A40 100%"] [style*="color:#fff"], [style*="#47515B 0%, #2E3A40 100%"] [style*="color: #fff"], [style*="#47515B 0%, #2E3A40 100%"] [style*="color:#FFF"], [style*="#47515B 0%, #2E3A40 100%"] [style*="color: #FFF"], [style*="#47515B 0%, #2E3A40 100%"] [style*="color:rgba(255,255,255"], [style*="#47515B 0%, #2E3A40 100%"] [style*="color: rgba(255,255,255"], [style*="#47515B 0%, #2E3A40 100%"] [style*="color:#E2E8F0"], [style*="#2D3748 0%, #4A5568 100%"] [style*="color:white"], [style*="#2D3748 0%, #4A5568 100%"] [style*="color: white"], [style*="#2D3748 0%, #4A5568 100%"] [style*="color:#fff"], [style*="#2D3748 0%, #4A5568 100%"] [style*="color: #fff"], [style*="#2D3748 0%, #4A5568 100%"] [style*="color:#FFF"], [style*="#2D3748 0%, #4A5568 100%"] [style*="color: #FFF"], [style*="#2D3748 0%, #4A5568 100%"] [style*="color:rgba(255,255,255"], [style*="#2D3748 0%, #4A5568 100%"] [style*="color: rgba(255,255,255"], [style*="#2D3748 0%, #4A5568 100%"] [style*="color:#E2E8F0"], [style*="#253C4D, #36566B"] [style*="color:white"], [style*="#253C4D, #36566B"] [style*="color: white"], [style*="#253C4D, #36566B"] [style*="color:#fff"], [style*="#253C4D, #36566B"] [style*="color: #fff"], [style*="#253C4D, #36566B"] [style*="color:#FFF"], [style*="#253C4D, #36566B"] [style*="color: #FFF"], [style*="#253C4D, #36566B"] [style*="color:rgba(255,255,255"], [style*="#253C4D, #36566B"] [style*="color: rgba(255,255,255"], [style*="#253C4D, #36566B"] [style*="color:#E2E8F0"], [style*="#185FA5 0%, #2D7BC9 100%"] [style*="color:white"], [style*="#185FA5 0%, #2D7BC9 100%"] [style*="color: white"], [style*="#185FA5 0%, #2D7BC9 100%"] [style*="color:#fff"], [style*="#185FA5 0%, #2D7BC9 100%"] [style*="color: #fff"], [style*="#185FA5 0%, #2D7BC9 100%"] [style*="color:#FFF"], [style*="#185FA5 0%, #2D7BC9 100%"] [style*="color: #FFF"], [style*="#185FA5 0%, #2D7BC9 100%"] [style*="color:rgba(255,255,255"], [style*="#185FA5 0%, #2D7BC9 100%"] [style*="color: rgba(255,255,255"], [style*="#185FA5 0%, #2D7BC9 100%"] [style*="color:#E2E8F0"], [style*="#2A4D1B 0%, #327059 100%"] [style*="color:white"], [style*="#2A4D1B 0%, #327059 100%"] [style*="color: white"], [style*="#2A4D1B 0%, #327059 100%"] [style*="color:#fff"], [style*="#2A4D1B 0%, #327059 100%"] [style*="color: #fff"], [style*="#2A4D1B 0%, #327059 100%"] [style*="color:#FFF"], [style*="#2A4D1B 0%, #327059 100%"] [style*="color: #FFF"], [style*="#2A4D1B 0%, #327059 100%"] [style*="color:rgba(255,255,255"], [style*="#2A4D1B 0%, #327059 100%"] [style*="color: rgba(255,255,255"], [style*="#2A4D1B 0%, #327059 100%"] [style*="color:#E2E8F0"] { color: var(--hero-text) !important; }
+  .budget-hero [style*="color:#FFD66E"], .budget-hero .ai-text b, .ai-card [style*="color:#FFD66E"], .ai-card .ai-text b, [style*="#47515B 0%, #2E3A40 100%"] [style*="color:#FFD66E"], [style*="#47515B 0%, #2E3A40 100%"] .ai-text b, [style*="#2D3748 0%, #4A5568 100%"] [style*="color:#FFD66E"], [style*="#2D3748 0%, #4A5568 100%"] .ai-text b, [style*="#253C4D, #36566B"] [style*="color:#FFD66E"], [style*="#253C4D, #36566B"] .ai-text b, [style*="#185FA5 0%, #2D7BC9 100%"] [style*="color:#FFD66E"], [style*="#185FA5 0%, #2D7BC9 100%"] .ai-text b, [style*="#2A4D1B 0%, #327059 100%"] [style*="color:#FFD66E"], [style*="#2A4D1B 0%, #327059 100%"] .ai-text b { color: var(--accent-tab) !important; }
+  .ai-card::before { display: none; }
+  .ai-badge { background: rgba(255,255,255,0.75); color: var(--accent-tab); }
+  .budget-bar { background: rgba(255,255,255,0.7); }
+  .budget-bar > div { background: var(--tab-bar); }
+  .budget-hero.warning .budget-bar > div { background: #E8B96A; }
+  .budget-hero.danger .budget-bar > div { background: #E59A90; }
+  .day-pace { border-top-color: rgba(31,42,55,0.08); }
+  .ai-plan-row { border-bottom-color: rgba(31,42,55,0.08); }
+  .ai-plan-num { background: rgba(255,255,255,0.8); color: var(--accent-tab); }
+  .tab-btn.active { color: var(--accent-tab); }
 
   /* 섹션 제목 왼쪽에 탭 색 막대 — 목록이 밋밋하게 이어지지 않게 */
   .sec-title {
@@ -1017,7 +1056,7 @@ const firebaseConfig = {
       <i class="ti ti-target"></i><span>목표</span>
     </button>
     <button class="tab-btn" data-tab="workout">
-      <i class="ti ti-barbell"></i><span>운동</span>
+      <i class="ti ti-heartbeat"></i><span>건강</span>
     </button>
     <button class="tab-btn" data-tab="money">
       <i class="ti ti-wallet"></i><span>가계부</span>
@@ -9606,7 +9645,7 @@ function renderLiftCard() {
 
 function renderWorkout() {
   header.innerHTML = `
-    <h1>운동</h1>
+    <h1>건강</h1>
     <div class="header-actions">
       <button onclick="openWorkoutModal()" aria-label="추가"><i class="ti ti-plus"></i></button>
     </div>
