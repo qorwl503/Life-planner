@@ -111,7 +111,7 @@ const firebaseConfig = {
   body[data-tab="todo"]     { --bg-page: #D8D0E0; --bg-primary: #EDE7F2; --bg-secondary: #CBC0D6; --accent-tab: #6B5B96; }
   body[data-tab="goal"]     { --bg-page: #D3DBE2; --bg-primary: #EAEFF3; --bg-secondary: #C6D1DA; --accent-tab: #253C4D; }
   body[data-tab="workout"]  { --bg-page: #D2E0CF; --bg-primary: #E8F0E6; --bg-secondary: #C4D6C1; --accent-tab: #3D8168; }
-  body[data-tab="money"]    { --bg-page: #E3D6BC; --bg-primary: #F3EBDA; --bg-secondary: #D6C6A6; --accent-tab: #B87D3C; }
+  body[data-tab="money"]    { --bg-page: #DEDAD6; --bg-primary: #F3F1EF; --bg-secondary: #D2CDC8; --accent-tab: #A86F3A; }
   body[data-tab="asset"]    { --bg-page: #CFDFDA; --bg-primary: #E6F0EC; --bg-secondary: #C1D5CF; --accent-tab: #456E9E; }
 
   /* 섹션 제목 왼쪽에 탭 색 막대 — 목록이 밋밋하게 이어지지 않게 */
@@ -5279,6 +5279,15 @@ function toggleTodoSection(key) {
   renderTodo();
 }
 
+function foldBox(key, title, inner) {
+  if (!inner || !String(inner).trim()) return '';
+  let open = false; try { open = localStorage.getItem('fold:' + key) === '1'; } catch (e) {}
+  return `<details ${open ? 'open' : ''} ontoggle="try{localStorage.setItem('fold:${key}', this.open ? '1' : '0')}catch(e){}" style="margin-bottom:12px; border:0.5px solid var(--border-tertiary); border-radius:12px; background:var(--bg-primary); padding:0 12px;">
+    <summary style="cursor:pointer; padding:12px 0; font-size:12.5px; font-weight:700; list-style-position:inside;">${title}</summary>
+    <div style="padding-bottom:10px;">${inner}</div>
+  </details>`;
+}
+
 function todoSection(key, title, inner) {
   if (!inner || !String(inner).trim()) return '';
   const open = todoSectionOpen(key);
@@ -9645,7 +9654,9 @@ function renderWorkout() {
   }
 
   // 월 네비게이션 헤더
-  let html = renderConditionCard() + renderLiftCard() + renderWorkoutPlanCard() + `
+  let html = renderConditionCard() + renderLiftCard() + renderWorkoutPlanCard();
+  const woHeadStart = html.length;
+  html += `
     <div style="display:flex; align-items:center; justify-content:space-between; padding:10px 14px; background:var(--bg-secondary); border-radius:var(--radius-md); margin-bottom:14px;">
       <button onclick="prevWorkoutMonth()" style="background:transparent; border:none; padding:6px 10px; cursor:pointer; color:var(--text-secondary); font-family:inherit;">
         <i class="ti ti-chevron-left" style="font-size:18px;"></i>
@@ -9695,6 +9706,9 @@ function renderWorkout() {
   }
   html += `</div>`;
 
+  // 월 이동 + 통계는 달력 바로 위로 옮긴다 (2026-12-16 — 달력 관련을 한 곳에)
+  const woHead = html.slice(woHeadStart); html = html.slice(0, woHeadStart);
+
   // ⚖️ 체중 기록 카드
   // 이번 달 사진 미리 불러오기 (완료되면 자동으로 다시 그린다)
   if (window._woPhotoMonth !== `${workoutViewYear}-${String(workoutViewMonth + 1).padStart(2, '0')}-`) {
@@ -9708,15 +9722,11 @@ function renderWorkout() {
   // 📸 운동 기록 캡처 (러닝앱 결과 화면)
   html += `
     <input type="file" id="workout-capture-input" accept="image/jpeg,image/png,image/heic,image/webp" multiple style="display:none;" onchange="processWorkoutCapture(this)" />
-    <button onclick="document.getElementById('workout-capture-input').click()" style="width:100%; margin-bottom:12px; padding:11px; border:1.5px dashed var(--text-info); background:rgba(69,110,158,0.05); color:var(--text-info); border-radius:10px; font-size:12px; font-weight:700; cursor:pointer; font-family:inherit;">
-      📸 운동 사진 넣기 <span style="font-weight:500; opacity:0.85;">(사진 + 기록 함께 저장)</span>
-    </button>
-    <button onclick="openHealthSyncGuide()" style="width:100%; margin-bottom:12px; padding:9px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); color:var(--text-secondary); border-radius:10px; font-size:11px; font-weight:700; cursor:pointer; font-family:inherit;">
-      ⌚ 워치 캡처 자동 저장 <span style="font-weight:500; opacity:0.85;">(찍으면 알아서 들어옴)</span>
-    </button>
-    <button onclick="openSyncLog()" style="width:100%; margin-bottom:12px; padding:9px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); color:var(--text-secondary); border-radius:10px; font-size:11px; font-weight:700; cursor:pointer; font-family:inherit;">
-      📜 자동으로 들어온 기록 보기${(settings.syncLog || []).length ? ` (${(settings.syncLog || []).length})` : ''}
-    </button>`;
+    <div style="display:flex; gap:6px; margin-bottom:12px;">
+      <button onclick="document.getElementById('workout-capture-input').click()" style="flex:1; padding:9px 4px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); color:var(--text-info); border-radius:10px; font-size:11.5px; font-weight:700; font-family:inherit; cursor:pointer;">📸 사진 넣기</button>
+      <button onclick="openHealthSyncGuide()" style="flex:1; padding:9px 4px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); color:var(--text-secondary); border-radius:10px; font-size:11.5px; font-weight:700; font-family:inherit; cursor:pointer;">⌚ 워치 연동</button>
+      <button onclick="openSyncLog()" style="flex:1; padding:9px 4px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); color:var(--text-secondary); border-radius:10px; font-size:11.5px; font-weight:700; font-family:inherit; cursor:pointer;">📜 자동 기록${(settings.syncLog || []).length ? ` ${(settings.syncLog || []).length}` : ''}</button>
+    </div>`;
   html += renderInbodyCard();
 
   // 오늘 빠른 체크 (현재 월일 때만)
@@ -9773,7 +9783,7 @@ function renderWorkout() {
   }
 
   // 월간 체크 그리드 — 가로 요일 / 세로 주차 (일반 달력 모양)
-  html += `<div style="font-size:14px; font-weight:600; margin-bottom:8px;">${monthLabels[workoutViewMonth]} 운동 달력</div>`;
+  html += woHead;
   html += `<div class="workout-month">
     <div style="display:flex; gap:6px; margin-bottom:8px;">
       <div style="width:18px;"></div>
@@ -9870,11 +9880,8 @@ function renderWorkout() {
     </div>`;
   }
 
-  // ★ 운동 유튜브 섹션
-  html += `<div style="font-size:14px; font-weight:600; margin: 24px 0 8px; display:flex; align-items:center; gap:6px;">
-    <i class="ti ti-brand-youtube" style="font-size:16px; color:var(--text-danger);"></i>
-    운동 영상 추천
-  </div>`;
+  // ★ 운동 유튜브 섹션 — 접는 묶음으로 (2026-12-16). 검색 중이면 열어 둔다
+  const woVidStart = html.length;
 
   const workoutChannels = userChannels.workout;
 
@@ -9951,6 +9958,9 @@ function renderWorkout() {
   } else {
     html += `<div id="wo-yt-results"></div>`;
   }
+  { const vid = html.slice(woVidStart); html = html.slice(0, woVidStart);
+    if (currentWorkoutYtQuery) { try { localStorage.setItem('fold:wo-video', '1'); } catch (e) {} }
+    html += `<div style="height:12px;"></div>` + foldBox('wo-video', '🎬 운동 영상', vid); }
 
   screen.innerHTML = html;
 
@@ -14006,7 +14016,7 @@ function renderMoney() {
   html += renderCatBudgetCard();
 
   // ★ AI 분석 카드
-  html += renderMoneyAI(variableSpent, projectedTotal);
+  html += foldBox('money-ai', '🤖 AI 가계부 코치', renderMoneyAI(variableSpent, projectedTotal));
 
   // 📥 내역 넣는 두 가지 길 — 지금까지 화면에서 닿을 수가 없었다
   html += `
@@ -24633,6 +24643,7 @@ function renderAsset() {
     <div class="header-actions">
       <button onclick="manualRefreshPrices()" aria-label="새로고침" id="refresh-btn"><i class="ti ti-refresh"></i></button>
       <button onclick="openTossSyncModal()" aria-label="토스증권 동기화"><i class="ti ti-building-bank"></i></button>
+      <button onclick="openMarketAlertModal()" aria-label="환율·금 목표가 알림"><i class="ti ti-bell"></i></button>
       <button onclick="openAssetCoachSettings()" aria-label="AI 자산 코치 설정"><i class="ti ti-target"></i></button>
       <button onclick="openAssetAddModal()" aria-label="추가"><i class="ti ti-plus"></i></button>
     </div>
@@ -24714,6 +24725,7 @@ function renderAsset() {
     if (ma.fx && (ma.fx.above || ma.fx.below)) on.push('환율');
     if (ma.gold && (ma.gold.above || ma.gold.below)) on.push('금');
     const unread = unreadAlerts().length;
+    if (!on.length && !unread) return '';   // 꺼져 있으면 숨김 — 헤더 🔔 로 설정 (2026-12-16)
     return `<div onclick="openMarketAlertModal()" style="display:flex; align-items:center; gap:8px; padding:10px 12px; margin-bottom:14px; border:1px dashed ${on.length ? 'rgba(29,158,117,0.45)' : 'var(--border-tertiary)'}; background:${on.length ? 'rgba(29,158,117,0.06)' : 'var(--bg-secondary)'}; border-radius:10px; cursor:pointer;">
       <span style="font-size:14px;">${on.length ? '🔔' : '🔕'}</span>
       <div style="flex:1; min-width:0;">
@@ -24795,7 +24807,7 @@ function renderAsset() {
   }
 
   // ★ AI 코칭 카드
-  html += renderAICoaching(total, byType);
+  html += foldBox('asset-ai', '🤖 AI 자산 코치 · 미래 시뮬레이션', renderAICoaching(total, byType));
 
   // 🎯 재무 목표는 '목표' 탭으로 옮겼다 (2026-12-11). 여기에는 바로가기 한 줄만
   if ((settings.financialGoals || []).length) html += `<button onclick="openLifePlan('goals')" style="width:100%; display:flex; align-items:center; gap:8px; padding:11px 14px; margin-bottom:12px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); border-radius:12px; font-family:inherit; font-size:12.5px; cursor:pointer; text-align:left; min-height:44px;"><span style="flex:1;">🎯 재무 목표 ${(settings.financialGoals || []).length}개 · 목표 탭에서 보기</span><i class="ti ti-chevron-right" style="color:var(--text-tertiary);"></i></button>`;
@@ -25588,6 +25600,7 @@ function renderAssetTrendCard() {
   const snaps = settings.assetSnapshots || {};
   const keys = Object.keys(snaps).sort();
   if (keys.length < 2) {
+    return '';   // 데이터가 모이기 전 안내 카드는 자리만 차지해서 숨긴다 (2026-12-16). 스냅샷 저장은 그대로
     return `<div style="background:var(--bg-primary); border:0.5px solid var(--border-tertiary); border-radius:14px; padding:16px; margin-bottom:14px; text-align:center; color:var(--text-tertiary); font-size:12px; box-shadow:var(--shadow-card);">
       📈 자산 변화 추이는 <b>2개월 이상</b> 데이터가 모이면 표시됩니다.<br>
       <span style="font-size:11px;">자산 탭 방문 시 월별 저장</span>
