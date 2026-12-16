@@ -40,7 +40,7 @@
 // CORS 헤더를 만들 때 쓰려고 이번 요청의 env 를 잠깐 들고 있는다.
 // ALLOWED_ORIGIN 은 배포마다 고정된 값이라, 요청이 겹쳐도 결과가 달라지지 않는다.
 // 배포가 실제로 반영됐는지 주소창에서 확인하려고 둔다. 코드를 고칠 때마다 올린다.
-const WORKER_VERSION = '2026-12-10.6';
+const WORKER_VERSION = '2026-12-16.1';
 const ROUTE_LIST = ['/push/subscribe', '/push/unsubscribe', '/push/test', '/push/send',
   '/push/plan', '/push/status', '/relay/workout', '/relay/expense', '/relay/ping', '/widget', '/version', '/keys/status', '/keys/issue', '/keys/revoke', '/account/delete', '/widget/todo', '/holidays', '/backup/now', '/backup/list', '/backup/get', '/backup/restore', '/backup/status'];
 
@@ -69,6 +69,8 @@ export default {
       if (url.pathname === '/version') return json({ version: WORKER_VERSION, routes: ROUTE_LIST, relayReady: !!env.FIREBASE_SA });
       if (url.pathname === '/widget' && request.method === 'GET') return await handleWidget(env, url);
       if (url.pathname === '/widget/todo' && request.method === 'POST') return await handleWidgetTodo(request, env, url);
+      if (url.pathname === '/ai/key' && request.method === 'POST') return await handleAIKey(request, env);
+      if (url.pathname === '/ai/status') return await handleAIStatus(request, env);
       if (url.pathname.startsWith('/ai/') && request.method === 'POST') return await handleAI(request, env, url);
       if (url.pathname === '/push/status') return await handleStatus(request, env, url);
     } catch (e) {
@@ -130,11 +132,92 @@ async function bumpAIUsage(env, uid) {
   return { ok: true, used: cur + 1 };
 }
 
-async function handleAI(request, env, url) {
-  if (!env.GEMINI_KEY) {
-    return json({ error: 'Worker 에 GEMINI_KEY 가 없습니다. Secrets 에 추가하고 Deploy 하세요' }, 503);
-  }
+// ===== 🔐 주인의 Gemini 키 보관 (2026-12-16) =====
+//   앱(휴대폰·Firestore)에 있던 키를 [서버로 옮기기] 버튼으로 받아 AES-GCM 으로 암호화해 KV 에 둔다.
+//   암호 열쇠(AI_KEY_SECRET)는 Worker Secret 에만 있다 → KV 만 새도 키는 못 읽는다.
+//   키는 어떤 응답에도 다시 내보내지 않는다 (있다/없다만 알려 준다).
+const AIKEY_KV = 'aikey:owner';
+async function aiCryptoKey(env) {
+  if (!env.AI_KEY_SECRET) throw new Error('서버에 AI_KEY_SECRET 이 없어요');
+  const raw = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(env.AI_KEY_SECRET)));
+  return crypto.subtle.importKey('raw', raw, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+}
+const b64e = (u8) => btoa(String.fromCharCode(...u8));
+const b64d = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+async function saveOwnerAIKey(env, key) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await aiCryptoKey(env), new TextEncoder().encode(key)));
+  await env.PUSH_KV.put(AIKEY_KV, JSON.stringify({ iv: b64e(iv), ct: b64e(ct), at: Date.now() }));
+}
+async function loadOwnerAIKey(env) {
+  if (env.GEMINI_KEY) return env.GEMINI_KEY;
+  const v = await env.PUSH_KV.get(AIKEY_KV, 'json');
+  if (!v || !env.AI_KEY_SECRET) return '';
+  try {
+    const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64d(v.iv) }, await aiCryptoKey(env), b64d(v.ct));
+    return new TextDecoder().decode(pt);
+  } catch (e) { return ''; }
+}
+async function requireOwnerToken(request, env) {
+  let who;
+  try { who = await requireUser(request, env, {}, { tokenOnly: true }); } catch (e) { who = null; }
+  if (!who || who.via !== 'token') return { err: json({ error: '로그인이 확인되지 않았어요. 앱을 껐다 켜주세요' }, 401) };
+  if (!env.MY_UID || who.uid !== env.MY_UID) return { err: json({ error: '주인 계정만 할 수 있어요' }, 403) };
+  return { who };
+}
+async function handleAIKey(request, env) {
+  const { err } = await requireOwnerToken(request, env);
+  if (err) return err;
+  const body = await request.json().catch(() => ({}));
+  if (body.remove === true) { await env.PUSH_KV.delete(AIKEY_KV); return json({ ok: true, removed: true }); }
+  const key = String(body.key || '').trim();
+  if (!/^[A-Za-z0-9_-]{30,64}$/.test(key)) return json({ error: '키 모양이 이상해요' }, 400);
+  await saveOwnerAIKey(env, key);
+  return json({ ok: true, saved: true });
+}
+async function handleAIStatus(request, env) {
+  let who;
+  try { who = await requireUser(request, env, {}, { tokenOnly: true }); } catch (e) { who = null; }
+  if (!who || who.via !== 'token') return json({ error: '로그인이 확인되지 않았어요' }, 401);
+  const owner = !!env.MY_UID && who.uid === env.MY_UID;
+  return json({ owner, serverKey: owner ? !!(await loadOwnerAIKey(env)) : false, fallback: !!env.AI, guest: env.GUEST_AI === 'on' });
+}
 
+// ===== 🛟 Gemini 가 안 될 때 Cloudflare Workers AI 로 대신 (무료 하루 한도, 학습 사용 없음) =====
+//   Gemini 요청 모양을 Workers AI 메시지로 바꾸고, 답은 다시 Gemini 모양으로 감싸서 앱이 똑같이 읽게 한다.
+//   검색(google_search) 같은 Gemini 전용 기능은 대신할 수 없다 — 그때는 글로만 답한다.
+const CF_MODEL = '@cf/meta/llama-4-scout-17b-16e-instruct';
+function geminiToMessages(g) {
+  const msgs = [];
+  const sys = g && (g.systemInstruction || g.system_instruction);
+  const sysText = sys && (sys.parts || []).map((p) => p.text || '').join('\n');
+  const wantJson = g && g.generationConfig && /json/i.test(String(g.generationConfig.responseMimeType || g.generationConfig.response_mime_type || ''));
+  const sysAll = [sysText, '답은 한국어로 해.', wantJson ? '설명 없이 JSON 만 출력해.' : ''].filter(Boolean).join('\n');
+  msgs.push({ role: 'system', content: sysAll });
+  for (const c of (g && g.contents) || []) {
+    const parts = [];
+    for (const p of c.parts || []) {
+      if (p.text) parts.push({ type: 'text', text: String(p.text) });
+      const d = p.inline_data || p.inlineData;
+      if (d && d.data) parts.push({ type: 'image_url', image_url: { url: 'data:' + (d.mime_type || d.mimeType || 'image/jpeg') + ';base64,' + d.data } });
+    }
+    if (parts.length) msgs.push({ role: c.role === 'model' ? 'assistant' : 'user', content: parts.length === 1 && parts[0].type === 'text' ? parts[0].text : parts });
+  }
+  return { msgs, wantJson };
+}
+async function cloudflareFallback(env, bodyText) {
+  if (!env.AI) return null;
+  let g; try { g = JSON.parse(bodyText); } catch (e) { return null; }
+  const { msgs, wantJson } = geminiToMessages(g);
+  let out;
+  try { out = await env.AI.run(CF_MODEL, { messages: msgs, max_tokens: 2048 }); } catch (e) { console.log('대체 AI 실패:', String(e && e.message || e).slice(0, 160)); return null; }
+  let text = typeof out?.response === 'string' ? out.response : (out?.response ? JSON.stringify(out.response) : '');
+  if (wantJson) text = text.replace(/^\s*```(?:json)?\s*/i, '').replace(/\s*```\s*$/, '');
+  if (!text) return null;
+  return { candidates: [{ content: { role: 'model', parts: [{ text }] }, finishReason: 'STOP' }], fallback: 'cloudflare' };
+}
+
+async function handleAI(request, env, url) {
   const model = decodeURIComponent(url.pathname.slice('/ai/'.length));
   if (!AI_ALLOWED_MODELS.includes(model)) return json({ error: '허용되지 않은 모델입니다' }, 400);
 
@@ -144,8 +227,9 @@ async function handleAI(request, env, url) {
   if (!who || who.via !== 'token') return json({ error: '로그인이 확인되지 않았어요. 앱을 껐다 켜주세요' }, 401);
   const uid = who.uid;
 
-  // 주인은 무제한, 손님은 하루 상한
+  // 주인은 무제한, 손님은 하루 상한 — 손님 사용은 기본 꺼짐 (공개 전 요금·한도 구조를 정한 뒤 GUEST_AI=on)
   const isOwner = !!env.MY_UID && uid === env.MY_UID;
+  if (!isOwner && env.GUEST_AI !== 'on') return json({ error: '지금은 앱 주인 계정만 서버 AI를 쓸 수 있어요. 설정에서 내 AI 키를 넣으면 쓸 수 있어요' }, 403);
   // 손님은 이메일 인증을 마쳐야 한다 — 계정을 여러 개 만들어 상한을 피하지 못하게
   if (!isOwner && !who.emailVerified) return json({ error: '이메일 인증을 마친 뒤 쓸 수 있어요' }, 403);
   if (!isOwner) {
@@ -161,16 +245,28 @@ async function handleAI(request, env, url) {
   const body = await request.text();
   if (body.length > 4 * 1024 * 1024) return json({ error: '요청이 너무 큽니다' }, 413);
 
-  const res = await fetch(
-    'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model)
-      + ':generateContent?key=' + env.GEMINI_KEY,
-    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body }
-  );
+  const gkey = await loadOwnerAIKey(env);
+  let res = null, text = '';
+  if (gkey) {
+    try {
+      res = await fetch(
+        'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent',
+        { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': gkey }, body }
+      );
+      text = await res.text();
+    } catch (e) { res = null; }
+  }
+  // Gemini 가 없거나 실패(한도·장애·키 문제)면 Cloudflare 무료 AI 로 대신한다
+  if (!res || !res.ok) {
+    const fb = await cloudflareFallback(env, body);
+    if (fb) return json(fb, 200);
+    if (!res) return json({ error: 'AI 를 지금 쓸 수 없어요 (서버에 키가 없고 대체 AI 도 실패)' }, 503);
+  }
 
   // 구글 응답을 그대로 돌려준다 — 앱은 직접 부를 때와 똑같이 처리하면 된다
-  return new Response(await res.text(), {
+  return new Response(text, {
     status: res.status,
-    headers: { ...cors(env), 'Content-Type': 'application/json' },
+    headers: { ...cors(env), 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
   });
 }
 

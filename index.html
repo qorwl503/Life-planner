@@ -2466,7 +2466,9 @@ function appServerUrl() {
 //    남의 가계부·자산·사진이 그 서버를 지나간다. 유료 구조를 갖추기 전에는 켜지 않는다.
 //    켜려면 (a) 아래 DEFAULT_AI_SERVER 를 채우고 (b) Worker 에 GEMINI_KEY 를 넣으면 된다.
 //    그때는 Worker 쪽 인증도 앱 열쇠가 아니라 로그인 토큰 검증으로 바꿔야 한다.
-const DEFAULT_AI_SERVER = '';
+// 2026-12-16: 주인 계정은 알림 서버를 거쳐 쓴다 (키는 서버 금고, Gemini 실패 시 Cloudflare 무료 AI 로 대신).
+//   손님은 서버가 막는다 (GUEST_AI=on 일 때만 열림) — 공개 전 요금·한도 구조를 정한 뒤 연다.
+const DEFAULT_AI_SERVER = 'https://myplanner-push.qorwl503.workers.dev';
 
 function hasOwnAIKey() {
   return !!window.GEMINI_API_KEY;
@@ -2481,7 +2483,55 @@ function aiServerUrl() {
 
 // 중계 AI 를 쓸 수 있는 상태인가 (주소를 직접 넣은 사람만 해당)
 function sharedAIReady() {
-  return !!aiServerUrl() && !!(settings.uploadKey || '');
+  const st = window._aiSrv;
+  return !!aiServerUrl() && !!st && (st.owner || st.guest) && (st.serverKey || st.fallback);
+}
+
+// 서버 AI 상태 (주인인지, 서버 금고에 키가 있는지, 대체 AI 가 있는지). 키 값은 절대 받지 않는다.
+async function refreshAIServerStatus() {
+  try {
+    const r = await fetch(aiServerUrl() + '/ai/status', { headers: await pushAuthHeaders(), cache: 'no-store' });
+    const had = sharedAIReady();
+    window._aiSrv = r.ok ? await r.json() : null;
+    if (!had && sharedAIReady() && typeof render === 'function') render();   // 서버 AI 가 막 준비됐으면 AI 카드를 다시 그린다
+  } catch (e) { window._aiSrv = null; }
+  return window._aiSrv;
+}
+// aiRequest 는 기다릴 수 없어 최근 토큰을 쓴다 → 40분마다 미리 새로 받아 둔다
+setInterval(() => { if (window._fb && window._fb.auth && window._fb.auth.currentUser) pushAuthHeaders().catch(() => {}); }, 40 * 60000);
+
+// 🔐 이 기기·동기화 데이터에 있는 Gemini 키를 서버 금고로 옮긴다 (주인만). 옮긴 뒤 여기 있던 키는 지운다.
+async function moveAIKeyToServer() {
+  const key = window.GEMINI_API_KEY;
+  if (!key) { showToast('옮길 키가 없어요'); return; }
+  if (!confirm('Gemini 키를 서버 금고로 옮길까요?\n옮긴 뒤 이 기기와 동기화 데이터에 있던 키는 지워지고, AI 기능은 서버를 거쳐 그대로 돼요.')) return;
+  try {
+    const r = await fetch(aiServerUrl() + '/ai/key', { method: 'POST', headers: await pushAuthHeaders(), body: JSON.stringify({ key }) });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || !d.ok) { showToast('옮기지 못했어요: ' + (d.error || r.status)); return; }
+    const st = await refreshAIServerStatus();
+    if (!st || !st.serverKey) { showToast('서버 확인이 안 돼서 이 기기 키는 그대로 뒀어요'); return; }
+    localStorage.removeItem('gemini_api_key');
+    window.GEMINI_API_KEY = null;
+    if (currentUser) {
+      const { db, doc, setDoc } = window._fb;
+      await setDoc(doc(db, 'users', currentUser.uid, 'config', 'ai'), { geminiKey: null, movedToServer: true, updatedAt: new Date().toISOString() }).catch(() => {});
+    }
+    Object.keys(aiCache).forEach(k => delete aiCache[k]);
+    showToast('🔐 키를 서버 금고로 옮겼어요. 이 기기·동기화 데이터에서는 지웠어요');
+    closeModal();
+    render();
+  } catch (e) { showToast('옮기지 못했어요: ' + e.message); }
+}
+async function removeServerAIKey() {
+  if (!confirm('서버 금고의 Gemini 키를 지울까요? 지우면 Cloudflare 무료 AI만 쓰게 돼요.')) return;
+  try {
+    const r = await fetch(aiServerUrl() + '/ai/key', { method: 'POST', headers: await pushAuthHeaders(), body: JSON.stringify({ remove: true }) });
+    if (!r.ok) { showToast('지우지 못했어요'); return; }
+    await refreshAIServerStatus();
+    showToast('서버 키를 지웠어요');
+    closeModal();
+  } catch (e) { showToast('지우지 못했어요: ' + e.message); }
 }
 
 // AI 기능을 쓸 수 있나 — 화면마다 하던 `!window.GEMINI_API_KEY` 검사를 이걸로 바꾼다
@@ -31420,6 +31470,7 @@ function formatMoney(v) {
 // 자산 배분 수정 모달
 // AI API 키 입력 모달
 function openAIKeyModal() {
+  if (!window._aiSrv && !window._aiSrvAsked) { window._aiSrvAsked = true; refreshAIServerStatus().then(st => { if (st && st.owner && modal.classList.contains('show')) openAIKeyModal(); }); }
   const currentKey = window.GEMINI_API_KEY || '';
   const maskedKey = currentKey ? currentKey.substring(0, 10) + '••••••••' + currentKey.substring(currentKey.length - 4) : '';
 
@@ -31438,10 +31489,19 @@ function openAIKeyModal() {
           <span style="font-size:11px; font-weight:600;">Gemini AI 설정</span>
         </div>
         <div style="font-size:12px; line-height:1.6; opacity:0.9;">
-          AI 시장 브리핑, 자산 분석, 뉴스 요약 기능을 사용하려면 본인의 Gemini API 키가 필요해요.
-          키는 본인 기기에만 저장되고, 다른 곳으로 보내지 않아요.
+          AI 시장 브리핑, 자산 분석, 뉴스 요약, 영수증 읽기에 Gemini를 써요.
+          무료 Gemini는 보낸 내용을 구글이 서비스 개선(학습)에 쓸 수 있어요. 그래서 분석에 꼭 필요한 정보만 보내요.
         </div>
       </div>
+
+      ${window._aiSrv && window._aiSrv.owner ? `
+        <div style="padding:12px; border-radius:var(--radius-md); background:var(--bg-secondary); margin-bottom:14px; font-size:12px; line-height:1.7;">
+          <b>🔐 서버 금고</b>: ${window._aiSrv.serverKey ? 'Gemini 키 보관 중 (앱에는 키가 없어요)' : '키 없음'}<br>
+          <b>🛟 대체 AI</b>: ${window._aiSrv.fallback ? 'Gemini가 안 되면 Cloudflare 무료 AI로 자동 전환 (학습 사용 없음)' : '꺼짐'}
+          ${currentKey ? `<button onclick="moveAIKeyToServer()" style="display:block; width:100%; margin-top:10px; padding:11px; border:none; border-radius:var(--radius-md); background:var(--accent-tab, #6B5B96); color:#fff; font-size:13px; font-weight:600;">🔐 이 키를 서버 금고로 옮기기 (권장)</button>` : ''}
+          ${window._aiSrv.serverKey ? `<button onclick="removeServerAIKey()" style="display:block; width:100%; margin-top:8px; padding:9px; border:none; border-radius:var(--radius-md); background:var(--bg-danger); color:var(--text-danger); font-size:12px;">서버 금고 키 지우기</button>` : ''}
+        </div>
+      ` : ''}
 
       ${!currentKey ? `
         <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" style="display:block; text-align:center; padding:13px; background:var(--accent-tab, #6B5B96); color:#fff; border-radius:11px; font-size:13px; font-weight:800; text-decoration:none; margin-bottom:8px;">
@@ -35994,6 +36054,10 @@ function initAuth() {
             window.GEMINI_API_KEY = aiData.geminiKey;
             localStorage.setItem('gemini_api_key', aiData.geminiKey);
             console.log('✅ AI 키 Firebase에서 복원');
+          } else if (aiData.movedToServer) {
+            // 다른 기기에서 키를 서버 금고로 옮겼다 → 이 기기에 남은 키도 지운다
+            localStorage.removeItem('gemini_api_key');
+            window.GEMINI_API_KEY = null;
           }
         }
       } catch (e) {
@@ -36002,6 +36066,7 @@ function initAuth() {
 
       startApp();
       setTimeout(refreshRescueBadge, 1500);
+      setTimeout(() => { refreshAIServerStatus(); }, 2000);
       // 서버 자동 백업 상태 — 하루 한 번 (알림에서 #backup 으로 열면 바로 목록)
       setTimeout(() => {
         if (location.hash === '#backup') { try { history.replaceState(null, '', location.pathname); } catch (e) {} openServerBackups(); }

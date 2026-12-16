@@ -10,3 +10,7 @@ id = "0720baede35c4ee99577fa2db7c5f378"
 [vars]
 FIREBASE_PROJECT_ID = "myplanner-staging"
 STAGE = "staging"
+
+# Gemini 가 안 될 때 대신 쓰는 Cloudflare 무료 AI (하루 무료 한도 안에서만, 넘으면 그날만 멈춤)
+[ai]
+binding = "AI"
