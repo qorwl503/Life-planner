@@ -206,6 +206,9 @@ async function approvalReason(env, ctx, tool, args) {
   if (tool === 'add_expense' && over > 0 && Math.round(Number(args.amount)) >= over) {
     return `${over.toLocaleString('ko-KR')}원 이상 ${args.kind === 'income' ? '입금' : '지출'}`;
   }
+  if ((tool === 'update_expense' || tool === 'delete_expense') && over > 0 && Number(args._amt) >= over) {
+    return `${over.toLocaleString('ko-KR')}원 이상 가계부 ${tool === 'delete_expense' ? '삭제' : '수정'}`;
+  }
   if (tool === 'propose_life_changes') return '인생 계획은 항상 직접 확인';
   const burst = Number(cfg.burstMax) || BURST_MAX_DEFAULT;
   const n = await recentChangeCount(env, ctx.token, ctx.uid, Date.now() - 5 * 60 * 1000);
@@ -350,6 +353,64 @@ async function writeChange(env, ctx, tool, args, needMasks, build, opts = {}) {
   return { error: '다른 기기에서 계속 저장 중이라 지금은 넣지 못했어요. 잠시 뒤 다시 해 주세요' };
 }
 
+// 💸 가계부 수정·삭제 — 자산(매수 묶음)과 이어진 기록, 이체 기록은 앱에서만 고친다 (연결이 깨지지 않게)
+function expLock(e) {
+  if (!e) return '';
+  if (e.linkedLotId || e.linkedAssetId || e.linkedAssetName) return '자산과 연결된 기록';
+  if (e.type === 'transfer') return '이체 기록';
+  return '';
+}
+const expLine = (e) => `${e.dateKey} ${e.cat || '기타'} ${(Number(e.amt) || 0).toLocaleString('ko-KR')}원${e.memo ? ' (' + str(e.memo, 20) + ')' : ''}`;
+async function editExpense(env, ctx, name, a) {
+  const id = str(a.id != null ? a.id : a.expense_id, 40);
+  if (!id) throw new Error('id 가 필요해요 (get_month_spending 의 항목 id)');
+  const del = name === 'delete_expense';
+  // 승인 기준(큰 금액)을 알려고 먼저 한 번 읽는다
+  const pre = await fsGet(env, ctx.token, ctx.uid, [fpath('budget', 'expenses')]);
+  const row0 = (((pre.data.budget || {}).expenses) || []).find((e) => e && String(e.id) === id);
+  if (!row0) return { error: '그 가계부 기록을 찾지 못했어요 (id 확인 — get_month_spending include_items=true)' };
+  const lock = expLock(row0);
+  if (lock) return { error: `${lock}이라 여기서는 ${del ? '지울' : '고칠'} 수 없어요. 앱 가계부에서 직접 해 주세요` };
+  const newAmt = a.amount !== undefined ? Math.round(Number(a.amount)) : Number(row0.amt) || 0;
+  let before = null;
+  return writeChange(env, ctx, name, { ...a, _amt: Math.max(newAmt, Number(row0.amt) || 0) }, [fpath('budget', 'expenses')], (data) => {
+    const ex = ((data.budget && data.budget.expenses) || []);
+    const i = ex.findIndex((e) => e && String(e.id) === id);
+    if (i < 0) return { error: '그 사이 이 기록이 지워졌어요' };
+    before = JSON.parse(JSON.stringify(ex[i]));
+    if (expLock(before)) return { error: '앱 가계부에서 직접 해 주세요 (연결된 기록)' };
+    const next = ex.slice();
+    if (del) {
+      next.splice(i, 1);
+      return { fields: { budget: { expenses: next } }, mask: [fpath('budget', 'expenses')], summary: `가계부 삭제: ${expLine(before)}`,
+        target: { kind: 'expense_edit', op: 'delete', id }, before, after: null, result: { deleted: id } };
+    }
+    const e = JSON.parse(JSON.stringify(before));
+    const what = [];
+    if (a.amount !== undefined) { if (!(newAmt > 0 && newAmt < 100000000)) return { error: '금액이 이상해요' }; if (newAmt !== Number(e.amt)) { e.amt = newAmt; what.push('금액'); } }
+    if (a.category !== undefined) { if (!EXP_CATS.includes(a.category)) return { error: '없는 분류예요' }; if (a.category !== e.cat) { e.cat = a.category; what.push('분류'); } }
+    if (a.date !== undefined) {
+      if (!DATE_RE.test(String(a.date))) return { error: '날짜 형식은 YYYY-MM-DD' };
+      if (a.date !== e.dateKey) { e.dateKey = a.date; if (e.date !== undefined) e.date = Number(a.date.slice(8, 10)); what.push('날짜'); }
+    }
+    if (a.memo !== undefined) { const m = str(a.memo, 60); if (m !== (e.memo || '')) { e.memo = m; what.push('메모'); } }
+    if (a.kind !== undefined) { const k = a.kind === 'income' ? 'income' : 'expense'; if (k !== (e.type === 'income' ? 'income' : 'expense')) { e.type = k; what.push(k === 'income' ? '입금으로' : '지출로'); } }
+    if (!what.length) return { noop: true, summary: '바꿀 내용이 없어요 (이미 그 값이에요)' };
+    e.editedBy = 'ai'; e.editedAt = Date.now();
+    next[i] = e;
+    return { fields: { budget: { expenses: next } }, mask: [fpath('budget', 'expenses')], summary: `가계부 수정(${what.join('·')}): ${expLine(before)} → ${expLine(e)}`,
+      target: { kind: 'expense_edit', op: 'update', id }, before, after: e,
+      result: { id, date: e.dateKey, amount: e.amt, category: e.cat, kind: e.type === 'income' ? 'income' : 'expense', memo: e.memo || undefined } };
+  }, {
+    // 그 사이 다른 기기에서 이 기록이 바뀌었으면 덮어쓰지 않고 멈춘다
+    onConflictAbort: (data) => {
+      const cur = (((data.budget || {}).expenses) || []).find((e) => e && String(e.id) === id);
+      if (!cur) return '그 사이 이 기록이 지워졌어요';
+      return before && JSON.stringify(cur) !== JSON.stringify(before) ? '그 사이 다른 기기에서 이 기록이 바뀌어서 멈췄어요. 다시 확인해 주세요' : '';
+    },
+  });
+}
+
 // ───────────────────────── 도구 ─────────────────────────
 const TODO_CATS = ['업무', '미팅·약속', '서류·관공서', '식비', '마트·생필품', '집·관리비', '차량', '쇼핑·의류', '병원·약', '미용', '운동', '공부·도서', '문화·취미', '여행', '가족·자녀', '친구·연락', '데이트', '반려동물', '선물·경조사', '금융·투자', '기타'];
 const EXP_CATS = ['식비', '카페·간식', '배달', '술·모임', '마트·생필품', '집·관리비', '통신·구독', '교통', '차량', '쇼핑·의류', '병원·약', '미용', '운동', '공부·도서', '문화·취미', '여행', '가족·자녀', '데이트', '반려동물', '선물·경조사', '금융·투자', '기타'];
@@ -429,7 +490,7 @@ async function syncAlarm(env, uid, before, after) {
 const TOOLS_READ = [
   { name: 'get_todos', description: 'MyPlanner 할 일·일정 조회. 기간(from~to, YYYY-MM-DD, 최대 31일)을 주면 그 기간, 없으면 오늘.',
     inputSchema: { type: 'object', properties: { from: { type: 'string' }, to: { type: 'string' }, include_done: { type: 'boolean' } } } },
-  { name: 'get_month_spending', description: '한 달 지출 합계와 분류별 합계. include_items=true 이면 최근 항목 최대 30건(메모 일부)도 준다.',
+  { name: 'get_month_spending', description: '한 달 지출 합계와 분류별 합계. include_items=true 이면 최근 항목 최대 30건(메모 일부)도 준다. 항목마다 id 가 있어 update_expense·delete_expense 에 쓴다.',
     inputSchema: { type: 'object', properties: { month: { type: 'string', description: 'YYYY-MM, 없으면 이번 달' }, include_items: { type: 'boolean' } } } },
   { name: 'get_workouts', description: '운동 기록 조회 (기간 최대 31일, 없으면 최근 7일).',
     inputSchema: { type: 'object', properties: { from: { type: 'string' }, to: { type: 'string' } } } },
@@ -452,6 +513,12 @@ const TOOLS_WRITE = [
   { name: 'add_expense', description: '가계부 1건 추가 (지출 또는 입금). 사용자가 직접 요청했을 때만.', annotations: W,
     inputSchema: { type: 'object', required: ['amount', 'category'], properties: { amount: { type: 'number' }, category: { type: 'string', enum: EXP_CATS },
       memo: { type: 'string' }, date: { type: 'string' }, kind: { type: 'string', enum: ['expense', 'income'] }, allow_duplicate: { type: 'boolean' } } } },
+  { name: 'update_expense', description: '가계부 1건 수정 (사용자가 직접 요청했을 때만). id 는 get_month_spending(include_items=true) 의 항목 id. 바꿀 값만 넣는다. 앱에 알림이 뜨고 앱에서 되돌릴 수 있다.', annotations: W,
+    inputSchema: { type: 'object', required: ['id'], properties: { id: { type: 'string' }, amount: { type: 'number' }, category: { type: 'string', enum: EXP_CATS },
+      date: { type: 'string', description: 'YYYY-MM-DD' }, memo: { type: 'string' }, kind: { type: 'string', enum: ['expense', 'income'] } } } },
+  { name: 'delete_expense', description: '가계부 1건 삭제 (사용자가 직접 요청했을 때만). id 는 get_month_spending(include_items=true) 의 항목 id. 지우기 전에 어떤 기록인지 사용자에게 확인. 앱에서 되돌릴 수 있다.',
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+    inputSchema: { type: 'object', required: ['id'], properties: { id: { type: 'string' } } } },
   { name: 'add_workout', description: '운동 1건 기록 (종목·분, 선택: 칼로리·거리).', annotations: W,
     inputSchema: { type: 'object', required: ['sport', 'minutes'], properties: { sport: { type: 'string' }, minutes: { type: 'number' }, kcal: { type: 'number' },
       distance: { type: 'number' }, unit: { type: 'string', enum: ['km', 'm'] }, date: { type: 'string' }, allow_duplicate: { type: 'boolean' } } } },
@@ -568,7 +635,8 @@ async function callTool(env, ctx, name, a) {
     const out = { month, spent: spend.reduce((s, e) => s + (Number(e.amt) || 0), 0), income_recorded: income.reduce((s, e) => s + (Number(e.amt) || 0), 0),
       count: spend.length, by_category: Object.entries(byCat).sort((x, y) => y[1] - x[1]).map(([category, amount]) => ({ category, amount })) };
     if (a.include_items) out.items = rows.slice().sort((x, y) => String(y.dateKey).localeCompare(String(x.dateKey))).slice(0, 30)
-      .map((e) => ({ date: e.dateKey, amount: Number(e.amt) || 0, category: e.cat, kind: e.type === 'income' ? 'income' : 'expense', memo: str(e.memo, 30) }));
+      .map((e) => ({ id: String(e.id), date: e.dateKey, amount: Number(e.amt) || 0, category: e.cat, kind: e.type === 'income' ? 'income' : e.type === 'transfer' ? 'transfer' : 'expense',
+        memo: str(e.memo, 30), locked: expLock(e) || undefined }));
     return out;
   }
   if (name === 'get_workouts') {
@@ -685,6 +753,7 @@ async function callTool(env, ctx, name, a) {
       target: { kind: 'expense', id: String(row.id) }, after: row, result: { date, amount: amt, category: row.cat, kind: row.type },
     }), { dedupe: true });
   }
+  if (name === 'update_expense' || name === 'delete_expense') return editExpense(env, ctx, name, a);
   if (name === 'add_workout') {
     const minutes = Math.round(Number(a.minutes));
     if (!(minutes > 0 && minutes <= 600)) throw new Error('운동 시간이 이상해요 (1~600분)');
