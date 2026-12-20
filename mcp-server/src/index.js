@@ -209,6 +209,7 @@ async function approvalReason(env, ctx, tool, args) {
   if ((tool === 'update_expense' || tool === 'delete_expense') && over > 0 && Number(args._amt) >= over) {
     return `${over.toLocaleString('ko-KR')}원 이상 가계부 ${tool === 'delete_expense' ? '삭제' : '수정'}`;
   }
+  if (tool === 'update_asset' && over > 0 && Number(args._amt) >= over) return `잔액 ${over.toLocaleString('ko-KR')}원 이상 변경`;
   if (tool === 'propose_life_changes') return '인생 계획은 항상 직접 확인';
   const burst = Number(cfg.burstMax) || BURST_MAX_DEFAULT;
   const n = await recentChangeCount(env, ctx.token, ctx.uid, Date.now() - 5 * 60 * 1000);
@@ -411,6 +412,146 @@ async function editExpense(env, ctx, name, a) {
   });
 }
 
+// 📈 자산 — 보기 + 이름·메모·납입형 잔액만 고치기. 수량·평단(=매수·매도)과 자동매수는 손대지 않는다
+const DEPOSIT_TYPES = ['청약', '예적금', '현금', '부동산', '퇴직금'];
+function assetBrief(x) {
+  const dep = DEPOSIT_TYPES.includes(x.type);
+  const qty = Number(x.qty) || (dep ? 1 : 0), price = Number(x.price) || 0;
+  let value = 0, src = '';
+  if (dep) { value = qty * price; src = '잔액'; }
+  else if (x.brokerSnapshot && Number(x.brokerSnapshot.krwValue) > 0) { value = Number(x.brokerSnapshot.krwValue); src = '증권사 동기화 값'; }
+  else if (x.ocrSnapshot && Number(x.ocrSnapshot.evalAmount) > 0) { value = Number(x.ocrSnapshot.evalAmount); src = '캡처 평가금액'; }
+  else if (Number(x.evalAmount) > 0) { value = Number(x.evalAmount); src = '평가금액'; }
+  else if (qty && price && (!x.priceCurrency || x.priceCurrency === 'KRW')) { value = qty * price; src = '수량×평단(시세 아님)'; }
+  return { id: String(x.id), name: x.name, type: x.type, ticker: x.ticker || undefined, memo: x.note ? str(x.note, 40) : undefined,
+    ...(dep ? { balance: Math.round(qty * price), maturity: x.maturity || undefined, rate: x.rate || undefined }
+      : { qty, avg_price: price || undefined, currency: x.priceCurrency || undefined }),
+    recorded_value: Math.round(value) || undefined, value_source: src || undefined, buy_records: Array.isArray(x.lots) ? x.lots.length : 0,
+    editable: dep ? (Array.isArray(x.lots) && x.lots.length ? '이름·메모·만기·금리 (납입 기록이 있어 잔액은 앱에서)' : '이름·메모·잔액·만기·금리') : '이름·메모만 (수량·평단 변경 불가)' };
+}
+async function assetTool(env, ctx, name, a) {
+  const { token, uid } = ctx;
+  if (name === 'get_assets') {
+    const { data } = await fsGet(env, token, uid, ['assets', fpath('settings', 'assetSnapshots')]);
+    const list = (Array.isArray(data.assets) ? data.assets : []).filter((x) => x && x.id != null).map(assetBrief);
+    const snaps = (data.settings && data.settings.assetSnapshots) || {};
+    const last = Object.keys(snaps).sort().pop();
+    const sn = last ? snaps[last] : null;
+    return { count: list.length, assets: list.slice(0, 80),
+      last_snapshot: sn ? { month: last, total: sn.total, debt: sn.debt, net: sn.net, by_type: sn.byType, saved: sn.date } : undefined,
+      note: '금액은 원. 실시간 시세가 아니라 앱이 마지막으로 저장한 값. 매수·매도·자동매수는 이 연결로 할 수 없음' };
+  }
+  const id = str(a.id, 40);
+  if (!id) throw new Error('id 가 필요해요 (get_assets 의 id)');
+  for (const k of ['qty', 'quantity', 'avg_price', 'price', 'lots', 'buy', 'sell', 'auto_buy']) if (a[k] !== undefined) return { error: '수량·평단·매수·매도는 바꿀 수 없어요 (매수 금지). 앱에서 직접 해 주세요' };
+  const pre = await fsGet(env, token, uid, ['assets']);
+  const x0 = (Array.isArray(pre.data.assets) ? pre.data.assets : []).find((x) => x && String(x.id) === id);
+  if (!x0) return { error: '그 자산을 찾지 못했어요 (id 확인 — get_assets)' };
+  const dep = DEPOSIT_TYPES.includes(x0.type);
+  if (a.balance !== undefined) {
+    if (!dep) return { error: '잔액은 예적금·현금·청약·부동산·퇴직금만 바꿀 수 있어요. 주식 등의 수량·평단은 앱에서 직접 해 주세요' };
+    if (Array.isArray(x0.lots) && x0.lots.length) return { error: '납입 기록이 있는 자산이라 잔액이 어긋나지 않게 앱에서 직접 바꿔 주세요' };
+  }
+  if ((a.maturity !== undefined || a.rate !== undefined) && !dep) return { error: '만기일·금리는 예적금 같은 납입형 자산만 있어요' };
+  const oldBal = Math.round((Number(x0.qty) || 1) * (Number(x0.price) || 0));
+  const newBal = a.balance !== undefined ? Math.round(Number(a.balance)) : oldBal;
+  let before = null;
+  return writeChange(env, ctx, name, { ...a, _amt: Math.abs(newBal - oldBal) }, ['assets'], (data) => {
+    const list = Array.isArray(data.assets) ? data.assets.slice() : [];
+    const i = list.findIndex((x) => x && String(x.id) === id);
+    if (i < 0) return { error: '그 사이 이 자산이 지워졌어요' };
+    before = JSON.parse(JSON.stringify(list[i]));
+    const x = JSON.parse(JSON.stringify(list[i]));
+    const what = [];
+    if (a.name !== undefined) { const v = str(a.name, 30); if (!v) return { error: '이름이 비어 있어요' }; if (v !== x.name) { x.name = v; what.push('이름'); } }
+    if (a.memo !== undefined) { const v = str(a.memo, 60); if (v !== (x.note || '')) { x.note = v; what.push('메모'); } }
+    if (a.balance !== undefined) {
+      if (!(newBal >= 0 && newBal < 100000000000)) return { error: '잔액이 이상해요' };
+      if (newBal !== oldBal) { x.qty = 1; x.price = newBal; what.push('잔액'); }
+    }
+    if (a.maturity !== undefined) { if (a.maturity && !DATE_RE.test(String(a.maturity))) return { error: '만기일 형식은 YYYY-MM-DD' }; if ((a.maturity || '') !== (x.maturity || '')) { if (a.maturity) x.maturity = a.maturity; else delete x.maturity; what.push('만기일'); } }
+    if (a.rate !== undefined) { const r = Number(a.rate); if (!(r >= 0 && r <= 30)) return { error: '금리는 0~30%' }; if (r !== Number(x.rate || 0)) { x.rate = r; what.push('금리'); } }
+    if (!what.length) return { noop: true, summary: '바꿀 내용이 없어요 (이미 그 값이에요)' };
+    x.editedBy = 'ai'; x.editedAt = Date.now();
+    list[i] = x;
+    const bal = what.includes('잔액') ? ` ${oldBal.toLocaleString('ko-KR')}원 → ${newBal.toLocaleString('ko-KR')}원` : '';
+    return { fields: { assets: list }, mask: ['assets'], summary: `자산 수정(${what.join('·')}): ${x.name}${bal}`, target: { kind: 'asset', id }, before, after: x, result: assetBrief(x) };
+  }, {
+    onConflictAbort: (data) => {
+      const cur = (Array.isArray(data.assets) ? data.assets : []).find((x) => x && String(x.id) === id);
+      if (!cur) return '그 사이 이 자산이 지워졌어요';
+      return before && JSON.stringify(cur) !== JSON.stringify(before) ? '그 사이 앱에서 이 자산이 바뀌어서 멈췄어요. 다시 확인해 주세요' : '';
+    },
+  });
+}
+
+// 🗑 삭제 — 할 일·운동·수면·목표. 모두 지우기 전 값을 남겨 앱에서 되돌릴 수 있다
+async function deleteTool(env, ctx, name, a) {
+  if (name === 'delete_todo') {
+    const id = str(a.todo_id, 40);
+    let before = null;
+    return writeChange(env, ctx, name, a, ['todos'], (data) => {
+      const todos = data.todos || [];
+      const i = findTodo(todos, id);
+      if (i < 0) return { error: '그 할 일을 찾지 못했어요 (id 확인)' };
+      before = JSON.parse(JSON.stringify(todos[i]));
+      const next = todos.slice(); next.splice(i, 1);
+      const rep = repeatText(before);
+      return { fields: { todos: next }, mask: ['todos'], summary: `할 일 삭제: ${before.title}${rep ? ' (' + rep + ' 반복 전체)' : before.dateKey ? ' (' + before.dateKey + ')' : ''}`,
+        target: { kind: 'todo_del', id }, before, after: null, result: { deleted: id } };
+    }, { onConflictAbort: (data) => { const i = findTodo(data.todos || [], id); return i < 0 ? '그 사이 이미 지워졌어요' : (before && JSON.stringify(data.todos[i]) !== JSON.stringify(before) ? '그 사이 이 할 일이 바뀌어서 멈췄어요. 다시 확인해 주세요' : ''); } });
+  }
+  if (name === 'delete_workout') {
+    if (!DATE_RE.test(String(a.date || ''))) throw new Error('날짜 형식은 YYYY-MM-DD');
+    const date = a.date;
+    const path = fpath('workoutLog', date);
+    return writeChange(env, ctx, name, a, [path], (data) => {
+      const old = (data.workoutLog && data.workoutLog[date]) || null;
+      if (!old) return { error: '그날 운동 기록이 없어요' };
+      const log = JSON.parse(JSON.stringify(old));
+      if (!Array.isArray(log.sessions)) log.sessions = (Number(log.minutes) > 0 || Number(log.kcal) > 0) ? [{ sport: str(log.note, 20) || '운동', minutes: Number(log.minutes) || 0, kcal: Number(log.kcal) || 0, at: 0 }] : [];
+      let gone;
+      if (a.index !== undefined && a.index !== null) {
+        const k = Number(a.index);
+        if (!(Number.isInteger(k) && k >= 0 && k < log.sessions.length)) return { error: `그날 운동은 ${log.sessions.length}건이에요 (index 0~${log.sessions.length - 1})` };
+        gone = log.sessions.splice(k, 1);
+      } else {
+        if (!log.sessions.length && !log.done) return { noop: true, summary: '지울 운동 기록이 없어요' };
+        gone = log.sessions; log.sessions = [];
+      }
+      log.minutes = log.sessions.reduce((x, y) => x + (Number(y.minutes) || 0), 0);
+      log.kcal = log.sessions.reduce((x, y) => x + (Number(y.kcal) || 0), 0);
+      log.note = log.sessions.map((y) => (Number(y.dist) > 0 && y.unit ? `${y.sport} ${y.dist}${y.unit}` : y.sport || '운동')).join(' · ');
+      if (!log.sessions.length) { log.done = false; delete log.marked; }
+      const what = gone.length ? gone.map((y) => `${y.sport || '운동'} ${Number(y.minutes) || 0}분`).join(', ') : '운동 표시';
+      return { fields: { workoutLog: { [date]: log } }, mask: [path], summary: `운동 기록 삭제: ${date} ${what}`, target: { kind: 'workout', date }, before: old, after: log, result: { date, left: log.sessions.length } };
+    });
+  }
+  if (name === 'delete_sleep') {
+    if (!DATE_RE.test(String(a.date || ''))) throw new Error('날짜 형식은 YYYY-MM-DD');
+    const date = a.date;
+    const path = fpath('settings', 'condition', date, 'sleep');
+    return writeChange(env, ctx, name, a, [path], (data) => {
+      const old = data.settings && data.settings.condition && data.settings.condition[date] ? Number(data.settings.condition[date].sleep) || null : null;
+      if (old === null) return { noop: true, summary: '그날 수면 기록이 없어요' };
+      return { fields: {}, mask: [path], summary: `수면 기록 삭제: ${date} ${old}시간`, target: { kind: 'sleep', date }, before: old, after: null };
+    });
+  }
+  // delete_goal
+  const period = String(a.period || '');
+  if (!PERIOD_RE.test(period)) throw new Error('기간 형식이 이상해요 (예: 2026-12, 2026-H2, 2026)');
+  const path = fpath('settings', 'monthlyGoals', period);
+  let before = null;
+  return writeChange(env, ctx, name, a, [path], (data) => {
+    const list = ((data.settings && data.settings.monthlyGoals && data.settings.monthlyGoals[period]) || []).map((x) => ({ ...x }));
+    const i = list.findIndex((x) => String(x.id) === String(a.goal_id));
+    if (i < 0) return { error: '그 목표를 찾지 못했어요' };
+    before = { ...list[i] };
+    list.splice(i, 1);
+    return { fields: { settings: { monthlyGoals: { [period]: list } } }, mask: [path], summary: `목표 삭제 (${period}): ${before.text}`, target: { kind: 'goal_del', period, id: String(before.id) }, before, after: null };
+  }, { onConflictAbort: (data) => { const l = (data.settings && data.settings.monthlyGoals && data.settings.monthlyGoals[period]) || []; const g = l.find((x) => String(x.id) === String(a.goal_id)); return !g ? '그 사이 이미 지워졌어요' : (JSON.stringify(g) !== JSON.stringify(before) ? '그 사이 이 목표가 바뀌어서 멈췄어요' : ''); } });
+}
+
 // ───────────────────────── 도구 ─────────────────────────
 const TODO_CATS = ['업무', '미팅·약속', '서류·관공서', '식비', '마트·생필품', '집·관리비', '차량', '쇼핑·의류', '병원·약', '미용', '운동', '공부·도서', '문화·취미', '여행', '가족·자녀', '친구·연락', '데이트', '반려동물', '선물·경조사', '금융·투자', '기타'];
 const EXP_CATS = ['식비', '카페·간식', '배달', '술·모임', '마트·생필품', '집·관리비', '통신·구독', '교통', '차량', '쇼핑·의류', '병원·약', '미용', '운동', '공부·도서', '문화·취미', '여행', '가족·자녀', '데이트', '반려동물', '선물·경조사', '금융·투자', '기타'];
@@ -496,10 +637,13 @@ const TOOLS_READ = [
     inputSchema: { type: 'object', properties: { from: { type: 'string' }, to: { type: 'string' } } } },
   { name: 'get_sleep', description: '수면 시간 기록 조회 (기간 최대 31일, 없으면 최근 7일).',
     inputSchema: { type: 'object', properties: { from: { type: 'string' }, to: { type: 'string' } } } },
+  { name: 'get_assets', description: '자산 목록 조회 (주식·예적금·현금·부동산 등). 금액은 앱이 마지막으로 저장한 값이라 실시간 시세가 아니다. 매수·매도·자동매수는 할 수 없다.',
+    inputSchema: { type: 'object', properties: {} } },
   { name: 'get_goals', description: '목표 조회. period: YYYY-MM(월), YYYY-H1/H2(반기), YYYY(연). 없으면 이번 달·반기·연도 전부.',
     inputSchema: { type: 'object', properties: { period: { type: 'string' } } } },
 ];
 const W = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false };
+const DEL = { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false };
 const TOOLS_WRITE = [
   { name: 'add_todo', description: '할 일/일정 1건 추가. 사용자가 직접 요청했을 때만. 사용자가 알림을 말하면 alarm 을 넣는다(앱의 알림 선택과 같음). 같은 내용을 2분 안에 다시 부르면 중복으로 막힌다(정말 하나 더면 allow_duplicate=true).', annotations: W,
     inputSchema: { type: 'object', required: ['title'], properties: { title: { type: 'string' }, date: { type: 'string' }, time: { type: 'string', description: 'HH:MM' },
@@ -517,8 +661,17 @@ const TOOLS_WRITE = [
     inputSchema: { type: 'object', required: ['id'], properties: { id: { type: 'string' }, amount: { type: 'number' }, category: { type: 'string', enum: EXP_CATS },
       date: { type: 'string', description: 'YYYY-MM-DD' }, memo: { type: 'string' }, kind: { type: 'string', enum: ['expense', 'income'] } } } },
   { name: 'delete_expense', description: '가계부 1건 삭제 (사용자가 직접 요청했을 때만). id 는 get_month_spending(include_items=true) 의 항목 id. 지우기 전에 어떤 기록인지 사용자에게 확인. 앱에서 되돌릴 수 있다.',
-    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+    annotations: DEL,
     inputSchema: { type: 'object', required: ['id'], properties: { id: { type: 'string' } } } },
+  { name: 'delete_todo', description: '할 일 1건 삭제 (사용자가 직접 요청했을 때만, 지우기 전에 어떤 할 일인지 확인). 반복 할 일이면 반복 전체가 지워진다 — 하루만 빼려면 지우지 말 것. 앱에서 되돌릴 수 있다.', annotations: DEL,
+    inputSchema: { type: 'object', required: ['todo_id'], properties: { todo_id: { type: 'string' } } } },
+  { name: 'delete_workout', description: '운동 기록 삭제 (사용자가 직접 요청했을 때만). index 는 get_workouts 의 sessions 순서(0부터). index 없으면 그날 운동 기록 전부. 사진·인바디는 남는다. 앱에서 되돌릴 수 있다.', annotations: DEL,
+    inputSchema: { type: 'object', required: ['date'], properties: { date: { type: 'string' }, index: { type: 'number' } } } },
+  { name: 'delete_sleep', description: '그날 수면 기록 삭제 (사용자가 직접 요청했을 때만). 앱에서 되돌릴 수 있다.', annotations: DEL,
+    inputSchema: { type: 'object', required: ['date'], properties: { date: { type: 'string' } } } },
+  { name: 'update_asset', description: '자산 1개 수정 (사용자가 직접 요청했을 때만): 이름·메모, 예적금·현금·청약·부동산·퇴직금의 잔액·만기일·금리. 주식·ETF 등의 수량·평단은 바꿀 수 없다(매수·매도 금지). id 는 get_assets 의 id. 앱에서 되돌릴 수 있다.', annotations: W,
+    inputSchema: { type: 'object', required: ['id'], properties: { id: { type: 'string' }, name: { type: 'string' }, memo: { type: 'string' },
+      balance: { type: 'number', description: '잔액(원) — 예적금·현금·청약·부동산·퇴직금만' }, maturity: { type: 'string', description: '만기일 YYYY-MM-DD' }, rate: { type: 'number', description: '금리 %' } } } },
   { name: 'add_workout', description: '운동 1건 기록 (종목·분, 선택: 칼로리·거리).', annotations: W,
     inputSchema: { type: 'object', required: ['sport', 'minutes'], properties: { sport: { type: 'string' }, minutes: { type: 'number' }, kcal: { type: 'number' },
       distance: { type: 'number' }, unit: { type: 'string', enum: ['km', 'm'] }, date: { type: 'string' }, allow_duplicate: { type: 'boolean' } } } },
@@ -530,6 +683,8 @@ const TOOLS_GOALS = [
     inputSchema: { type: 'object', required: ['period', 'text'], properties: { period: { type: 'string' }, text: { type: 'string' }, target: { type: 'number' } } } },
   { name: 'update_goal', description: '목표 1개 수정: 진행 수치(cur), 달성 여부(done), 문구(text). 사용자가 명시적으로 요청했을 때만.', annotations: W,
     inputSchema: { type: 'object', required: ['period', 'goal_id'], properties: { period: { type: 'string' }, goal_id: { type: 'string' }, text: { type: 'string' }, cur: { type: 'number' }, done: { type: 'boolean' } } } },
+  { name: 'delete_goal', description: '목표 1개 삭제 (사용자가 직접 요청했을 때만, 지우기 전에 확인). 앱에서 되돌릴 수 있다.', annotations: DEL,
+    inputSchema: { type: 'object', required: ['period', 'goal_id'], properties: { period: { type: 'string' }, goal_id: { type: 'string' } } } },
 ];
 // 🌟 인생 계획 — 읽기는 모두, 변경은 '제안'만 (항상 앱에서 승인해야 반영). 미니뚕은 버킷 완료 체크만 제안 가능
 const LIFE_OP_TYPES = ['vision', 'goal', 'year', 'year_item', 'habit', 'bucket', 'side'];
@@ -646,7 +801,7 @@ async function callTool(env, ctx, name, a) {
     const log = data.workoutLog || {};
     return { from: r.from, to: r.to, days: days.filter((d) => log[d] && (log[d].done || log[d].minutes)).map((d) => ({ date: d,
       minutes: Number(log[d].minutes) || 0, kcal: Number(log[d].kcal) || 0, note: str(log[d].note, 80),
-      sessions: (log[d].sessions || []).map((s) => ({ sport: s.sport, minutes: s.minutes, kcal: s.kcal, distance: s.dist, unit: s.unit })) })) };
+      sessions: (log[d].sessions || []).map((s, index) => ({ index, sport: s.sport, minutes: s.minutes, kcal: s.kcal, distance: s.dist, unit: s.unit })) })) };
   }
   if (name === 'get_sleep') {
     const r = rangeArgs(a, 7);
@@ -754,6 +909,8 @@ async function callTool(env, ctx, name, a) {
     }), { dedupe: true });
   }
   if (name === 'update_expense' || name === 'delete_expense') return editExpense(env, ctx, name, a);
+  if (name === 'get_assets' || name === 'update_asset') return assetTool(env, ctx, name, a);
+  if (name === 'delete_todo' || name === 'delete_workout' || name === 'delete_sleep' || name === 'delete_goal') return deleteTool(env, ctx, name, a);
   if (name === 'add_workout') {
     const minutes = Math.round(Number(a.minutes));
     if (!(minutes > 0 && minutes <= 600)) throw new Error('운동 시간이 이상해요 (1~600분)');
