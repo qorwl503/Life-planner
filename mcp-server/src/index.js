@@ -206,10 +206,10 @@ async function approvalReason(env, ctx, tool, args) {
   if (tool === 'add_expense' && over > 0 && Math.round(Number(args.amount)) >= over) {
     return `${over.toLocaleString('ko-KR')}원 이상 ${args.kind === 'income' ? '입금' : '지출'}`;
   }
-  if ((tool === 'update_expense' || tool === 'delete_expense') && over > 0 && Number(args._amt) >= over) {
-    return `${over.toLocaleString('ko-KR')}원 이상 가계부 ${tool === 'delete_expense' ? '삭제' : '수정'}`;
+  // 수정은 금액이 커도 바로 반영 (2026-12-21 사용자 결정 — 큰 금액이 자주 바뀐다). 큰 금액 '삭제'만 승인
+  if (tool === 'delete_expense' && over > 0 && Number(args._amt) >= over) {
+    return `${over.toLocaleString('ko-KR')}원 이상 가계부 삭제`;
   }
-  if (tool === 'update_asset' && over > 0 && Number(args._amt) >= over) return `잔액 ${over.toLocaleString('ko-KR')}원 이상 변경`;
   if (tool === 'propose_life_changes') return '인생 계획은 항상 직접 확인';
   const burst = Number(cfg.burstMax) || BURST_MAX_DEFAULT;
   const n = await recentChangeCount(env, ctx.token, ctx.uid, Date.now() - 5 * 60 * 1000);
