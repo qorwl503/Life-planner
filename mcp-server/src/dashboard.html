@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>MyPlanner</title>
+<style>
+:root{color-scheme:light dark;
+--bg:var(--color-background-primary,light-dark(#fff,#262624));--soft:var(--color-background-secondary,light-dark(#f5f4f1,#31312e));
+--ink:var(--color-text-primary,light-dark(#1f1e1c,#f5f4ef));--sub:var(--color-text-secondary,light-dark(#5f5d58,#b8b5ac));
+--line:var(--color-border-primary,light-dark(#dedbd4,#47463f));--bad:light-dark(#b3261e,#ff9d94);--ac:light-dark(#3f5f9a,#9dbbf0);--on:light-dark(#fff,#1a1a18)}
+[data-tab=todo]{--ac:light-dark(#2f6f57,#8fd0b4)}[data-tab=money]{--ac:light-dark(#8f5a2a,#e0b184)}[data-tab=asset]{--ac:light-dark(#3f5f9a,#9dbbf0)}
+[data-tab=health]{--ac:light-dark(#a3405f,#f0a3b8)}[data-tab=goal]{--ac:light-dark(#6a4c9c,#c8b0ee)}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 var(--font-sans,system-ui,-apple-system,"Malgun Gothic",sans-serif)}
+#root{padding:12px}button,input,select{font:inherit;color:inherit}
+button{min-height:44px;border:1px solid var(--line);background:transparent;border-radius:10px;padding:0 14px;cursor:pointer}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--ac);outline-offset:1px}
+button:disabled{opacity:.5;cursor:default}button.pri{background:var(--ac);color:var(--on);border-color:var(--ac);font-weight:600}button.del{color:var(--bad)}button.ic{padding:0;width:44px;flex:none}
+.tabs{display:grid;grid-template-columns:repeat(6,1fr);gap:4px;margin-bottom:12px}
+.tabs button{padding:0 2px;border-color:transparent;font-size:14px;white-space:nowrap}.tabs button[aria-selected=true]{background:var(--soft);color:var(--ac);font-weight:700}
+.row{display:flex;align-items:center;gap:8px}.sp{flex:1;min-width:0}.sub{color:var(--sub);font-size:13px}.num{font-variant-numeric:tabular-nums;white-space:nowrap}
+.big{font-size:24px;font-weight:700;font-variant-numeric:tabular-nums}h2{font-size:15px;margin:16px 0 4px}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:8px}
+.card{background:var(--soft);border:0;border-radius:12px;padding:12px;text-align:left;display:block;width:100%;min-height:84px}.card b{display:block;font-size:18px;margin:2px 0;font-variant-numeric:tabular-nums}
+.li{display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--line);min-height:52px}.li:last-child{border-bottom:0}
+.li .body{flex:1;min-width:0;border:0;border-radius:6px;padding:6px 0;text-align:left;overflow-wrap:anywhere}.done{text-decoration:line-through;color:var(--sub)}
+.chk{border:0}.chk i{display:block;width:22px;height:22px;margin:auto;border:2px solid var(--sub);border-radius:7px;font:700 14px/18px system-ui;text-align:center}.chk[aria-checked=true] i{background:var(--ac);border-color:var(--ac);color:var(--on)}
+.days{display:grid;grid-template-columns:repeat(7,1fr);gap:3px;margin:8px 0}.days button{padding:3px 0;min-height:48px;border-color:transparent;font-size:14px;line-height:1.25}.days .on{background:var(--soft);border-color:var(--ac)}.days .has{color:var(--ac);font-weight:700}.days small{display:block;font-size:12px;color:var(--sub);font-weight:400}
+.bar{height:6px;border-radius:3px;background:var(--soft);overflow:hidden}.bar i{display:block;height:100%;background:var(--ac);border-radius:3px}.meter{padding:6px 0}
+.form{background:var(--soft);border-radius:12px;padding:12px;margin:8px 0;display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px}
+.form label{font-size:13px;color:var(--sub);display:block;min-width:0}.form input,.form select{display:block;width:100%;min-width:0;height:44px;margin-top:3px;font-size:16px;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:0 10px}
+.wide{grid-column:1/-1}.btns{display:flex;flex-wrap:wrap;gap:8px}
+#msg{border-radius:10px;padding:10px 12px;margin-bottom:10px;background:var(--soft);white-space:pre-line;overflow-wrap:anywhere}#msg.err{color:var(--bad)}#msg:empty{display:none}
+.sk{height:70px;border-radius:12px;background:var(--soft);margin-bottom:8px}
+@media(max-width:360px){#root{padding:8px}.tabs button{font-size:13px}}
+</style>
+</head>
+<body><div id="root"><div id="nav"></div><div id="msg" role="status" aria-live="polite"></div><main id="main"><div class="sk"></div><div class="sk"></div></main></div>
+<script>
+(function(){
+'use strict';
+// ── 비서 앱(host)과 통신: MCP Apps 표준 JSON-RPC over postMessage ──
+var seq=0,wait={},root=document.getElementById('root'),nav=document.getElementById('nav'),msg=document.getElementById('msg'),main=document.getElementById('main');
+function post(m){m.jsonrpc='2.0';window.parent.postMessage(m,'*')}
+function req(method,params,ms){return new Promise(function(ok,no){var id=++seq,t=setTimeout(function(){delete wait[id];no(new Error('응답이 늦어요. 새로고침을 눌러 확인해 주세요'))},ms||45000);wait[id]={ok:ok,no:no,t:t};post({id:id,method:method,params:params})})}
+var D=null,S={tab:'home',date:'',month:'',form:null},busy=false,started=Date.now(),got=false;
+window.addEventListener('message',function(e){
+  if(e.source!==window.parent)return;var m=e.data;if(!m||m.jsonrpc!=='2.0')return;
+  if(m.id!=null&&!m.method){var w=wait[m.id];if(!w)return;delete wait[m.id];clearTimeout(w.t);if(m.error)w.no(new Error(m.error.message||'요청이 거절됐어요'));else w.ok(m.result||{});return}
+  if(m.method==='ui/notifications/tool-result'){got=true;var d=m.params&&m.params.structuredContent;if(d&&d.today){take(d,true);if(Date.now()-d.at>60000)load(true)}else load()}
+  else if(m.method==='ui/notifications/host-context-changed')ctx(m.params||{});
+  else if(m.id!=null){if(m.method==='ui/resource-teardown'||m.method==='ping')post({id:m.id,result:{}});else post({id:m.id,error:{code:-32601,message:'Method not found'}})}
+});
+function ctx(c){var r=document.documentElement;if(c.theme)r.style.colorScheme=c.theme;var v=c.styles&&c.styles.variables;if(v)Object.keys(v).forEach(function(k){if(k.slice(0,2)==='--'&&v[k])r.style.setProperty(k,v[k])});
+  var s=c.safeAreaInsets;if(s)document.body.style.padding=[s.top,s.right,s.bottom,s.left].map(function(n){return(Number(n)||0)+'px'}).join(' ')}
+var lastH=0;function size(){var h=Math.ceil(document.body.getBoundingClientRect().height);if(h&&h!==lastH){lastH=h;post({method:'ui/notifications/size-changed',params:{width:Math.ceil(document.documentElement.clientWidth),height:h}})}}
+
+// ── 도우미 ──
+function h(tag,a){var el=document.createElement(tag),k;for(k in a||{}){var v=a[k];if(v==null||v===false)continue;if(k==='on')el.addEventListener('click',v);else if(k==='value')el.value=v;else if(k==='cls')el.className=v;else el.setAttribute(k,v===true?'':v)}
+  for(var i=2;i<arguments.length;i++)add(el,arguments[i]);return el}
+function add(el,c){if(c==null||c===false)return;if(Array.isArray(c))c.forEach(function(x){add(el,x)});else el.appendChild(c.nodeType?c:document.createTextNode(String(c)))}
+function won(n){return Math.round(Number(n)||0).toLocaleString('ko-KR')+'원'}
+function dt(s){return new Date(s+'T00:00:00Z')}
+function shift(s,n){var x=dt(s);x.setUTCDate(x.getUTCDate()+n);return x.toISOString().slice(0,10)}
+function shiftM(m,n){var x=dt(m+'-01');x.setUTCMonth(x.getUTCMonth()+n);return x.toISOString().slice(0,7)}
+var DW=['일','월','화','수','목','금','토'];function md(s){return Number(s.slice(5,7))+'월 '+Number(s.slice(8,10))+'일 ('+DW[dt(s).getUTCDay()]+')'}
+function say(t,err){msg.className=err?'err':'';msg.textContent=t||''}
+
+// ── 데이터 ──
+function take(d,first){D=d;if(first&&d.tab)S.tab=d.tab;S.date=d.date;S.month=d.month;render()}
+function load(quiet,date,month){if(!quiet)main.style.opacity='.6';
+  return req('tools/call',{name:'show_dashboard',arguments:{tab:S.tab,date:date||S.date||undefined,month:month||S.month||undefined}}).then(function(r){main.style.opacity='';
+    if(r.isError||!r.structuredContent)throw new Error(text(r)||'불러오지 못했어요');if(quiet&&(S.form||busy))return;take(r.structuredContent)})
+  .catch(function(e){main.style.opacity='';if(!quiet||!D)say(e.message,true);if(!D){main.textContent='';add(main,h('button',{on:function(){say('');load()}},'다시 불러오기'))}})}
+function text(r){return(r.content||[]).filter(function(c){return c.type==='text'}).map(function(c){return c.text}).join('\n')}
+function save(name,args){if(busy)return Promise.resolve();busy=true;lock(true);say('저장하는 중…');args.by='화면 입력';
+  return req('tools/call',{name:name,arguments:args}).then(function(r){var t=text(r);busy=false;
+    if(t.indexOf('🔁')===0||t.indexOf('이미 방금')===0){lock(false);say('비슷한 기록이 이미 있어요: '+t.split('\n')[0].split(': ').slice(1).join(': '));
+      if(name.indexOf('add_')===0)add(msg,h('div',{cls:'btns',style:'margin-top:8px'},h('button',{on:function(){args.allow_duplicate=true;save(name,args)}},'그래도 추가'),h('button',{on:function(){S.form=null;say('');render()}},'그만두기')));return}
+    if(r.isError||t.indexOf('⚠️')===0)throw new Error(t.replace(/^⚠️\s*/,''));
+    S.form=null;var line=t.split('\n')[0];
+    say(t.indexOf('⏸️')===0?'아직 반영되지 않았어요. MyPlanner 앱에서 [승인]을 눌러 주세요.\n'+line.replace(/^.*?: /,''):t.indexOf('✅')===0?'저장했어요 · '+line.replace(/^.*?: /,'')+'\n되돌리려면 앱의 AI 변경 기록에서 할 수 있어요.':line);
+    render();return load(true)})
+  .catch(function(e){busy=false;lock(false);say(e.message,true)})}
+function lock(b){main.querySelectorAll('button,input,select').forEach(function(x){x.disabled=b})}
+
+// ── 입력창 ──  f: [이름, 라벨, 종류, 값, 선택지|속성]
+function form(title,fields,submit,del){var els={};
+  // 비서 앱의 보안 틀이 form 제출을 막을 수 있어 일반 버튼 클릭으로 저장한다
+  function send(){var o={};fields.forEach(function(x){if(x)o[x[0]]=els[x[0]].value.trim()});var r=submit(o);if(typeof r==='string')say(r,true)}
+  var f=h('div',{cls:'form',role:'group','aria-label':title},h('b',{cls:'wide'},title));
+  f.addEventListener('keydown',function(e){if(e.key==='Enter'&&!e.isComposing&&e.target.tagName==='INPUT'){e.preventDefault();send()}});
+  fields.forEach(function(x){if(!x)return;var el;if(x[2]==='select'){el=h('select',{},x[4].map(function(o){return Array.isArray(o)?h('option',{value:o[0]},o[1]):h('option',{value:o},o)}));el.value=x[3]||(Array.isArray(x[4][0])?x[4][0][0]:x[4][0])}
+    else el=h('input',Object.assign({type:x[2]==='num'?'text':x[2],inputmode:x[2]==='num'?'decimal':null,value:x[3]==null?'':x[3],autocomplete:'off'},x[4]||{}));
+    els[x[0]]=el;add(f,h('label',{cls:x[0]==='title'||x[0]==='memo'||x[0]==='text'?'wide':null},x[1],el))});
+  var arm=false,db=del&&h('button',{type:'button',cls:'del',on:function(){if(!arm){arm=true;db.textContent='정말 삭제할까요?';return}del[1]()}},del[0]);
+  add(f,h('div',{cls:'wide btns'},h('button',{cls:'pri',on:send},'저장'),h('button',{type:'button',on:function(){open(null)}},'닫기'),db));return f}
+function open(k,v){S.form=k?{k:k,v:v||null}:null;say('');render()}
+function is(k,v){return S.form&&S.form.k===k&&(v===undefined||S.form.v===v)}
+function n(v){return Number(String(v).replace(/[,\s원]/g,''))}
+function todoForm(t){var rep=t&&t.repeat;return form(t?'할 일 고치기'+(rep?' · '+rep+' 반복 전체':''):'할 일 추가',[
+  ['title','제목','text',t&&t.title,{maxlength:60}],!rep&&['date','날짜','date',t?t.date:S.date],['time','시간','time',t&&t.time],['category','분류','select',t&&t.category||'기타',D.lists.todo],
+  ['alarm','알림','select',t&&t.alarm_key||'none',D.lists.alarm],['memo','메모','text',t&&t.memo_full,{maxlength:200}]],
+  function(o){if(!o.title)return'제목을 적어 주세요';if(o.alarm!=='none'&&!o.time)return'알림을 받으려면 시간을 정해 주세요';if(t){o.todo_id=t.id;if(t.category===undefined&&o.category==='기타')delete o.category}save(t?'update_todo':'add_todo',o)},
+  t&&[rep?'반복 전체 삭제':'삭제',function(){save('delete_todo',{todo_id:t.id})}])}
+function expForm(e){return form(e?'가계부 고치기':'가계부 추가',[['amount','금액 (원)','num',e&&e.amount],['kind','종류','select',e&&e.kind||'expense',[['expense','지출'],['income','입금']]],
+  ['category','분류','select',e&&e.category||'식비',e&&e.category&&D.lists.exp.indexOf(e.category)<0?[e.category].concat(D.lists.exp):D.lists.exp],['date','날짜','date',e?e.date:(S.month===D.today.slice(0,7)?D.today:S.month+'-01')],['memo','메모','text',e&&e.memo,{maxlength:60}]],
+  function(o){o.amount=n(o.amount);if(!(o.amount>0))return'금액을 숫자로 적어 주세요';if(e){o.id=e.id;['amount','kind','category','date','memo'].forEach(function(k){if(String(o[k])===String(e[k]==null?'':e[k]))delete o[k]});if(Object.keys(o).length<2)return'바뀐 내용이 없어요'}save(e?'update_expense':'add_expense',o)},
+  e&&['삭제',function(){save('delete_expense',{id:e.id})}])}
+function assetForm(x){var type=x?x.type:S.atype||'현금',stk=D.lists.stock.indexOf(type)>=0,lots=x&&x.buy_records>0;
+  var f=form(x?'자산 기록 고치기':'자산 기록 추가',[!x&&['type','종류','select',type,D.lists.asset],['name','이름','text',x&&x.name,{maxlength:30}],
+  stk&&!lots&&['qty','수량','num',x&&x.qty],stk&&!lots&&['avg_price','평균 매입가','num',x&&x.avg_price],stk&&!lots&&['currency','통화','select',x&&x.currency||'KRW',[['KRW','원'],['USD','달러']]],stk&&['ticker','종목코드','text',x&&x.ticker],
+  !stk&&['balance','잔액 (원)','num',x&&x.balance],type==='예적금'&&['maturity','만기일','date',x&&x.maturity],type==='예적금'&&['rate','금리 (%)','num',x&&x.rate],['memo','메모','text',x&&x.memo,{maxlength:60}]],
+  function(o){if(!o.name)return'이름을 적어 주세요';var bad='';['qty','avg_price','balance','rate'].forEach(function(k){if(!(k in o))return;if(o[k]===''&&(k==='rate'||x)){delete o[k];return}o[k]=n(o[k]);if(!(o[k]>=0))bad='숫자를 확인해 주세요'});if(bad)return bad;if(!o.maturity)delete o.maturity;
+    if(x){Object.keys(o).forEach(function(k){if(String(o[k])===String(x[k]==null?(k==='currency'?'KRW':''):x[k]))delete o[k]});if(!Object.keys(o).length)return'바뀐 내용이 없어요';o.id=x.id}save(x?'update_asset':'add_asset',o)},
+  x&&['기록 삭제',function(){save('delete_asset',{id:x.id})}]);
+  if(!x)f.querySelector('select').addEventListener('change',function(e){S.atype=e.target.value;render()});
+  if(lots)f.insertBefore(h('div',{cls:'wide sub'},stk?'매수 기록 '+x.buy_records+'건으로 계산되는 종목이라 수량·평단은 앱에서 고쳐요.':'납입 기록이 있어 잔액은 앱에서 고쳐야 할 수 있어요.'),f.children[1]);return f}
+function workForm(){return form('운동 기록 추가',[['sport','종목','text','',{maxlength:20,placeholder:'예: 수영'}],['minutes','시간 (분)','num',''],['distance','거리','num',''],['unit','단위','select','km',['km','m']],['kcal','칼로리','num',''],['date','날짜','date',S.hday||D.today,{max:D.today}]],
+  function(o){if(!o.sport)return'종목을 적어 주세요';o.minutes=n(o.minutes);if(!(o.minutes>0))return'시간을 분으로 적어 주세요';['distance','kcal'].forEach(function(k){if(o[k]==='')delete o[k];else o[k]=n(o[k])});if(!o.distance)delete o.unit;save('add_workout',o)})}
+function sleepForm(){var d=S.hday||D.today,s=D.sleep.filter(function(x){return x.date===d})[0];return form(md(d)+' 수면',[['hours','잔 시간 (0.5 단위)','num',s&&s.hours]],function(o){o.hours=n(o.hours);if(!(o.hours>0&&o.hours<=16))return'0.5~16 사이로 적어 주세요';o.date=d;save('set_sleep',o)},s&&['삭제',function(){save('delete_sleep',{date:d})}])}
+function goalForm(p,g){return form(g?'목표 고치기':'목표 추가',[['text','목표','text',g&&g.text,{maxlength:80}],g?(g.target?['cur','지금까지 (목표 '+g.target+')','num',g.cur||0]:null):['target','숫자 목표 (없어도 돼요)','num','']],
+  function(o){if(!o.text)return'목표를 적어 주세요';['cur','target'].forEach(function(k){if(k in o){if(o[k]==='')delete o[k];else o[k]=n(o[k])}});o.period=p;if(g)o.goal_id=g.id;save(g?'update_goal':'add_goal',o)},g&&['삭제',function(){save('delete_goal',{period:p,goal_id:g.id})}])}
+
+// ── 화면 ──
+var TABS=[['home','오늘'],['todo','할 일'],['money','가계부'],['asset','자산'],['health','건강'],['goal','목표']];
+function go(t){S.tab=t;S.form=null;say('');render()}
+function onDay(d){return D.todos.filter(function(t){return t.repeat?t.date===d:t.date<=d&&d<=(t.end_date||t.date)})}
+function todoRow(t){var k=t.id+t.date;return[h('div',{cls:'li'},h('button',{cls:'chk ic',role:'checkbox','aria-checked':String(!!t.done),'aria-label':t.title+' 완료',on:function(){save('complete_todo',{todo_id:t.id,done:!t.done,date:t.date})}},h('i',{},t.done?'✓':'')),
+  h('button',{cls:'body',on:function(){open('todo',k)}},h('span',{cls:t.done?'done':null},t.title),h('div',{cls:'sub'},[t.time?t.time+(t.end_time?'~'+t.end_time:''):'',t.category,t.repeat,t.alarm,t.memo].filter(Boolean).join(' · ')))),is('todo',k)&&todoForm(t)]}
+function head(title,left,right,kind){return h('div',{cls:'row'},left&&h('button',{cls:'ic','aria-label':'이전',on:left},'‹'),h('b',{cls:'sp'},title),right&&h('button',{cls:'ic','aria-label':'다음',on:right},'›'),kind&&h('button',{cls:'pri',on:function(){open(is(kind,null)?null:kind)}},'추가'))}
+function none(t){return h('p',{cls:'sub'},t)}
+function days(list,sel,has,sub,pick){return h('div',{cls:'days'},list.map(function(d){return d?h('button',{cls:(d===sel?'on ':'')+(has(d)?'has':''),'aria-pressed':String(d===sel),'aria-label':md(d)+(has(d)?' 기록 있음':''),on:function(){pick(d)}},Number(d.slice(8,10)),h('small',{},sub(d))):h('span')}))}
+function month(){var a=[],d=S.month+'-01',i;for(i=0;i<dt(d).getUTCDay();i++)a.push(null);for(;d.slice(0,7)===S.month;d=shift(d,1))a.push(d);return a}
+function monthNav(kind,extra){return head(S.month.slice(0,4)+'년 '+Number(S.month.slice(5))+'월'+(extra||''),function(){S.hday='';S.form=null;load(false,null,shiftM(S.month,-1))},function(){S.hday='';S.form=null;load(false,null,shiftM(S.month,1))},kind)}
+var V={
+home:function(){var L=onDay(D.today),left=L.filter(function(t){return!t.done}),sl=D.sleep.filter(function(x){return x.date===D.today})[0];
+  function card(t,a,b,c){return h('button',{cls:'card',on:function(){go(t)}},h('span',{cls:'sub'},a),h('b',{},b),h('span',{cls:'sub'},c))}
+  return[h('div',{cls:'row',style:'margin-bottom:8px'},h('b',{cls:'sp',style:'font-size:18px'},md(D.today))),h('div',{cls:'cards'},card('todo','오늘 할 일',left.length+'개 남음','전체 '+L.length+'개'),
+    card('money',Number(S.month.slice(5))+'월 지출',won(D.money.spent),D.money.count+'건'),card('asset','자산 기록 합계',won(total()),D.assets.length+'개 · 실시간 아님'),
+    card('health',Number(S.month.slice(5))+'월 운동',D.workouts.length+'일',sl?'오늘 수면 '+sl.hours+'시간':'오늘 수면 기록 없음')),
+    h('h2',{},'오늘 할 일'),L.length?L.map(todoRow):none('오늘 할 일이 없어요.')]},
+todo:function(){var st=D.week_from,w=[],i,L=onDay(S.date);for(i=0;i<7;i++)w.push(shift(st,i));function mv(k){S.form=null;load(false,shift(S.date,k))}
+  return[head(md(S.date),function(){mv(-7)},function(){mv(7)},'todo'),days(w,S.date,function(d){return onDay(d).some(function(t){return!t.done})},function(d){return DW[dt(d).getUTCDay()]},function(d){S.date=d;open(null)}),
+    is('todo',null)&&todoForm(),L.length?L.map(todoRow):none('이 날은 할 일이 없어요.')]},
+money:function(){var m=D.money,mx=m.by_category.length?m.by_category[0].amount:1;
+  return[monthNav('exp'),is('exp',null)&&expForm(),h('div',{cls:'big'},won(m.spent)),h('div',{cls:'sub'},'지출 '+m.count+'건 · 기록된 입금 '+won(m.income_recorded)),
+    m.by_category.length>0&&h('h2',{},'분류별'),m.by_category.slice(0,6).map(function(c){return h('div',{cls:'meter'},h('div',{cls:'row'},h('span',{cls:'sp'},c.category),h('span',{cls:'num'},won(c.amount))),h('div',{cls:'bar'},h('i',{style:'width:'+Math.max(1,c.amount/mx*100)+'%'})))}),
+    h('h2',{},'기록'),m.items.length?m.items.slice(0,S.more||15).map(function(e){return[h('div',{cls:'li'},h('button',{cls:'body',on:function(){e.locked?say(e.locked):open('exp',e.id)}},e.memo||e.category,h('div',{cls:'sub'},[md(e.date),e.category,e.kind==='income'?'입금':e.kind==='transfer'?'이체':'',e.locked?'앱에서만 수정':''].filter(Boolean).join(' · '))),h('span',{cls:'num'},(e.kind==='income'?'+':'')+won(e.amount))),is('exp',e.id)&&expForm(e)]}):none('이 달 기록이 없어요.'),
+    m.items.length>(S.more||15)&&h('button',{on:function(){S.more=(S.more||15)+30;render()}},'더 보기'),m.cut>0&&none('최근 '+m.items.length+'건만 보여요. '+m.cut+'건이 더 있어요.')]},
+asset:function(){var t=total(),g={};D.assets.forEach(function(x){(g[x.type]=g[x.type]||[]).push(x)});function sum(a){return a.reduce(function(s,x){return s+(x.recorded_value||0)},0)}
+  return[head('자산 기록',null,null,'asset'),is('asset',null)&&assetForm(),h('div',{cls:'big'},won(t)),h('div',{cls:'sub'},'앱에 마지막으로 저장된 값이에요. 실시간 시세가 아니에요.'+(D.snapshot?' 앱이 '+D.snapshot.saved+'에 계산한 총자산은 '+won(D.snapshot.total)+'이에요.':'')),
+    Object.keys(g).sort(function(a,b){return sum(g[b])-sum(g[a])}).map(function(k){return[h('h2',{},h('div',{cls:'row'},h('span',{cls:'sp'},k),h('span',{cls:'num sub'},t?Math.round(sum(g[k])/t*100)+'%':''))),g[k].map(function(x){return[h('div',{cls:'li'},h('button',{cls:'body',on:function(){open('asset',x.id)}},x.name,h('div',{cls:'sub'},[x.qty!=null?x.qty+'주':'',x.value_source,x.rate?'금리 '+x.rate+'%':'',x.maturity?'만기 '+x.maturity:''].filter(Boolean).join(' · '))),h('span',{cls:'num'},x.recorded_value?won(x.recorded_value):'금액 모름')),is('asset',x.id)&&assetForm(x)]})]})]},
+health:function(){var W={},Z={},d=S.hday||(S.month===D.today.slice(0,7)?D.today:S.month+'-01');S.hday=d;D.workouts.forEach(function(w){W[w.date]=w});D.sleep.forEach(function(s){Z[s.date]=s.hours});var w=W[d],fut=d>D.today;
+  return[monthNav(null,' · 운동 '+D.workouts.length+'일'),days(month(),d,function(x){return!!W[x]},function(x){return W[x]?(W[x].minutes?W[x].minutes+'분':'완료'):''},function(x){S.hday=x;open(null)}),
+    h('h2',{},md(d)),!fut&&h('div',{cls:'btns'},h('button',{cls:'pri',on:function(){open('work')}},'운동 추가'),h('button',{on:function(){open('sleep')}},Z[d]?'수면 '+Z[d]+'시간 고치기':'수면 기록')),is('work')&&workForm(),is('sleep')&&sleepForm(),
+    w&&w.sessions.length?w.sessions.map(function(s){var k=d+s.index;return h('div',{cls:'li'},h('div',{cls:'sp'},s.sport||'운동',h('div',{cls:'sub'},[s.minutes?s.minutes+'분':'',s.distance?s.distance+(s.unit||'km'):'',s.kcal?s.kcal+'kcal':''].filter(Boolean).join(' · '))),h('button',{cls:'del',on:function(){if(!is('wdel',k)){open('wdel',k);return}save('delete_workout',{date:d,index:s.index})}},is('wdel',k)?'정말 삭제할까요?':'삭제'))}):none(w?'운동 완료로 표시된 날이에요.'+(w.note?' '+w.note:''):fut?'아직 오지 않은 날이에요.':'운동 기록이 없어요.')]},
+goal:function(){return D.goals.map(function(G){var p=G.period,nm=p.length===4?p+'년':p[5]==='H'?p.slice(0,4)+'년 '+(p[6]==='1'?'상':'하')+'반기':Number(p.slice(5))+'월';
+  return[h('div',{cls:'row',style:'margin-top:8px'},h('b',{cls:'sp'},nm+' 목표'),h('button',{on:function(){open('goal',p)}},'추가')),is('goal',p)&&goalForm(p),G.items.length?G.items.map(function(g){var k=p+g.id;return[h('div',{cls:'li'},h('button',{cls:'chk ic',role:'checkbox','aria-checked':String(g.done),'aria-label':g.text+' 달성',on:function(){save('update_goal',{period:p,goal_id:g.id,done:!g.done})}},h('i',{},g.done?'✓':'')),
+    h('button',{cls:'body',on:function(){open('goal',k)}},h('span',{cls:g.done?'done':null},g.text),g.target>0&&h('div',{},h('div',{cls:'sub'},(g.cur||0)+' / '+g.target),h('div',{cls:'bar'},h('i',{style:'width:'+Math.min(100,(g.cur||0)/g.target*100)+'%'}))))),is('goal',k)&&goalForm(p,g)]}):none('아직 목표가 없어요.')]})}
+};
+function total(){return D.assets.reduce(function(s,x){return s+(x.recorded_value||0)},0)}
+function render(){if(!D)return;root.setAttribute('data-tab',S.tab);nav.textContent='';main.textContent='';
+  add(nav,h('div',{cls:'tabs',role:'tablist'},TABS.map(function(t){return h('button',{role:'tab','aria-selected':String(S.tab===t[0]),on:function(){go(t[0])}},t[1])})));
+  add(main,V[S.tab]());add(main,h('div',{cls:'row',style:'margin-top:12px'},h('span',{cls:'sub sp'},(D.stage==='staging'?'시험 데이터 · ':'')+new Date(D.at).toLocaleTimeString('ko-KR',{hour:'2-digit',minute:'2-digit'})+' 기준'),h('button',{on:function(){S.form=null;say('');load()}},'새로고침')));size()}
+if(window.ResizeObserver)new ResizeObserver(size).observe(document.body);
+// 보고 있는 동안 1분마다 새로 받는다 (입력 중엔 멈춤, 30분 뒤 멈춤)
+setInterval(function(){if(D&&!S.form&&!busy&&document.visibilityState==='visible'&&Date.now()-started<1800000)load(true)},60000);
+req('ui/initialize',{protocolVersion:'2026-01-26',appInfo:{name:'MyPlanner',version:'1.0.0'},appCapabilities:{availableDisplayModes:['inline','fullscreen']}}).then(function(r){ctx(r.hostContext||{});post({method:'ui/notifications/initialized',params:{}});size();setTimeout(function(){if(!got)load()},5000)}).catch(function(e){say(e.message,true)});
+})();
+</script></body></html>
