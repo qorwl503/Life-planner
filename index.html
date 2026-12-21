@@ -1926,8 +1926,16 @@ function aiApplyPlan(c) {
     return { changed: !aiSame(day.sleep, before), run: () => { const d2 = settings.condition[t.date] = { ...(settings.condition[t.date] || {}) }; delete d2.sleep; } };
   }
   if (t.kind === 'asset') {
-    const i = (assets || []).findIndex(x => String(x.id) === String(t.id));
-    if (after === null) return { error: '반영할 내용이 비어 있어요' };
+    if (!Array.isArray(assets)) assets = [];
+    const i = assets.findIndex(x => String(x.id) === String(t.id));
+    if (before === null) {   // 추가 (기록)
+      if (i >= 0 || after === null) return { gone: true };
+      return { run: () => { assets.push(after); } };
+    }
+    if (after === null) {    // 삭제 (기록)
+      if (i < 0) return { gone: true, goneMsg: '이미 지워져 있어요' };
+      return { changed: !aiSame(assets[i], before), run: () => { assets.splice(i, 1); } };
+    }
     if (i < 0) return { error: '그 자산이 지워져서 반영할 수 없어요' };
     return { changed: !aiSame(assets[i], before), run: () => { assets[i] = after; } };
   }
@@ -2098,8 +2106,16 @@ function aiUndoPlan(c) {
     return { run: () => { list.push(before); settings.monthlyGoals[t.period] = list; } };
   }
   if (t.kind === 'asset') {
-    const i = (assets || []).findIndex(x => String(x.id) === String(t.id));
-    if (before === null) return { error: '되돌릴 원래 자산 정보가 비어 있어요' };
+    if (!Array.isArray(assets)) assets = [];
+    const i = assets.findIndex(x => String(x.id) === String(t.id));
+    if (before === null) {   // 추가를 되돌림 → 지운다
+      if (i < 0) return { gone: true };
+      return { changed: !aiSame(assets[i], after), run: () => { assets.splice(i, 1); } };
+    }
+    if (after === null) {    // 삭제를 되돌림 → 다시 넣는다
+      if (i >= 0) return { gone: true, goneMsg: '이미 다시 들어가 있어서 따로 되돌릴 게 없어요' };
+      return { run: () => { assets.push(before); } };
+    }
     if (i < 0) return { error: '그 자산이 이미 지워져서 되돌릴 수 없어요' };
     return { changed: !aiSame(assets[i], after), run: () => { assets[i] = before; } };
   }

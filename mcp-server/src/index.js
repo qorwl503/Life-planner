@@ -412,23 +412,36 @@ async function editExpense(env, ctx, name, a) {
   });
 }
 
-// 📈 자산 — 보기 + 이름·메모·납입형 잔액만 고치기. 수량·평단(=매수·매도)과 자동매수는 손대지 않는다
+// 📈 자산 — 앱 안의 '기록'만 다룬다. 증권사 실제 주문(매수·매도)은 이 서버에 아예 없다 (2026-12-21 사용자 결정)
+//    연결 보호: 매수 기록(lot)이 있는 종목의 수량·평단, 자동매수(고정지출 assetInfo 이름+종류로 연결)·가계부 투자기록·재무목표와 이어진 자산의 이름/삭제는 앱에서만
 const DEPOSIT_TYPES = ['청약', '예적금', '현금', '부동산', '퇴직금'];
+const STOCK_TYPES = ['주식', '국내주식', '미국주식', '해외주식', 'ETF', '국내ETF', '해외ETF', '펀드'];
+const ASSET_TYPES = ['국내주식', '미국주식', '국내ETF', '해외ETF', '펀드', '채권', '금', '달러', '예적금', '청약', '현금', '부동산', '퇴직금', '기타'];
+const isStock = (t) => STOCK_TYPES.includes(t);
+const hasLots = (x) => Array.isArray(x.lots) && x.lots.length > 0;
 function assetBrief(x) {
-  const dep = DEPOSIT_TYPES.includes(x.type);
-  const qty = Number(x.qty) || (dep ? 1 : 0), price = Number(x.price) || 0;
+  const dep = DEPOSIT_TYPES.includes(x.type), stk = isStock(x.type);
+  const qty = Number(x.qty) || (stk ? 0 : 1), price = Number(x.price) || 0;
   let value = 0, src = '';
   if (dep) { value = qty * price; src = '잔액'; }
   else if (x.brokerSnapshot && Number(x.brokerSnapshot.krwValue) > 0) { value = Number(x.brokerSnapshot.krwValue); src = '증권사 동기화 값'; }
   else if (x.ocrSnapshot && Number(x.ocrSnapshot.evalAmount) > 0) { value = Number(x.ocrSnapshot.evalAmount); src = '캡처 평가금액'; }
   else if (Number(x.evalAmount) > 0) { value = Number(x.evalAmount); src = '평가금액'; }
-  else if (qty && price && (!x.priceCurrency || x.priceCurrency === 'KRW')) { value = qty * price; src = '수량×평단(시세 아님)'; }
+  else if (qty && price && (!x.priceCurrency || x.priceCurrency === 'KRW')) { value = qty * price; src = stk ? '수량×평단(시세 아님)' : '기록 금액'; }
   return { id: String(x.id), name: x.name, type: x.type, ticker: x.ticker || undefined, memo: x.note ? str(x.note, 40) : undefined,
-    ...(dep ? { balance: Math.round(qty * price), maturity: x.maturity || undefined, rate: x.rate || undefined }
-      : { qty, avg_price: price || undefined, currency: x.priceCurrency || undefined }),
-    recorded_value: Math.round(value) || undefined, value_source: src || undefined, buy_records: Array.isArray(x.lots) ? x.lots.length : 0,
-    editable: dep ? (Array.isArray(x.lots) && x.lots.length ? '이름·메모·만기·금리 (납입 기록이 있어 잔액은 앱에서)' : '이름·메모·잔액·만기·금리') : '이름·메모만 (수량·평단 변경 불가)' };
+    ...(stk ? { qty, avg_price: price || undefined, currency: x.priceCurrency || undefined } : { balance: Math.round(qty * price), maturity: x.maturity || undefined, rate: x.rate || undefined }),
+    recorded_value: Math.round(value) || undefined, value_source: src || undefined, buy_records: hasLots(x) ? x.lots.length : 0 };
 }
+// 이 자산과 이어진 것 — 있으면 이름 바꾸기·삭제를 막는다
+function assetLinks(x, data) {
+  const b = data.budget || {}, out = [];
+  if ((b.fixed || []).some((f) => f && f.autoBuy && f.assetInfo && f.assetInfo.name === x.name && f.assetInfo.type === x.type)) out.push('자동매수');
+  if ((b.expenses || []).some((e) => e && (String(e.linkedAssetId) === String(x.id) || (e.linkedAssetName && e.linkedAssetName === x.name)))) out.push('가계부 투자 기록');
+  if (((data.settings && data.settings.financialGoals) || []).some((g) => g && String(g.linkedAssetId) === String(x.id))) out.push('재무 목표');
+  return out;
+}
+const ASSET_LINK_PATHS = () => ['assets', fpath('budget', 'fixed'), fpath('budget', 'expenses'), fpath('settings', 'financialGoals')];
+function numIn(v, lo, hi) { const n = Number(v); return Number.isFinite(n) && n >= lo && n <= hi ? n : null; }
 async function assetTool(env, ctx, name, a) {
   const { token, uid } = ctx;
   if (name === 'get_assets') {
@@ -439,43 +452,94 @@ async function assetTool(env, ctx, name, a) {
     const sn = last ? snaps[last] : null;
     return { count: list.length, assets: list.slice(0, 80),
       last_snapshot: sn ? { month: last, total: sn.total, debt: sn.debt, net: sn.net, by_type: sn.byType, saved: sn.date } : undefined,
-      note: '금액은 원. 실시간 시세가 아니라 앱이 마지막으로 저장한 값. 매수·매도·자동매수는 이 연결로 할 수 없음' };
+      note: '금액은 원. 실시간 시세가 아니라 앱이 마지막으로 저장한 값. 앱 기록만 다루며 증권사 실제 매수·매도는 하지 않음' };
   }
+
+  if (name === 'add_asset') {
+    const nm = str(a.name, 30);
+    if (!nm) throw new Error('자산 이름이 비어 있어요');
+    if (!ASSET_TYPES.includes(a.type)) throw new Error('자산 종류가 이상해요 (' + ASSET_TYPES.join('·') + ')');
+    const x = { id: Date.now(), name: nm, ticker: str(a.ticker, 20), type: a.type,
+      region: (a.type === '미국주식' || a.type === '해외ETF') ? '해외' : '국내', qty: 1, price: 0, note: str(a.memo, 60), createdBy: 'ai' };
+    if (isStock(a.type)) {
+      const q = numIn(a.qty, 0.000001, 1e9), p = numIn(a.avg_price, 0.0001, 1e10);
+      if (q === null || p === null) throw new Error('주식·ETF·펀드는 수량(qty)과 평단(avg_price)이 필요해요');
+      x.qty = q; x.price = p; x.priceCurrency = a.currency === 'USD' ? 'USD' : 'KRW';
+    } else {
+      const bal = numIn(a.balance, 1, 1e12);
+      if (bal === null) throw new Error('잔액(balance)이 필요해요');
+      x.price = Math.round(bal);
+      if (DEPOSIT_TYPES.includes(a.type)) x.initialBalance = x.price;   // 앱과 같게: 생성 시점 잔액을 기준잔액으로
+    }
+    if (a.maturity) { if (!DATE_RE.test(String(a.maturity))) throw new Error('만기일 형식은 YYYY-MM-DD'); x.maturity = a.maturity; }
+    if (a.rate !== undefined) { const r = numIn(a.rate, 0, 30); if (r === null) throw new Error('금리는 0~30%'); if (r) x.rate = r; }
+    const val = isStock(a.type) ? (x.priceCurrency === 'KRW' ? Math.round(x.qty * x.price) : null) : x.price;
+    return writeChange(env, ctx, name, a, ['assets'], (data) => {
+      const list = Array.isArray(data.assets) ? data.assets.slice() : [];
+      const dup = list.find((y) => y && y.name === nm && y.type === a.type);
+      if (dup && !a.allow_duplicate) return { error: `같은 이름·종류의 자산이 이미 있어요 (id ${dup.id}). 고치려면 update_asset 을 쓰세요` };
+      if (list.length >= 300) return { error: '자산이 너무 많아요' };
+      list.push(x);
+      return { fields: { assets: list }, mask: ['assets'], target: { kind: 'asset', id: String(x.id) }, before: null, after: x, result: assetBrief(x),
+        summary: `자산 추가(기록): ${nm} · ${a.type}${isStock(a.type) ? ` ${x.qty}주 평단 ${x.price.toLocaleString('ko-KR')}${x.priceCurrency === 'USD' ? '달러' : '원'}` : ` ${x.price.toLocaleString('ko-KR')}원`}` };
+    }, { dedupe: true });
+  }
+
   const id = str(a.id, 40);
   if (!id) throw new Error('id 가 필요해요 (get_assets 의 id)');
-  for (const k of ['qty', 'quantity', 'avg_price', 'price', 'lots', 'buy', 'sell', 'auto_buy']) if (a[k] !== undefined) return { error: '수량·평단·매수·매도는 바꿀 수 없어요 (매수 금지). 앱에서 직접 해 주세요' };
-  const pre = await fsGet(env, token, uid, ['assets']);
+  for (const k of ['buy', 'sell', 'order', 'auto_buy', 'lots']) if (a[k] !== undefined) return { error: '증권사 매수·매도·주문과 자동매수는 이 연결로 할 수 없어요' };
+  const pre = await fsGet(env, token, uid, ASSET_LINK_PATHS());
   const x0 = (Array.isArray(pre.data.assets) ? pre.data.assets : []).find((x) => x && String(x.id) === id);
   if (!x0) return { error: '그 자산을 찾지 못했어요 (id 확인 — get_assets)' };
-  const dep = DEPOSIT_TYPES.includes(x0.type);
-  if (a.balance !== undefined) {
-    if (!dep) return { error: '잔액은 예적금·현금·청약·부동산·퇴직금만 바꿀 수 있어요. 주식 등의 수량·평단은 앱에서 직접 해 주세요' };
-    if (Array.isArray(x0.lots) && x0.lots.length) return { error: '납입 기록이 있는 자산이라 잔액이 어긋나지 않게 앱에서 직접 바꿔 주세요' };
+  const links = assetLinks(x0, pre.data);
+
+  if (name === 'delete_asset') {
+    if (links.length) return { error: `이 자산은 ${links.join('·')}에 연결돼 있어요. 연결이 깨지지 않게 앱에서 직접 지워 주세요` };
+    let before = null;
+    return writeChange(env, ctx, name, a, ['assets'], (data) => {
+      const list = Array.isArray(data.assets) ? data.assets.slice() : [];
+      const i = list.findIndex((x) => x && String(x.id) === id);
+      if (i < 0) return { error: '그 사이 이미 지워졌어요' };
+      before = JSON.parse(JSON.stringify(list[i]));
+      list.splice(i, 1);
+      return { fields: { assets: list }, mask: ['assets'], summary: `자산 삭제(기록): ${before.name} · ${before.type}`, target: { kind: 'asset', id }, before, after: null, result: { deleted: id } };
+    }, { onConflictAbort: (data) => { const c = (Array.isArray(data.assets) ? data.assets : []).find((x) => x && String(x.id) === id); return !c ? '그 사이 이미 지워졌어요' : (before && JSON.stringify(c) !== JSON.stringify(before) ? '그 사이 앱에서 이 자산이 바뀌어서 멈췄어요' : ''); } });
   }
-  if ((a.maturity !== undefined || a.rate !== undefined) && !dep) return { error: '만기일·금리는 예적금 같은 납입형 자산만 있어요' };
-  const oldBal = Math.round((Number(x0.qty) || 1) * (Number(x0.price) || 0));
-  const newBal = a.balance !== undefined ? Math.round(Number(a.balance)) : oldBal;
+
+  // update_asset
+  const stk = isStock(x0.type);
+  if (a.balance !== undefined && stk) return { error: '주식·ETF·펀드는 잔액 대신 수량(qty)·평단(avg_price)으로 고쳐 주세요' };
+  if ((a.qty !== undefined || a.avg_price !== undefined || a.currency !== undefined) && !stk) return { error: '수량·평단·통화는 주식·ETF·펀드만 있어요. 이 자산은 잔액(balance)으로 고쳐 주세요' };
+  if ((a.qty !== undefined || a.avg_price !== undefined) && hasLots(x0)) return { error: '매수 기록(lot)으로 계산되는 종목이라 수량·평단은 앱에서 직접 고쳐 주세요' };
+  if (a.balance !== undefined && DEPOSIT_TYPES.includes(x0.type) && hasLots(x0)) return { error: '납입 기록이 있는 자산이라 잔액이 어긋나지 않게 앱에서 직접 바꿔 주세요' };
+  if (a.name !== undefined && str(a.name, 30) !== x0.name && links.includes('자동매수')) return { error: '자동매수가 이름으로 연결된 자산이라 이름은 앱에서 바꿔 주세요' };
   let before = null;
-  return writeChange(env, ctx, name, { ...a, _amt: Math.abs(newBal - oldBal) }, ['assets'], (data) => {
+  return writeChange(env, ctx, name, a, ['assets'], (data) => {
     const list = Array.isArray(data.assets) ? data.assets.slice() : [];
     const i = list.findIndex((x) => x && String(x.id) === id);
     if (i < 0) return { error: '그 사이 이 자산이 지워졌어요' };
     before = JSON.parse(JSON.stringify(list[i]));
     const x = JSON.parse(JSON.stringify(list[i]));
     const what = [];
+    const oldVal = stk ? `${Number(x.qty) || 0}주 평단 ${(Number(x.price) || 0).toLocaleString('ko-KR')}` : `${Math.round((Number(x.qty) || 1) * (Number(x.price) || 0)).toLocaleString('ko-KR')}원`;
     if (a.name !== undefined) { const v = str(a.name, 30); if (!v) return { error: '이름이 비어 있어요' }; if (v !== x.name) { x.name = v; what.push('이름'); } }
     if (a.memo !== undefined) { const v = str(a.memo, 60); if (v !== (x.note || '')) { x.note = v; what.push('메모'); } }
+    if (a.ticker !== undefined) { const v = str(a.ticker, 20); if (v !== (x.ticker || '')) { x.ticker = v; what.push('종목코드'); } }
     if (a.balance !== undefined) {
-      if (!(newBal >= 0 && newBal < 100000000000)) return { error: '잔액이 이상해요' };
-      if (newBal !== oldBal) { x.qty = 1; x.price = newBal; what.push('잔액'); }
+      const v = numIn(a.balance, 0, 1e12); if (v === null) return { error: '잔액이 이상해요' };
+      if (Math.round(v) !== Math.round((Number(x.qty) || 1) * (Number(x.price) || 0))) { x.qty = 1; x.price = Math.round(v); what.push('잔액'); }
     }
+    if (a.qty !== undefined) { const v = numIn(a.qty, 0, 1e9); if (v === null) return { error: '수량이 이상해요' }; if (v !== Number(x.qty)) { x.qty = v; what.push('수량'); } }
+    if (a.avg_price !== undefined) { const v = numIn(a.avg_price, 0, 1e10); if (v === null) return { error: '평단이 이상해요' }; if (v !== Number(x.price)) { x.price = v; what.push('평단'); } }
+    if (a.currency !== undefined) { const v = a.currency === 'USD' ? 'USD' : 'KRW'; if (v !== (x.priceCurrency || 'KRW')) { x.priceCurrency = v; what.push('통화'); } }
     if (a.maturity !== undefined) { if (a.maturity && !DATE_RE.test(String(a.maturity))) return { error: '만기일 형식은 YYYY-MM-DD' }; if ((a.maturity || '') !== (x.maturity || '')) { if (a.maturity) x.maturity = a.maturity; else delete x.maturity; what.push('만기일'); } }
-    if (a.rate !== undefined) { const r = Number(a.rate); if (!(r >= 0 && r <= 30)) return { error: '금리는 0~30%' }; if (r !== Number(x.rate || 0)) { x.rate = r; what.push('금리'); } }
+    if (a.rate !== undefined) { const r = numIn(a.rate, 0, 30); if (r === null) return { error: '금리는 0~30%' }; if (r !== Number(x.rate || 0)) { x.rate = r; what.push('금리'); } }
     if (!what.length) return { noop: true, summary: '바꿀 내용이 없어요 (이미 그 값이에요)' };
     x.editedBy = 'ai'; x.editedAt = Date.now();
     list[i] = x;
-    const bal = what.includes('잔액') ? ` ${oldBal.toLocaleString('ko-KR')}원 → ${newBal.toLocaleString('ko-KR')}원` : '';
-    return { fields: { assets: list }, mask: ['assets'], summary: `자산 수정(${what.join('·')}): ${x.name}${bal}`, target: { kind: 'asset', id }, before, after: x, result: assetBrief(x) };
+    const newVal = stk ? `${Number(x.qty) || 0}주 평단 ${(Number(x.price) || 0).toLocaleString('ko-KR')}` : `${Math.round((Number(x.qty) || 1) * (Number(x.price) || 0)).toLocaleString('ko-KR')}원`;
+    const vchg = what.some((w) => ['잔액', '수량', '평단'].includes(w)) ? ` ${oldVal} → ${newVal}` : '';
+    return { fields: { assets: list }, mask: ['assets'], summary: `자산 수정(${what.join('·')}): ${x.name}${vchg}`, target: { kind: 'asset', id }, before, after: x, result: assetBrief(x) };
   }, {
     onConflictAbort: (data) => {
       const cur = (Array.isArray(data.assets) ? data.assets : []).find((x) => x && String(x.id) === id);
@@ -637,7 +701,7 @@ const TOOLS_READ = [
     inputSchema: { type: 'object', properties: { from: { type: 'string' }, to: { type: 'string' } } } },
   { name: 'get_sleep', description: '수면 시간 기록 조회 (기간 최대 31일, 없으면 최근 7일).',
     inputSchema: { type: 'object', properties: { from: { type: 'string' }, to: { type: 'string' } } } },
-  { name: 'get_assets', description: '자산 목록 조회 (주식·예적금·현금·부동산 등). 금액은 앱이 마지막으로 저장한 값이라 실시간 시세가 아니다. 매수·매도·자동매수는 할 수 없다.',
+  { name: 'get_assets', description: '자산 목록 조회 (주식·예적금·현금·부동산 등). 금액은 앱이 마지막으로 저장한 값이라 실시간 시세가 아니다. 이 연결은 앱 안의 기록만 다루고, 증권사 실제 매수·매도·주문은 할 수 없다.',
     inputSchema: { type: 'object', properties: {} } },
   { name: 'get_goals', description: '목표 조회. period: YYYY-MM(월), YYYY-H1/H2(반기), YYYY(연). 없으면 이번 달·반기·연도 전부.',
     inputSchema: { type: 'object', properties: { period: { type: 'string' } } } },
@@ -669,9 +733,16 @@ const TOOLS_WRITE = [
     inputSchema: { type: 'object', required: ['date'], properties: { date: { type: 'string' }, index: { type: 'number' } } } },
   { name: 'delete_sleep', description: '그날 수면 기록 삭제 (사용자가 직접 요청했을 때만). 앱에서 되돌릴 수 있다.', annotations: DEL,
     inputSchema: { type: 'object', required: ['date'], properties: { date: { type: 'string' } } } },
-  { name: 'update_asset', description: '자산 1개 수정 (사용자가 직접 요청했을 때만): 이름·메모, 예적금·현금·청약·부동산·퇴직금의 잔액·만기일·금리. 주식·ETF 등의 수량·평단은 바꿀 수 없다(매수·매도 금지). id 는 get_assets 의 id. 앱에서 되돌릴 수 있다.', annotations: W,
+  { name: 'add_asset', description: '자산 1개를 앱 기록에 추가 (사용자가 직접 요청했을 때만). 실제 매수가 아니라 기록만 남긴다. 주식·ETF·펀드는 qty·avg_price, 나머지는 balance(잔액). 앱에서 되돌릴 수 있다.', annotations: W,
+    inputSchema: { type: 'object', required: ['name', 'type'], properties: { name: { type: 'string' }, type: { type: 'string', enum: ASSET_TYPES },
+      qty: { type: 'number' }, avg_price: { type: 'number', description: '평균 매입 단가' }, currency: { type: 'string', enum: ['KRW', 'USD'] }, ticker: { type: 'string' },
+      balance: { type: 'number', description: '잔액·평가금액(원) — 주식류가 아닐 때' }, memo: { type: 'string' }, maturity: { type: 'string' }, rate: { type: 'number' } } } },
+  { name: 'update_asset', description: '자산 1개의 앱 기록 수정 (사용자가 직접 요청했을 때만): 이름·메모, 잔액·만기일·금리, 주식류의 수량·평단·통화·종목코드. 실제 매수·매도가 아니라 기록만 고친다. 매수 기록(lot)이 있는 종목의 수량·평단, 자동매수와 연결된 자산의 이름은 앱에서만. id 는 get_assets 의 id. 앱에서 되돌릴 수 있다.', annotations: W,
     inputSchema: { type: 'object', required: ['id'], properties: { id: { type: 'string' }, name: { type: 'string' }, memo: { type: 'string' },
-      balance: { type: 'number', description: '잔액(원) — 예적금·현금·청약·부동산·퇴직금만' }, maturity: { type: 'string', description: '만기일 YYYY-MM-DD' }, rate: { type: 'number', description: '금리 %' } } } },
+      balance: { type: 'number', description: '잔액(원) — 주식류가 아닐 때' }, qty: { type: 'number' }, avg_price: { type: 'number' }, currency: { type: 'string', enum: ['KRW', 'USD'] },
+      ticker: { type: 'string' }, maturity: { type: 'string', description: '만기일 YYYY-MM-DD' }, rate: { type: 'number', description: '금리 %' } } } },
+  { name: 'delete_asset', description: '자산 1개를 앱 기록에서 삭제 (사용자가 직접 요청했을 때만, 지우기 전에 확인). 실제 매도가 아니다. 자동매수·가계부 투자 기록·재무 목표와 연결된 자산은 앱에서만 지울 수 있다. 앱에서 되돌릴 수 있다.', annotations: DEL,
+    inputSchema: { type: 'object', required: ['id'], properties: { id: { type: 'string' } } } },
   { name: 'add_workout', description: '운동 1건 기록 (종목·분, 선택: 칼로리·거리).', annotations: W,
     inputSchema: { type: 'object', required: ['sport', 'minutes'], properties: { sport: { type: 'string' }, minutes: { type: 'number' }, kcal: { type: 'number' },
       distance: { type: 'number' }, unit: { type: 'string', enum: ['km', 'm'] }, date: { type: 'string' }, allow_duplicate: { type: 'boolean' } } } },
@@ -909,7 +980,7 @@ async function callTool(env, ctx, name, a) {
     }), { dedupe: true });
   }
   if (name === 'update_expense' || name === 'delete_expense') return editExpense(env, ctx, name, a);
-  if (name === 'get_assets' || name === 'update_asset') return assetTool(env, ctx, name, a);
+  if (name === 'get_assets' || name === 'update_asset' || name === 'add_asset' || name === 'delete_asset') return assetTool(env, ctx, name, a);
   if (name === 'delete_todo' || name === 'delete_workout' || name === 'delete_sleep' || name === 'delete_goal') return deleteTool(env, ctx, name, a);
   if (name === 'add_workout') {
     const minutes = Math.round(Number(a.minutes));
