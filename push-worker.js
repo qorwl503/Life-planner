@@ -40,7 +40,7 @@
 // CORS 헤더를 만들 때 쓰려고 이번 요청의 env 를 잠깐 들고 있는다.
 // ALLOWED_ORIGIN 은 배포마다 고정된 값이라, 요청이 겹쳐도 결과가 달라지지 않는다.
 // 배포가 실제로 반영됐는지 주소창에서 확인하려고 둔다. 코드를 고칠 때마다 올린다.
-const WORKER_VERSION = '2026-12-16.2';
+const WORKER_VERSION = '2026-12-22.1';
 const ROUTE_LIST = ['/push/subscribe', '/push/unsubscribe', '/push/test', '/push/send',
   '/push/plan', '/push/status', '/relay/workout', '/relay/expense', '/relay/ping', '/widget', '/version', '/keys/status', '/keys/issue', '/keys/revoke', '/account/delete', '/widget/todo', '/holidays', '/backup/now', '/backup/list', '/backup/get', '/backup/restore', '/backup/status'];
 
@@ -780,6 +780,35 @@ async function noteRelay(env, uid, purpose, via, ok) {
   } catch (e) {}
 }
 
+// 비서 서버(myplanner-mcp)에 결제를 넘긴다. 가계부에 적었으면 결과를, 아니면 null (→ 수신함)
+//   같은 계정의 Worker 끼리는 workers.dev 주소로 못 부르므로 서비스 바인딩(env.MCP)을 쓴다.
+async function recordPayNow(env, token, pay) {
+  if (!env.MCP) return null;
+  try {
+    const res = await env.MCP.fetch('https://mcp/pay/ingest', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Relay-Token': token }, body: JSON.stringify(pay),
+    });
+    const d = await res.json().catch(() => null);
+    return res.ok && d && d.handled ? { skipped: d.skipped || '', results: Array.isArray(d.results) ? d.results : [] } : null;
+  } catch (e) { return null; }
+}
+
+// 가계부에 적은 결과 → 알림. 이미 있던 결제뿐이면 알리지 않는다
+function payNotice(done) {
+  const won = (n) => Number(n).toLocaleString('ko-KR') + '원';
+  const line = (x) => `${x.store || '가맹점 모름'} ${x.kind === 'income' ? '+' : ''}${won(x.amount)} · ${x.category}`;
+  const of = (s) => done.results.filter((x) => x.state === s);
+  const added = of('added'), pending = of('pending'), failed = of('failed');
+  if (!added.length && !pending.length && !failed.length) return null;
+  const title = added.length ? `💳 가계부에 ${added.length > 1 ? added.length + '건 ' : ''}기록했어요`
+    : pending.length ? '⏸️ 결제 승인이 필요해요' : '⚠️ 결제를 기록하지 못했어요';
+  const body = [...added.slice(0, 3).map(line),
+    ...pending.slice(0, 2).map((x) => line(x) + ' — 앱에서 승인해 주세요'),
+    ...failed.slice(0, 2).map((x) => line(x) + ' — 직접 적어 주세요')].join('\n');
+  // tag 를 결제마다 다르게 — 같으면 앞 결제 알림을 덮어쓴다
+  return { title, body, tag: 'pay-' + Date.now() };
+}
+
 // 💳 카드 문자 중계 — 단축어가 '메시지 받았을 때' 로 보낸 문자를 수신함에 쌓는다.
 //   워치 중계와 같은 구조다. 로그인 토큰 없이 uid + 열쇠로 신분을 증명하고,
 //   Firestore 규칙이 그 열쇠를 uploadKeys 로 대조한다.
@@ -799,9 +828,15 @@ async function handleRelayExpense(request, env, url) {
   if (!uid) return json({ error: '주소에 uid 가 없어요. 앱에서 주소를 다시 복사해 넣어주세요' }, 400);
   const useAdmin = !!viaToken || (await legacyKeyOk(env, uid, keyFromUrl));
 
+  // 💳 Apple Pay — 아이폰 '거래' 자동화가 금액·가맹점을 따로 보낸다 ({ via:'wallet', amount, store })
+  const wallet = !!(parsed && parsed.via === 'wallet');
+  const payAmount = wallet ? String(parsed.amount == null ? '' : parsed.amount).trim().slice(0, 40) : '';
+  const payStore = wallet ? String(parsed.store == null ? '' : parsed.store).trim().slice(0, 60) : '';
+
   // 문자는 본문으로도, 주소(?text=)로도 올 수 있다 — 단축어 설정이 사람마다 다르다
   let text = '';
-  if (parsed && parsed.fields && parsed.fields.text) text = String(parsed.fields.text.stringValue || '');
+  if (wallet) text = payAmount ? `결제 ${payAmount.replace(/^₩\s*/, '')}${/원$|[$€£¥A-Za-z]/.test(payAmount) ? '' : '원'} ${payStore}` : '';   // 바로 못 적으면 앱이 읽을 모양
+  else if (parsed && parsed.fields && parsed.fields.text) text = String(parsed.fields.text.stringValue || '');
   else if (parsed && typeof parsed.text === 'string') text = parsed.text;
   else if (url && url.searchParams.get('text')) text = url.searchParams.get('text');
   else text = stripBreaks(raw).slice(0, 2000);
@@ -810,6 +845,19 @@ async function handleRelayExpense(request, env, url) {
   const src = String((url && url.searchParams.get('src')) || (parsed && typeof parsed.src === 'string' && parsed.src) || '') === 'shot' ? 'shot' : '';
   text = String(text || '').trim().slice(0, src ? 4000 : 2000);
   if (!text) return json({ error: src ? '화면에서 글자를 못 읽었어요' : '문자 내용이 비어 있어요' }, 400);
+
+  // 먼저 비서 서버에 넘겨 가계부에 바로 적는다 — 앱을 안 열어도 들어가고 AI 비서도 바로 본다.
+  //   못 적으면(취소·외화·못 읽음·서버 문제) 아래 예전 길로 수신함에 쌓아 앱이 처리한다.
+  if (viaToken) {
+    const done = await recordPayNow(env, relayTok, { via: wallet ? 'wallet' : (src || 'sms'), text, amount: payAmount, store: payStore });
+    if (done) {
+      await noteRelay(env, uid, 'expense', 'direct', true);
+      let pushed = { sent: 0 };
+      const msg = payNotice(done);
+      if (msg) { try { pushed = await sendToUser(env, uid, msg); } catch (e) {} }
+      return json({ ok: true, recorded: true, skipped: done.skipped, results: done.results, push: pushed });
+    }
+  }
 
   // ⚠️ 규칙의 hasOnly 목록에 없는 항목을 넣으면 저장이 통째로 거부된다.
   const proj = env.FIREBASE_PROJECT_ID;
@@ -1887,4 +1935,4 @@ function json(body, status = 200) {
     // 개인 내용(위젯·요약)이 중간 캐시나 기기 캐시에 남지 않게
     headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...cors(ENV) },
   });
-}
+}

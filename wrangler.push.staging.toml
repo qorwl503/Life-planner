@@ -14,3 +14,8 @@ STAGE = "staging"
 # Gemini 가 안 될 때 대신 쓰는 Cloudflare 무료 AI (하루 무료 한도 안에서만, 넘으면 그날만 멈춤)
 [ai]
 binding = "AI"
+
+# 💳 결제를 가계부에 바로 적는 비서 서버. 이 Worker 가 먼저 배포돼 있어야 한다
+[[services]]
+binding = "MCP"
+service = "myplanner-mcp-staging"

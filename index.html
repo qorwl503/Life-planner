@@ -14122,10 +14122,9 @@ function renderMoney() {
     </div>
     ${suspectCancelRows().length ? `<button onclick="openSuspectRows()" style="width:100%; margin:-4px 0 12px; padding:10px; border:0.5px solid var(--border-tertiary); background:var(--bg-secondary); color:var(--text-secondary); border-radius:10px; font-size:12px; font-weight:700; font-family:inherit;">🔎 확인이 필요한 결제 ${suspectCancelRows().length}건 (취소·거절 문자였을 수 있어요)</button>` : ''}
     ${(budget.pendingCancels || []).length ? `<button onclick="openPendingCancels()" style="width:100%; margin:-4px 0 12px; padding:10px; border:1px solid var(--text-warning); background:var(--bg-warning); color:var(--text-warning); border-radius:10px; font-size:12px; font-weight:700; font-family:inherit;">↩️ 취소 확인 대기 ${(budget.pendingCancels || []).length}건 — 원래 결제를 골라 주세요</button>` : ''}
-    <!-- ⚡ 결제 알림 뒷면 톡톡: 2026-12-10 사용자 요청으로 잠시 숨김 (단축어 직접 만들기가 번거로움).
-         지금은 미니뚕·ChatGPT 에 캡처를 보내 기록한다. 나중에 보강할 때 다시 연다 — 코드·서버는 그대로 둔다. -->
-    <button onclick="openShotExpenseGuide()" style="display:none; width:100%; margin:-4px 0 12px; padding:10px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); color:var(--text-secondary); border-radius:10px; font-size:11.5px; font-weight:700; cursor:pointer; font-family:inherit;">
-      ⚡ 결제 알림 뒷면 톡톡으로 넣기
+    <!-- ⚡ 2026-12-22 다시 열음: 아이폰 앱이 단축어 동작을 대신 만들어 준다 (직접 만들던 것은 openShotExpenseGuide 에 남아 있다) -->
+    <button onclick="openPayAutoGuide()" style="width:100%; margin:-4px 0 12px; padding:10px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); color:var(--text-secondary); border-radius:10px; font-size:11.5px; font-weight:700; cursor:pointer; font-family:inherit;">
+      ⚡ 결제 자동 기록 (Apple Pay · 문자 · 알림 화면)
     </button>`;
 
   if (typeof window.fixedExpanded === 'undefined') window.fixedExpanded = false;
@@ -22607,22 +22606,105 @@ function parseShotExpenses(text) {
   return out.slice(0, 20);
 }
 
-async function openShotExpenseGuide() {
+// 결제용 전용 주소. 받아둔 주소가 서버에서 끊겼거나 없으면 새로 받는다. 서버가 없으면 ''
+async function ensurePayAddress() {
   const relay = pushServerUrl();
   const ready = await checkRelayReady();
   let tok = relayToken('expense');
-  // 받아둔 전용 주소가 서버에 살아 있는지 확인하고, 없으면 자동으로 새로 받는다 (사용자가 할 일 없음)
   if (relay && ready) {
     try {
       const st = await fetch(relay.replace(/\/+$/, '') + '/keys/status', { method: 'POST', headers: await pushAuthHeaders(), body: '{}' }).then(r => r.json());
-      const alive = st && st.purposes && st.purposes.expense;
-      if (!tok || !alive) {
+      // 확인에 실패한 것(오류 응답)을 '끊겼다'로 보면 멀쩡한 주소를 새로 받아 기존 단축어가 끊긴다
+      if (st && st.purposes && (!tok || !st.purposes.expense)) {
         const d = await fetch(relay.replace(/\/+$/, '') + '/keys/issue', { method: 'POST', headers: await pushAuthHeaders(), body: JSON.stringify({ purpose: 'expense' }) }).then(r => r.json());
         if (d && d.token) { settings.relayTokens = Object.assign({}, settings.relayTokens || {}, { expense: d.token }); saveData(); tok = d.token; }
       }
     } catch (e) { console.warn('결제 알림 주소 확인 실패:', e); }
   }
-  const url = (relay && tok) ? `${relay.replace(/\/+$/, '')}/relay/expense?t=${encodeURIComponent(tok)}&src=shot` : '';
+  return (relay && tok) ? `${relay.replace(/\/+$/, '')}/relay/expense?t=${encodeURIComponent(tok)}` : '';
+}
+
+function nativePayLink() {
+  if (!isNativeApp()) return null;
+  const C = window.Capacitor;
+  // 예전에 설치한 앱에는 이 기능이 없다
+  if (typeof C.isPluginAvailable === 'function' && !C.isPluginAvailable('PayLink')) return null;
+  try { return (C.Plugins && C.Plugins.PayLink) || (C.registerPlugin ? C.registerPlugin('PayLink') : null); }
+  catch (e) { return null; }
+}
+
+// 연결 버튼: 전용 주소를 아이폰 앱에 넘긴다. 그 뒤로는 단축어 동작이 주소 없이 쓰인다
+async function linkPayToApp() {
+  const P = nativePayLink();
+  if (!P) { showToast('새 아이폰 앱에서만 할 수 있어요'); return; }
+  showToast('연결하는 중…');
+  const url = await ensurePayAddress();
+  if (!url) { showToast('서버에 못 닿았어요. 설정 → 알림을 켠 뒤 다시 해주세요'); return; }
+  try { await P.link({ url }); showToast('✅ 연결했어요'); }
+  catch (e) { showToast('연결 못 했어요: ' + String((e && e.message) || e).slice(0, 50)); }
+  openPayAutoGuide();
+}
+
+async function openPayAutoGuide() {
+  const P = nativePayLink();
+  let linked = false;
+  if (P) { try { linked = !!(await P.status()).linked; } catch (e) {} }
+  const card = (title, sub, steps) => `
+      <div style="padding:12px; border:0.5px solid var(--border-tertiary); border-radius:12px; margin-bottom:10px;">
+        <div style="font-size:12.5px; font-weight:800;">${title}</div>
+        <div style="font-size:11px; color:var(--text-tertiary); margin:2px 0 8px;">${sub}</div>
+        <ol style="margin:0; padding-left:18px; font-size:11.5px; color:var(--text-secondary); line-height:1.9;">${steps.map(x => `<li>${x}</li>`).join('')}</ol>
+      </div>`;
+  const btn = (label, fn, main) => `<button onclick="${fn}" style="width:100%; margin-bottom:12px; padding:12px; border:${main ? 'none' : '0.5px solid var(--border-tertiary)'}; background:${main ? 'var(--accent-tab, #6B5B96)' : 'var(--bg-primary)'}; color:${main ? '#fff' : 'var(--text-secondary)'}; border-radius:10px; font-size:12.5px; font-weight:800; cursor:pointer; font-family:inherit;">${label}</button>`;
+  modal.innerHTML = `
+    <div class="modal">
+      <div class="modal-handle"></div>
+      <div class="modal-header">
+        <button class="modal-cancel" onclick="closeModal()">닫기</button>
+        <h2 style="font-size:15px;">⚡ 결제 자동 기록</h2>
+        <span style="width:44px;"></span>
+      </div>
+      <div style="padding:0 16px 20px;">
+      ${P ? `
+        <div style="padding:11px 12px; background:var(--bg-${linked ? 'success' : 'info'}); color:var(--text-${linked ? 'success' : 'info'}); border-radius:10px; margin-bottom:12px; font-size:11.5px; line-height:1.8;">
+          ${linked ? '✅ <b>연결됐어요.</b> 아래에서 쓰는 방법만 한 번씩 켜세요.' : '먼저 이 아이폰을 연결하세요. 그다음 아래에서 쓰는 방법만 한 번씩 켜면 돼요.'}
+        </div>
+        ${btn(linked ? '🔄 다시 연결' : '🔗 이 아이폰 연결하기', 'linkPayToApp()', !linked)}
+        ${card('📱 Apple Pay', '결제하는 순간 자동으로', [
+          '<b>단축어</b> 앱 → <b>자동화</b> → <b>+</b> → <b>거래</b>(지갑)',
+          '카드를 고르고 <b>즉시 실행</b>',
+          '동작에서 <b>MyPlanner → Apple Pay 결제 기록</b>',
+          '<b>금액</b>·<b>판매자</b> 칸에 <b>단축어 입력</b>을 넣고, 한 번 더 눌러 각각 금액·판매자로 바꾸기',
+        ])}
+        ${card('💬 카드 문자', '문자가 오는 순간 자동으로', [
+          '<b>자동화</b> → <b>+</b> → <b>메시지</b> → 메시지에 포함 <b>승인</b> → <b>즉시 실행</b>',
+          '동작에서 <b>MyPlanner → 결제 문자 기록</b>',
+          '<b>내용</b> 칸에 <b>단축어 입력</b>(메시지) 넣기',
+        ])}
+        ${card('👆 카드·토스 앱 알림', '아이폰은 다른 앱 알림을 못 읽게 막아서, 알림이 뜬 화면을 뒷면 두 번 톡톡으로 읽어요', [
+          '<b>단축어</b> → <b>+</b> → <b>스크린샷 찍기</b>, <b>MyPlanner → 화면에서 결제 기록</b>',
+          '아이폰 <b>설정 → 손쉬운 사용 → 터치 → 뒷면 탭 → 이중 탭</b>에서 그 단축어 고르기',
+        ])}
+        <div style="padding:10px 12px; background:var(--bg-secondary); border-radius:10px; font-size:11px; color:var(--text-tertiary); line-height:1.8;">
+          · 앱을 안 열어도 바로 가계부에 들어가고, AI 비서도 바로 볼 수 있어요<br>
+          · 같은 결제가 Apple Pay·문자로 두 번 와도 한 번만 적어요<br>
+          · 취소·외화 결제는 앱을 열 때 확인해요<br>
+          · 화면 사진은 폰 밖으로 안 나가고 글자만 보내요<br>
+          · Siri 에게 "MyPlanner 결제 기록"이라고 해도 돼요
+        </div>` : `
+        <div style="padding:11px 12px; background:var(--bg-info); color:var(--text-info); border-radius:10px; margin-bottom:12px; font-size:11.5px; line-height:1.8;">
+          ${isNativeApp() ? '지금 설치된 앱은 예전 판이에요. <b>새 아이폰 앱</b>으로 업데이트하면' : '<b>MyPlanner 아이폰 앱</b>을 설치하고 앱에서 이 화면을 열면'} 단축어를 직접 만들지 않고 연결할 수 있어요.
+        </div>
+        ${btn('💬 앱 없이 — 문자 연동 직접 만들기', 'openSmsSyncGuide()', false)}
+        ${btn('👆 앱 없이 — 뒷면 톡톡 직접 만들기', 'openShotExpenseGuide()', false)}`}
+      </div>
+    </div>`;
+  modal.classList.add('show');
+}
+
+async function openShotExpenseGuide() {
+  const base = await ensurePayAddress();
+  const url = base ? base + '&src=shot' : '';
   const step = (n, html) => `<div style="display:flex; gap:9px; margin-bottom:9px;"><div style="flex:none; width:20px; height:20px; border-radius:10px; background:var(--accent-tab, #6B5B96); color:#fff; font-size:11px; font-weight:800; display:flex; align-items:center; justify-content:center;">${n}</div><div style="font-size:11.5px; color:var(--text-secondary); line-height:1.7;">${html}</div></div>`;
   modal.innerHTML = `
     <div class="modal">
@@ -22646,11 +22728,11 @@ async function openShotExpenseGuide() {
       ${step(3, `동작 3개를 순서대로 넣기<br>· <b>스크린샷 찍기</b><br>· <b>이미지에서 텍스트 추출</b><br>· <b>URL의 콘텐츠 가져오기</b> → URL 자리에 복사한 주소 붙여넣기 → <b>방법 POST</b>, <b>본문 JSON</b>, 키 <code>text</code> 값은 <b>추출된 텍스트</b>`)}
       ${step(4, `아이폰 <b>설정 → 손쉬운 사용 → 터치 → 뒷면 탭 → 이중 탭</b> → <b>결제 기록</b> 고르기<br><span style="opacity:0.8;">동작 버튼이 있는 아이폰은 설정 → 동작 버튼 → 단축어 → 결제 기록 도 돼요</span>`)}
       <div style="padding:10px 12px; background:var(--bg-success); border-radius:10px; margin-top:6px; font-size:11px; color:var(--text-success); line-height:1.7;">
-        끝! 결제 알림이 뜨면 뒷면을 두 번 톡톡. 서버에 닿으면 <b>💳 카드 내역 도착</b> 알림이 오고, 앱을 열 때 가계부에 들어가요.
+        끝! 결제 알림이 뜨면 뒷면을 두 번 톡톡. 바로 가계부에 들어가고 <b>💳 기록했어요</b> 알림이 와요.
       </div>
       <div style="font-size:10.5px; color:var(--text-tertiary); line-height:1.7; margin-top:10px;">
         · 같은 날짜·금액·가맹점이 이미 있으면 넣지 않아요<br>
-        · <b>취소</b> 알림은 자동으로 빼지 않아요 — 가계부에서 직접 지워주세요<br>
+        · <b>취소</b> 알림은 앱을 열 때 원래 결제와 짝지어요<br>
         · 이 주소가 남에게 보였다면 아래에서 새로 받으세요 (옛 주소는 바로 끊겨요)
       </div>
       <button onclick="issueRelayAddress('expense', openShotExpenseGuide)" style="width:100%; margin-top:10px; padding:10px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); color:var(--text-secondary); border-radius:10px; font-size:11.5px; font-weight:700; cursor:pointer; font-family:inherit;">🔄 주소 새로 받기</button>

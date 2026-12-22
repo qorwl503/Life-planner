@@ -14,9 +14,10 @@
 
 import { OAuthProvider, AuthorizationError, CimdFetchError } from '@cloudflare/workers-oauth-provider';
 import DASHBOARD_HTML from './dashboard.html';
+import { readPay, findSamePay, guessCat } from './pay.js';
 import { cleanPayload, planSync, syncedAsset, putState, getState, pairDevice, unpairDevice, isPaired, deviceUid, overlay } from './broker.js';
 
-const VERSION = '2026-12-10.4';
+const VERSION = '2026-12-22.1';
 const enc = (s) => new TextEncoder().encode(s);
 const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';');
 
@@ -1458,6 +1459,52 @@ async function handleBrokerSync(request, env) {
   return json({ ok: true, applied, failed: failed.length, review: plan.review.fresh.length + plan.review.missing.length + plan.review.many });
 }
 
+// 💳 알림 서버(myplanner-push)가 넘긴 결제를 바로 가계부에 적는다.
+//   신분은 단축어 전용 주소의 토큰으로 확인한다 — 두 서버가 같은 PUSH_KV 에서 해시로 대조한다.
+//   handled:false 면 아무것도 적지 않은 것 → 알림 서버가 예전처럼 앱 수신함에 넣는다.
+async function payUid(env, tok) {
+  if (!env.PUSH_KV || !/^[0-9a-f]{40,128}$/.test(String(tok || ''))) return '';
+  const h = b64url(new Uint8Array(await crypto.subtle.digest('SHA-256', enc(String(tok)))));
+  let rec = null;
+  try { rec = JSON.parse((await env.PUSH_KV.get('rt:' + h)) || 'null'); } catch (e) {}
+  return rec && rec.uid && rec.purpose === 'expense' ? String(rec.uid) : '';
+}
+async function handlePay(request, env) {
+  if (request.method !== 'POST' || request.headers.get('Origin')) return json({ error: 'not allowed' }, 405);
+  const uid = await payUid(env, request.headers.get('X-Relay-Token'));
+  if (!uid || !allowedUids(env).includes(uid)) return json({ handled: false, reason: '허용되지 않은 계정' }, 401);
+  if (!rateOk('pay|' + uid)) return json({ handled: false, reason: '너무 자주 보냄' }, 429);
+  const p = await request.json().catch(() => null);
+  if (!p || !['sms', 'shot', 'wallet'].includes(p.via)) return json({ handled: false, reason: '형식 오류' }, 400);
+  const now = Date.now();
+  const read = readPay({ via: p.via, text: str(p.text, 4000), amount: str(p.amount, 40), store: str(p.store, 60) }, now);
+  if (read.skip) return json({ handled: true, skipped: read.skip, results: [] });
+  if (read.defer) return json({ handled: false, reason: read.defer });
+  const token = await userIdToken(env, uid, 'assistant');
+  const cfg = await assertEnabled(env, token, uid);
+  const ctx = { uid, profile: 'assistant', app: '결제 알림', token, cfg };
+  const results = [];
+  for (const it of read.items) {
+    const row = { id: now + Math.random(), dateKey: it.date, amt: it.amount, cat: it.income ? '기타입금' : guessCat(it.store), memo: it.store,
+      type: it.income ? 'income' : 'expense', src: p.via === 'shot' ? 'shot' : 'sms', fromSms: true, payVia: p.via, payAt: now };
+    const brief = { date: row.dateKey, amount: row.amt, store: row.memo, category: row.cat, kind: row.type };
+    let r;
+    try {
+      // 겹침 확인을 build 안에서 한다 — Apple Pay 와 문자가 동시에 와도 나중 것이 최신 목록을 다시 읽고 멈춘다
+      r = await writeChange(env, ctx, 'add_expense', { amount: row.amt, kind: row.type }, [fpath('budget', 'expenses')], (d) => {
+        if (findSamePay(d.budget && d.budget.expenses, it, p.via, now)) return { noop: true, summary: '' };
+        return { fields: {}, mask: [], transforms: [{ fieldPath: 'budget.expenses', appendMissingElements: { values: [toFs(row)] } }],
+          summary: `${it.income ? '입금' : '지출'} 자동 기록: ${row.dateKey} ${row.cat} ${row.amt.toLocaleString('ko-KR')}원${row.memo ? ' (' + row.memo + ')' : ''}`,
+          target: { kind: 'expense', id: String(row.id) }, after: row };
+      }, { dedupe: row.amt >= 1000000 });   // 큰 금액은 '승인 대기'가 두 장 생기지 않게
+    } catch (e) { r = { error: str(e && e.message, 120) }; }
+    results.push({ ...brief, state: r.ok ? 'added' : r.noop || r.duplicate ? 'duplicate' : r.pending ? 'pending' : 'failed' });
+  }
+  // 하나도 못 넣었으면 통째로 수신함에 맡긴다. 일부만 실패하면 넣은 것과 겹치므로 실패로 알린다
+  if (results.every((x) => x.state === 'failed')) return json({ handled: false, reason: '저장 실패' });
+  return json({ handled: true, results });
+}
+
 const AuthUi = {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -1466,6 +1513,9 @@ const AuthUi = {
     if (url.pathname.startsWith('/app/')) return handleAppApi(request, env, url);
     if (url.pathname === '/broker/sync' || url.pathname === '/broker/check') {
       try { return await handleBrokerSync(request, env); } catch (e) { return json({ error: str((e && e.message) || '저장하지 못했어요', 120) }, 503); }
+    }
+    if (url.pathname === '/pay/ingest') {
+      try { return await handlePay(request, env); } catch (e) { return json({ handled: false, reason: str((e && e.message) || '저장 실패', 120) }, 503); }
     }
     if (url.pathname !== '/authorize') return new Response('Not found', { status: 404 });
     try {

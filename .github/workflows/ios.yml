@@ -40,6 +40,7 @@ jobs:
           npm install
           npx cap add ios
           npx cap sync ios
+          bash ios-src/install.sh   # 💳 단축어 '결제 기록' 동작
 
       # ❤️ 건강 앱(운동 기록) 읽기 — 아이폰이 '왜 필요한지' 문구를 반드시 요구한다
       - name: 건강 앱 권한 문구 넣기
@@ -71,6 +72,8 @@ jobs:
 
           APP=$(find build/Build/Products -maxdepth 2 -name 'App.app' -type d | head -1)
           if [ -z "$APP" ]; then echo "App.app 을 찾지 못했습니다"; exit 1; fi
+          # 단축어에 나올 동작 목록이 실제로 만들어졌는지 확인 — 없으면 설치해도 동작이 안 보인다
+          grep -rq RecordWalletPaymentIntent "$APP/Metadata.appintents" || { echo "결제 기록 동작이 앱에 들어가지 않았습니다"; exit 1; }
           rm -rf Payload && mkdir Payload
           cp -R "$APP" Payload/
           zip -qry MyPlanner.ipa Payload
@@ -92,7 +95,16 @@ jobs:
           zip -qry MyPlanner-health.ipa Payload
           ls -la MyPlanner.ipa MyPlanner-health.ipa
 
+      # main 이 아닌 가지에서 돌리면 시험 빌드 — '최신 릴리스' 를 건드리지 않고 파일만 남긴다
+      - name: 시험 빌드 보관
+        if: github.ref != 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: MyPlanner-test
+          path: native/ios/App/MyPlanner*.ipa
+
       - name: 릴리스에 올리기
+        if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ios-${{ github.run_number }}

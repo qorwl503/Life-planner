@@ -1,0 +1,156 @@
+// 💳 결제 알림 → 가계부 바로 기록 (해석·중복 판단만 한다. 저장은 index.js 의 writeChange 가 맡는다)
+//
+// 들어오는 길 (via)
+//   sms  카드 문자·말로 한 내용   shot  결제 알림이 뜬 화면의 글자   wallet  Apple Pay 결제 (금액·가맹점이 따로 온다)
+//
+// readPay() 의 답
+//   { items: [...] }     바로 기록할 결제
+//   { skip: '이유' }     돈이 안 나간 알림 (거절·광고·청구 안내) — 기록하지 않는다
+//   { defer: '이유' }    사람이 봐야 하는 것 (취소 짝짓기·외화·못 읽음) — 앱 수신함에 맡긴다
+
+const NUM = '(\\d{1,3}(?:,\\d{3})+|\\d{3,})';
+const AMT = new RegExp('(?:₩\\s*)?' + NUM + '\\s*원|₩\\s*' + NUM);
+const NOT_PAID = /거절|승인\s*실패|결제\s*실패|한도\s*초과|잔액\s*부족/;
+const NOTICE = /\(광고\)|\[광고\]|결제\s*예정|출금\s*예정|명세서|청구서|청구\s*금액|이용\s*대금/;
+const CANCEL = /취소|환불|환급/;
+const PAY_WORD = /승인|결제|사용|일시불|할부|체크|출금|입금|이체/;
+const INCOME = /입금|급여|월급|이체받/;
+const pad = (n) => String(n).padStart(2, '0');
+
+// 가맹점 이름 → 분류. 위에서부터 먼저 맞는 것이 이긴다 (앱의 guessExpenseCategoryFromText 와 같은 순서)
+const RULES = [
+  ['배달', ['배달의민족', '배민', '요기요', '쿠팡이츠', '땡겨요', '우아한형제들']],
+  ['카페·간식', ['스타벅스', '이디야', '투썸', '커피', '컴포즈', '파스쿠찌', '할리스', '폴바셋', '블루보틀', '카페', '공차', '설빙', '베이커리', '파리바게뜨', '뚜레쥬르', '던킨', '배스킨', '떡집', 'starbucks', 'coffee', 'cafe', 'bakery', 'dunkin']],
+  ['술·모임', ['호프', '포차', '이자카야', '와인', '맥주', '주점', '술집']],
+  ['식비', ['맥도날드', '버거킹', '롯데리아', '맘스터치', 'bbq', 'bhc', '교촌', '피자', '치킨', '스시', '초밥', '고깃집', '뷔페', '아웃백', '빕스', '김밥', '분식', '한솥', '국밥', '족발', '보쌈', '식당', '백반', 'mcdonald', 'burger', 'pizza', 'gs25', '^cu', '세븐일레븐', '이마트24', '미니스톱']],
+  ['쇼핑·의류', ['무신사', '29cm', 'uniqlo', '유니클로', '자라', 'h&m', '스파오', '탑텐', '에이블리', '지그재그', '이케아', '한샘', '전자랜드', '하이마트']],
+  ['마트·생필품', ['이마트', '홈플러스', '코스트코', '롯데마트', '하나로마트', '트레이더스', '컬리', '오아시스', '다이소', 'daiso', '올리브영', 'oliveyoung', 'costco', '세탁', '크린토피아']],
+  ['교통', ['카카오t', '우버', '택시', '지하철', '버스', '티머니', 't머니', '코레일', 'srt', 'ktx']],
+  ['차량', ['주유', '칼텍스', 'sk에너지', 's-oil', '오일뱅크', '주차', '파킹', '하이패스', '통행료']],
+  ['통신·구독', ['넷플릭스', 'netflix', '티빙', '디즈니', 'disney', '유튜브', 'youtube', 'apple.com', 'spotify', 'chatgpt', 'claude', '왓챠', '밀리의서재', 'skt', 'lg유플', '알뜰폰', '스팀', '앱스토어']],
+  ['쇼핑·의류', ['쿠팡', '11번가', '지마켓', '옥션', '네이버페이', 'ssg', '알리익스프레스']],
+  ['반려동물', ['동물병원', '펫', '애견']],
+  ['병원·약', ['약국', '병원', '한의원', '치과', '내과', '의원', '피부과']],
+  ['운동', ['헬스', '피트니스', '필라테스', '요가', '크로스핏', '수영']],
+  ['미용', ['미용실', '헤어', '네일', '왁싱', '에스테틱', '바버']],
+  ['공부·도서', ['교보문고', '예스24', 'yes24', '알라딘', '영풍문고', '서점']],
+  ['문화·취미', ['cgv', '메가박스', '시네마', '티켓', '전시', '공연']],
+];
+export function guessCat(store) {
+  const t = String(store || '').toLowerCase().replace(/\s+/g, '');
+  if (!t) return '기타';
+  for (const [cat, kws] of RULES) if (kws.some((k) => (k[0] === '^' ? t.startsWith(k.slice(1)) : t.includes(k)))) return cat;
+  return '기타';
+}
+
+const kst = (now) => new Date(now + 9 * 3600 * 1000);
+const dayKey = (d) => d.toISOString().slice(0, 10);
+
+// 글자 속 날짜. 연도가 없으면 올해 — 미래가 되면 작년 (1월 1일에 온 12/31 문자)
+function readDate(t, now) {
+  const today = dayKey(kst(now));
+  let y, m, d;
+  let x = t.match(/(20\d{2})[-./](\d{1,2})[-./](\d{1,2})(?!\d)/);
+  if (x) [y, m, d] = [Number(x[1]), Number(x[2]), Number(x[3])];
+  else {
+    x = t.match(/(?:^|[^\d/.-])(\d{1,2})[/.-](\d{1,2})(?![\d,/.-])/) || t.match(/(\d{1,2})월\s*(\d{1,2})일/);
+    if (!x) return today;
+    [y, m, d] = [Number(today.slice(0, 4)), Number(x[1]), Number(x[2])];
+    if (`${y}-${pad(m)}-${pad(d)}` > dayKey(kst(now + 86400000))) y--;
+  }
+  const probe = new Date(Date.UTC(y, m - 1, d));
+  if (probe.getUTCMonth() !== m - 1 || probe.getUTCDate() !== d) return today;
+  const key = dayKey(probe);
+  return key > dayKey(kst(now + 86400000)) ? today : key;
+}
+
+// 결제 글자에서 가맹점만 남긴다: 가맹점이 아닌 조각을 줄바꿈으로 지우고, 금액 뒤쪽 조각을 먼저 고른다
+const NOISE = [
+  /\[[^\]]*\]/g, /(?:누적|잔액|한도|포인트|적립|통장)[^\n]*/g,
+  /20\d{2}[-./]\d{1,2}[-./]\d{1,2}/g, /\d{1,2}월\s*\d{1,2}일/g, /(?<!\d)\d{1,2}[/.-]\d{1,2}(?!\d)/g, /\d{1,2}:\d{2}(?::\d{2})?/g,
+  /(?:신한|KB국민|국민|KB|삼성|현대|롯데|우리|하나|NH농협|농협|NH|BC|비씨|씨티|카카오뱅크|카카오페이|케이뱅크|토스뱅크|토스)?\s*(?:체크|신용)?카드\s*(?:\(\d+\)|\d{3,4}(?!\d))?/g,
+  /(?:^|(?<=[\s\n]))(?:카카오뱅크|카카오페이|케이뱅크|토스뱅크|토스|네이버페이|삼성페이)(?=\s|$)/g,
+  /[가-힣]\*+[가-힣]*\s*님?/g, /[가-힣]{2,4}님/g, /\([^)]*\)/g,
+  /일시불|할부|\d+\s*개월|해외승인|승인번호\s*\d*|(?:승인|결제|사용|출금|입금|이체)(?:\s*(?:완료|되었습니다|됐어요|했어요|알림|내역))?/g,
+  /(?:^|(?<=[\s\n]))(?:체크|완료|에서|방금|지금|어제|오전|오후|\d+\s*(?:분|시간)\s*전)(?=\s|$)/g,
+];
+const strip = (x) => NOISE.reduce((s, re) => s.replace(re, '\n'), x);
+const pick = (x) => strip(x).split('\n').map((s) => s.replace(/^[\s,.:·|/~-]+|[\s,.:·|/~-]+$/g, '').replace(/\s+/g, ' ').replace(/(?<=\S{2})에서$/, ''))
+  .find((s) => s.length >= 2 && s.length <= 40 && /[가-힣A-Za-z]/.test(s)) || '';
+
+function readOne(text, now) {
+  // 누적·잔액 금액을 결제 금액으로 읽지 않게 먼저 지운다
+  const t = String(text).replace(/(?:누적|잔액|한도|포인트|적립)[^\n]*?\d[\d,]*\s*원/g, ' ');
+  const m = t.match(AMT);
+  if (!m) return null;
+  const amount = Number((m[1] || m[2]).replace(/,/g, ''));
+  if (!(amount >= 100 && amount < 100000000)) return null;
+  const store = pick(t.slice(m.index + m[0].length)) || pick(t.slice(0, m.index));
+  return { amount, store, date: readDate(t, now), income: INCOME.test(t) && !/출금|결제|승인/.test(t) };
+}
+
+// 화면 글자: 금액이 있는 줄마다 그 알림의 앞뒤 줄을 묶어 읽는다
+function readShot(text, now) {
+  const lines = String(text).split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+  const body = lines.map((l) => l.replace(/(?:누적|잔액|한도|포인트|적립).*$/, ''));
+  const has = (i) => i >= 0 && i < lines.length && AMT.test(body[i]);
+  const out = [];
+  let odd = false;
+  for (let i = 0; i < lines.length; i++) {
+    if (!has(i)) continue;
+    const prev = i > 0 && !has(i - 1) ? lines[i - 1] : '';
+    const next = i + 1 < lines.length && !has(i + 1) ? lines[i + 1] : '';
+    const near = [prev, lines[i], next].join('\n');
+    if (NOT_PAID.test(near) || NOTICE.test(near)) continue;
+    if (CANCEL.test(lines[i]) || CANCEL.test(prev)) { odd = true; continue; }
+    if (!PAY_WORD.test(near)) continue;                       // 광고·쿠폰 금액
+    const p = readOne(body[i], now);
+    if (!p) continue;
+    if (!p.store) p.store = pick(next) || pick(prev);
+    p.date = readDate(near, now);
+    p.income = INCOME.test(near) && !/출금|결제|승인/.test(near);
+    if (!out.some((o) => o.amount === p.amount && o.store === p.store && o.date === p.date)) out.push(p);
+  }
+  return { out: out.slice(0, 20), odd };
+}
+
+export function readPay(p, now = Date.now()) {
+  if (p.via === 'wallet') {
+    const raw = String(p.amount == null ? '' : p.amount).trim();
+    if (/[$€£¥]|USD|EUR|JPY|GBP|CNY/i.test(raw)) return { defer: '외화 결제' };
+    const amount = Math.round(Number(raw.replace(/[^\d.-]/g, '')));
+    if (!(amount > 0 && amount < 100000000)) return { defer: '금액을 못 읽음' };
+    return { items: [{ amount, store: String(p.store || '').trim().slice(0, 40), date: dayKey(kst(now)), income: false }] };
+  }
+  const text = String(p.text || '').trim();
+  if (p.via === 'shot') {
+    const { out, odd } = readShot(text, now);
+    // 취소가 섞여 있으면 전부 앱에 맡긴다 — 반만 넣으면 나머지를 앱이 또 넣어 겹친다
+    if (odd) return { defer: '취소가 섞인 화면' };
+    return out.length ? { items: out } : { defer: '결제 내역을 못 찾음' };
+  }
+  if (NOT_PAID.test(text)) return { skip: '승인이 거절된 결제' };
+  if (NOTICE.test(text)) return { skip: '결제가 아닌 안내' };
+  if (CANCEL.test(text)) return { defer: '취소·환불' };
+  const one = readOne(text, now);
+  return one ? { items: [one] } : { defer: '금액을 못 읽음' };
+}
+
+const norm = (x) => String(x || '').toLowerCase().replace(/\([^)]*\)|㈜|주식회사|[\s\p{P}\p{S}]/gu, '');
+const sameStore = (a, b) => { const x = norm(a), y = norm(b); return !!x && !!y && (x.includes(y) || y.includes(x)); };
+
+// 한 번 결제하면 Apple Pay·문자·캡처가 따로 들어온다. 같은 결제면 이미 있는 줄을 돌려준다.
+//   · 다른 길로 10분 안에 온 같은 금액 → 같은 결제 (길마다 가맹점 표기가 달라 이름은 안 본다)
+//   · 같은 길로 다시 온 것 → 가맹점이 같고 2분 안일 때만 (커피 두 잔을 따로 산 건 둘 다 남긴다)
+//   · 캡처는 지난 알림을 다시 찍을 수 있어 그날 자동 기록과 금액이 같으면 겹친 것으로 본다
+//   · 손으로·AI 로 적은 것은 가맹점까지 비슷할 때만
+export function findSamePay(rows, item, via, now = Date.now()) {
+  return (rows || []).find((e) => {
+    if (!e || e.dateKey !== item.date || Number(e.amt) !== item.amount || (e.type || 'expense') !== (item.income ? 'income' : 'expense')) return false;
+    if (!e.payVia) return sameStore(e.memo, item.store);
+    if (via === 'shot') return e.payVia !== 'shot' || sameStore(e.memo, item.store) || !item.store || !e.memo;
+    const gap = Math.abs(now - (Number(e.payAt) || 0));
+    if (e.payVia !== via) return gap < 10 * 60000;
+    return gap < 2 * 60000 && (sameStore(e.memo, item.store) || norm(e.memo) === norm(item.store));
+  }) || null;
+}
