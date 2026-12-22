@@ -14,9 +14,12 @@ service cloud.firestore {
       }
       function mcpFieldsOk() {
         let ks = request.resource.data.diff(resource.data).affectedKeys();
-        return ks.hasOnly(['todos', 'budget', 'workoutLog', 'settings', 'dataVersion', 'mutationId', 'updatedAt'])
+        return ks.hasOnly(['todos', 'budget', 'workoutLog', 'settings', 'assets', 'dataVersion', 'mutationId', 'updatedAt'])
           && (!ks.hasAny(['budget']) || request.resource.data.budget.diff(resource.data.budget).affectedKeys().hasOnly(['expenses']))
-          && (!ks.hasAny(['settings']) || request.resource.data.settings.diff(resource.data.settings).affectedKeys().hasOnly(['condition', 'monthlyGoals']));
+          && (!ks.hasAny(['settings']) || request.resource.data.settings.diff(resource.data.settings).affectedKeys().hasOnly(['condition', 'monthlyGoals']))
+          && (!ks.hasAny(['assets']) || (request.resource.data.assets is list
+            && request.resource.data.assets.size() >= resource.data.get('assets', []).size() - 1
+            && request.resource.data.assets.size() <= resource.data.get('assets', []).size() + 1));
       }
       allow read: if owner() && (!isMcp() || mcpOn());
       allow delete: if owner() && !isMcp();
