@@ -14,6 +14,7 @@
 
 import { OAuthProvider, AuthorizationError, CimdFetchError } from '@cloudflare/workers-oauth-provider';
 import DASHBOARD_HTML from './dashboard.html';
+import { cleanPayload, planSync, syncedAsset, putState, getState, pairDevice, unpairDevice, isPaired, deviceUid, overlay } from './broker.js';
 
 const VERSION = '2026-12-10.4';
 const enc = (s) => new TextEncoder().encode(s);
@@ -211,6 +212,7 @@ async function approvalReason(env, ctx, tool, args) {
   if (tool === 'delete_expense' && over > 0 && Number(args._amt) >= over) {
     return `${over.toLocaleString('ko-KR')}원 이상 가계부 삭제`;
   }
+  if (tool === 'broker_sync') return '';   // 이미 앱에서 승인한 종목만, 한 번에 몇 개까지만 (broker.js planSync)
   if (tool === 'propose_life_changes') return '인생 계획은 항상 직접 확인';
   const burst = Number(cfg.burstMax) || BURST_MAX_DEFAULT;
   const n = await recentChangeCount(env, ctx.token, ctx.uid, Date.now() - 5 * 60 * 1000);
@@ -448,7 +450,7 @@ async function assetTool(env, ctx, name, a) {
   const { token, uid } = ctx;
   if (name === 'get_assets') {
     const { data } = await fsGet(env, token, uid, ['assets', fpath('settings', 'assetSnapshots')]);
-    const list = (Array.isArray(data.assets) ? data.assets : []).filter((x) => x && x.id != null).map(assetBrief);
+    const list = overlay((Array.isArray(data.assets) ? data.assets : []).filter((x) => x && x.id != null).map(assetBrief), data.assets, await getState(env, uid));
     const snaps = (data.settings && data.settings.assetSnapshots) || {};
     const last = Object.keys(snaps).sort().pop();
     const sn = last ? snaps[last] : null;
@@ -1386,6 +1388,17 @@ async function handleAppApi(request, env, url) {
     } while (cursor);
     return json({ ok: true, allowed: allowedUids(env).includes(who.uid), connections: out }, 200, cors);
   }
+  // 🏦 증권 잔고 자동 연동 — 연결·끊기·상태 (앱에 로그인한 본인만)
+  if (url.pathname.startsWith('/app/broker/')) {
+    if (!allowedUids(env).includes(who.uid)) return json({ error: '이 계정은 아직 쓸 수 없어요' }, 403, cors);
+    if (url.pathname === '/app/broker/pair') {
+      const b = await request.json().catch(() => ({}));
+      return (await pairDevice(env, who.uid, b && b.device)) ? json({ ok: true }, 200, cors) : json({ error: '연결 정보가 올바르지 않아요. PC 조회 프로그램을 다시 켜 주세요' }, 400, cors);
+    }
+    if (url.pathname === '/app/broker/unpair') { await unpairDevice(env, who.uid); return json({ ok: true }, 200, cors); }
+    if (url.pathname === '/app/broker/status') return json({ paired: await isPaired(env, who.uid), state: await getState(env, who.uid) }, 200, { ...cors, 'Cache-Control': 'no-store' });
+    return json({ error: 'not found' }, 404, cors);
+  }
   if (url.pathname === '/app/selftest') {
     if (env.STAGE !== 'staging') return json({ error: 'not found' }, 404, cors);
     if (!allowedUids(env).includes(who.uid)) return json({ error: 'forbidden' }, 403, cors);
@@ -1408,12 +1421,52 @@ async function handleAppApi(request, env, url) {
   return json({ error: 'not found' }, 404, cors);
 }
 
+// 🏦 집 PC 조회 프로그램이 보내는 잔고 (기기 열쇠로만, 브라우저에서는 못 부른다)
+async function handleBrokerSync(request, env) {
+  if (request.method !== 'POST' || request.headers.get('Origin')) return json({ error: 'not allowed' }, 405);
+  const uid = await deviceUid(env, request.headers.get('Authorization'));
+  if (!uid || !allowedUids(env).includes(uid)) return json({ error: '연결이 끊겼어요. 앱에서 다시 연결해 주세요' }, 401);
+  if (new URL(request.url).pathname === '/broker/check') return json({ ok: true });   // 연결됐는지만 확인
+  if (!rateOk('broker|' + uid)) return json({ error: '너무 자주 보냈어요' }, 429);
+  const raw = await request.text();
+  if (raw.length > 100000) return json({ error: '너무 커요' }, 413);
+  let p = null;
+  try { p = cleanPayload(JSON.parse(raw)); } catch (e) { p = null; }
+  if (!p) return json({ error: '잔고 형식이 이상해서 반영하지 않았어요' }, 400);
+  const token = await userIdToken(env, uid, 'assistant');
+  const cfg = await assertEnabled(env, token, uid);
+  const ctx = { uid, profile: 'assistant', app: '토스 잔고', token, cfg };
+  const { data } = await fsGet(env, token, uid, ['assets']);
+  const plan = planSync(data.assets, p);
+  const failed = [];
+  let applied = 0;
+  for (const c of plan.changes) {
+    const r = await writeChange(env, ctx, 'broker_sync', {}, ['assets'], (d) => {
+      const list = Array.isArray(d.assets) ? d.assets.slice() : [];
+      const i = list.findIndex((x) => x && String(x.id) === c.id);
+      // 다시 읽은 최신 기록으로 한 번 더 판단 — 그 사이 앱에서 연결을 풀었거나 지웠으면 건드리지 않는다
+      if (i < 0 || !planSync([list[i]], p).changes.length) return { noop: true, summary: '' };
+      const before = JSON.parse(JSON.stringify(list[i]));
+      const x = syncedAsset(before, c.item, p.usdKrw, kstToday(), Date.now());
+      list[i] = x;
+      return { fields: { assets: list }, mask: ['assets'], target: { kind: 'asset', id: c.id }, before, after: x,
+        summary: `토스 잔고 반영: ${x.name} ${Number(before.qty) || 0}주 → ${x.qty}주 (평단 ${x.price.toLocaleString('ko-KR')}원)` };
+    });
+    if (r.ok) applied++; else if (r.error) failed.push(c.id);
+  }
+  await putState(env, uid, { at: Date.now(), usdKrw: p.usdKrw, items: p.items, linked: plan.linked, review: plan.review });
+  return json({ ok: true, applied, failed: failed.length, review: plan.review.fresh.length + plan.review.missing.length + plan.review.many });
+}
+
 const AuthUi = {
   async fetch(request, env) {
     const url = new URL(request.url);
     const oauth = env.OAUTH_PROVIDER;
     if (url.pathname === '/' || url.pathname === '/version') return json({ name: 'MyPlanner MCP', version: VERSION, stage: env.STAGE || 'prod' });
     if (url.pathname.startsWith('/app/')) return handleAppApi(request, env, url);
+    if (url.pathname === '/broker/sync' || url.pathname === '/broker/check') {
+      try { return await handleBrokerSync(request, env); } catch (e) { return json({ error: str((e && e.message) || '저장하지 못했어요', 120) }, 503); }
+    }
     if (url.pathname !== '/authorize') return new Response('Not found', { status: 404 });
     try {
       if (request.method === 'GET') {
