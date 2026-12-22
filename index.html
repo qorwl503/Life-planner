@@ -24,7 +24,7 @@
     deleteUser, reauthenticateWithCredential, EmailAuthProvider
   } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
   import {
-    getFirestore, doc, setDoc, getDoc, deleteDoc, collection, getDocs, query, where, orderBy, limit, writeBatch, enableIndexedDbPersistence
+    getFirestore, doc, setDoc, getDoc, deleteDoc, collection, getDocs, query, where, orderBy, limit, writeBatch, onSnapshot, enableIndexedDbPersistence
   } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 
 const firebaseConfig = {
@@ -59,7 +59,7 @@ const firebaseConfig = {
     auth, db, signInWithEmailAndPassword, createUserWithEmailAndPassword,
     signOut, onAuthStateChanged, sendPasswordResetEmail,
     deleteUser, reauthenticateWithCredential, EmailAuthProvider,
-    doc, setDoc, getDoc, deleteDoc, collection, getDocs, query, where, orderBy, limit, writeBatch
+    doc, setDoc, getDoc, deleteDoc, collection, getDocs, query, where, orderBy, limit, writeBatch, onSnapshot
   };
 
   // Firebase 준비 완료 알림
@@ -1268,9 +1268,9 @@ function saveData(immediate = false) {
     console.warn('⏸️ 클라우드 로드 중 — 저장 보류 (덮어쓰기 방지)');
     return;
   }
-  if (saveTimer) clearTimeout(saveTimer);
+  if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
   if (immediate) { runCloudSave(); return; }
-  saveTimer = setTimeout(runCloudSave, 800);
+  saveTimer = setTimeout(() => { saveTimer = null; runCloudSave(); }, 800);
 }
 
 async function runCloudSave() {
@@ -2416,8 +2416,9 @@ let _lastCloudCheckAt = Date.now();
 async function refreshFromCloudIfStale() {
   if (!currentUser || !window._fb) return;
   if (window._cloudLoadPending || window._cloudLoadFailed) return;
-  // 5분 이내에 확인했으면 생략 (읽기 비용 절약)
-  if (Date.now() - _lastCloudCheckAt < 5 * 60 * 1000) return;
+  // 방금 확인했으면 생략 (읽기 비용 절약). 평소에는 아래 실시간 수신이 바로 받아 온다
+  if (Date.now() - _lastCloudCheckAt < 15 * 1000) return;
+  if (saveTimer || isSaving) return;   // 방금 고친 내용이 아직 저장 전 — 덮지 않는다
   // 모달 입력 중엔 건너뜀 (작성 중인 내용 날아감 방지) — 다음 복귀 때 다시 시도
   const modalEl = document.getElementById('modal');
   if (modalEl && modalEl.classList.contains('show')) return;
@@ -2444,6 +2445,62 @@ async function refreshFromCloudIfStale() {
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') { refreshFromCloudIfStale(); checkAiChanges(); }
 });
+
+// 📡 실시간 수신 (2026-12-22) — 앱을 켜 둔 채로도 AI 비서·다른 기기가 바꾼 내용이 바로 보이게.
+//    입력 중(창이 열려 있거나 글자를 쓰는 중)이거나 내 변경이 저장되기 전이면 기다렸다가 받는다.
+const LIVE = { unsubs: [], latest: null, timer: null, aiTimer: null, at: 0 };
+function liveBusy() {
+  if (window._cloudLoadPending || window._cloudLoadFailed) return true;
+  if (saveTimer || isSaving || readPending()) return true;
+  const m = document.getElementById('modal');
+  if (m && m.classList.contains('show')) return true;
+  const a = document.activeElement;
+  return !!(a && (a.isContentEditable || a.tagName === 'TEXTAREA' || a.tagName === 'SELECT'
+    || (a.tagName === 'INPUT' && !/^(checkbox|radio|button|submit|file|range)$/.test(a.type))));
+}
+function liveApply() {
+  clearTimeout(LIVE.timer); LIVE.timer = null;
+  const cloud = LIVE.latest;
+  if (!cloud || !currentUser) return;
+  const cv = Number(cloud.dataVersion) || 0;
+  if (cv <= (Number(window._dataVersion) || 0)) { LIVE.latest = null; return; }   // 내가 저장한 것 또는 이미 받은 것
+  if (liveBusy()) { LIVE.timer = setTimeout(liveApply, 1200); return; }
+  LIVE.latest = null;
+  LIVE.at = Date.now();
+  applyData(cloud);
+  setLedgerBase(cloud.budget && cloud.budget.expenses);
+  saveLocal();
+  window._dataVersion = cv;
+  window._lastSavedAt = Number(cloud.updatedAt) || Date.now();
+  const y = screen ? screen.scrollTop : 0;
+  try { render(); } catch (e) { console.warn('실시간 화면 갱신 실패:', e.message); }
+  if (screen) screen.scrollTop = y;
+}
+function liveAiCheck() {
+  clearTimeout(LIVE.aiTimer);
+  // 뒤에 깔린 기기는 나중에 화면으로 돌아올 때 확인한다 (여러 기기가 같은 받은함을 동시에 처리하지 않게)
+  if (document.visibilityState !== 'visible') { _aiCheckAt = 0; return; }
+  LIVE.aiTimer = setTimeout(() => checkAiChanges(true), 500);
+}
+function stopLiveSync() {
+  LIVE.unsubs.forEach(f => { try { f(); } catch (e) {} });
+  LIVE.unsubs = []; LIVE.latest = null;
+  clearTimeout(LIVE.timer); clearTimeout(LIVE.aiTimer);
+}
+function startLiveSync() {
+  stopLiveSync();
+  if (!currentUser || !window._fb || !window._fb.onSnapshot) return;
+  const { db, doc, collection, query, where, limit, onSnapshot } = window._fb;
+  const uid = currentUser.uid;
+  const fail = (e) => console.warn('실시간 수신이 끊겼어요 (화면으로 돌아올 때 다시 확인):', e && e.message);
+  LIVE.unsubs.push(onSnapshot(doc(db, 'users', uid), { includeMetadataChanges: true }, (snap) => {
+    if (!snap.exists() || snap.metadata.hasPendingWrites || snap.metadata.fromCache) return;
+    LIVE.latest = snap.data();
+    liveApply();
+  }, fail));
+  LIVE.unsubs.push(onSnapshot(query(collection(db, 'users', uid, 'mcpChanges'), where('seen', '==', false), limit(20)), { includeMetadataChanges: true }, (s) => { if (!s.metadata.fromCache) liveAiCheck(); }, fail));
+  LIVE.unsubs.push(onSnapshot(query(collection(db, 'users', uid, 'mcpPending'), where('status', '==', 'pending'), limit(20)), { includeMetadataChanges: true }, (s) => { if (!s.metadata.fromCache) liveAiCheck(); }, fail));
+}
 
 // ====== 초기 데이터 ======
 // 🔧 const → let: 자정을 넘겨도 앱을 안 끄고 쓰는 경우(PWA 장시간 유지) '오늘'을 갱신하기 위함
@@ -25280,6 +25337,8 @@ function saveAssetSnapshot(total, byType) {
     const sameByType = JSON.stringify(prev.byType || {}) === JSON.stringify(next.byType || {});
     const sameDebt = Math.abs(Number(prev.debt || 0) - next.debt) < 1000;
     if (sameTotal && sameCount && sameByType && sameDebt) return;
+    // 📡 방금 다른 기기에서 받은 요약이면 10분은 그대로 둔다 — 기기마다 시세가 조금 달라 서로 끝없이 덮어쓰는 것 방지
+    if (sameCount && LIVE.at && Date.now() - LIVE.at < 10 * 60000 && Date.now() - Number(prev.savedAt || 0) < 10 * 60000) return;
   }
 
   settings.assetSnapshots[key] = next;
@@ -36176,6 +36235,7 @@ function initAuth() {
         else checkBackupHealth();
       }, 4000);
       setTimeout(() => checkAiChanges(true), 3000);   // 🤖 AI 가 바꾼 것 알림
+      startLiveSync();   // 📡 켜 둔 동안 바뀐 내용 바로 받기
 
       // localStorage에서 AI 캐시 복원 (즉시 표시용)
       try {
@@ -36196,6 +36256,7 @@ function initAuth() {
       }
     } else {
       currentUser = null;
+      stopLiveSync();
       window._cloudLoadPending = false;
       showLoginScreen();
     }
