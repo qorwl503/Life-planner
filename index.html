@@ -11053,7 +11053,10 @@ function consumeWorkoutFromUrl() {
   // 단축어의 '지속 시간'은 초로 들어오는 경우가 많다. 값이 지나치게 크면 초로 보고 분으로 바꾼다.
   //   (운동 시간이 600분=10시간을 넘는 일은 드물다)
   const minutesFixed = minutes > 600 ? Math.round(minutes / 60) : minutes;
-  if (minutesFixed <= 0 && kcal <= 0 && dist <= 0 && !sportRaw) {
+  // 단, 종목도 못 알아본 빈 신호(기타·0분)는 넣지 않는다 — 옛 단축어가 빈 값을 보내 '기타'만 여러 개 쌓였다
+  if (minutesFixed <= 0 && kcal <= 0 && dist <= 0 && sport === '기타') {
+    logSyncEvent('workout', dateK + ' 값이 비어 있어 못 넣음', `옛 단축어가 보낸 값: "${String(sportRaw).slice(0, 40)}"`);
+    saveData();
     showToast('운동 값이 비어 있어 기록하지 않았어요');
     return false;
   }
