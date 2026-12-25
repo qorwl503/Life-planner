@@ -37336,41 +37336,11 @@ function workoutMonth(parent, d, w, h) {
   k.addImage(c.getImage()).imageSize = new Size(iw, ih);
 }
 
-// 🏃 큰 달력 아래 운동 띠 — 이번 달 며칠 + 이번 주(일~토) 한 날은 초록 동그라미
-function workoutBand(parent, d, w, h, m, n, wo) {
-  const k = parent.addStack();
-  k.size = new Size(w, h); k.backgroundColor = T.health.bg; k.cornerRadius = 12; k.setPadding(0, 12, 0, 10);
-  k.centerAlignContent();
-  txt(k, "🏃", 17, C.ink); k.addSpacer(7);
-  const L = k.addStack(); L.layoutVertically();
-  txt(L, m + "월 운동", 10, T.health.ac, true);
-  txt(L, n + "일", 16, C.ink, true);
-  k.addSpacer();
-  if (!wo) return;
-  const R = k.addStack(); R.layoutVertically();
-  txt(R, "이번 주", 10, T.health.ac, true);
-  let did = 0;
-  const now = new Date(), ms = allMonths(d), S = w < 330 ? 19 : 21, G = w < 330 ? 3 : 4, c = canvas(7 * S + 6 * G, S), gray = new Color("#8E8E93");
-  c.setTextAlignedCenter();
-  for (let i = 0; i < 7; i++) {
-    const t = new Date(now.getFullYear(), now.getMonth(), now.getDate() - now.getDay() + i), today = i === now.getDay();
-    const x = ((ms[t.getFullYear() + "-" + pad2(t.getMonth() + 1)] || []).find((v) => v.d === t.getDate())) || {};
-    const on = i <= now.getDay() && (!!x.wo || (today && wo.done && !d.stale)), box = new Rect(i * (S + G) + 1, 1, S - 2, S - 2);
-    if (on) { did++; c.setFillColor(C.gMint); c.fillEllipse(box); }
-    else { c.setStrokeColor(today ? C.gMint : new Color("#8E8E93", 0.45)); c.setLineWidth(today ? 1.8 : 1); c.strokeEllipse(box); }
-    c.setFont(Font.boldRoundedSystemFont(10)); c.setTextColor(on ? Color.white() : today ? C.gMint : gray);
-    c.drawTextInRect(DOWS[i], new Rect(i * (S + G), S / 2 - 6, S, 13));
-  }
-  txt(R, wo.wTarget ? wo.wDid + "/" + wo.wTarget : did + "일", 16, C.ink, true);
-  k.addSpacer(10);
-  k.addImage(c.getImage()).imageSize = new Size(7 * S + 6 * G, S);
-}
-
 // 한눈에 화면의 한 달 달력 (가로 전체) — 초록 동그라미 = 운동한 날, 파란 동그라미 = 오늘(운동했으면 초록 테두리), 보라 글자 = 일정
 // 칸이 작아 그림으로 그린다. 누르면 넘겨보는 달력
 // o.off = 몇 달 뒤, o.full = 위젯 전체가 달력 (바탕 없이, ＋ 버튼 있음)
 function monthCard(parent, d, w, h, o) {
-  const off = (o && o.off) || 0, full = !!(o && o.full);
+  const off = (o && o.off) || 0, full = !!(o && o.full), big = full && h > 220;
   const now = new Date(), t0 = new Date(now.getFullYear(), now.getMonth() + off, 1), y = t0.getFullYear(), m = t0.getMonth() + 1, mk = y + "-" + pad2(m);
   const arr = allMonths(d)[mk] || [], days = {};
   for (const x of arr) days[x.d] = x;
@@ -37381,7 +37351,7 @@ function monthCard(parent, d, w, h, o) {
   k.url = runUrl("view=month&m=" + mk);
   const evs = arr.filter((x) => x.n).length, hr = k.addStack();
   hr.centerAlignContent();
-  txt(hr, (full && y !== now.getFullYear() ? y + "년 " : "") + m + "월", full ? 15 : 13, T.home.ac, true);
+  txt(hr, (full && y !== now.getFullYear() ? y + "년 " : "") + m + "월", big ? 19 : full ? 15 : 13, T.home.ac, true);
   if (full) {
     // 누르면 그 달부터 큰 달력이 열린다
     [["◀", -1], ["▶", 1]].forEach(([s, step]) => {
@@ -37393,14 +37363,16 @@ function monthCard(parent, d, w, h, o) {
     });
   }
   hr.addSpacer();
-  if (evs) { txt(hr, "일정 " + evs + "일", 10, C.purple, true); hr.addSpacer(8); }
+  if (evs && !big) { txt(hr, "일정 " + evs + "일", 10, C.purple, true); hr.addSpacer(8); }
   const first = new Date(y, m - 1, 1).getDay(), dim = new Date(y, m, 0).getDate(), weeks = Math.ceil((first + dim) / 7);
-  // 큰 위젯은 운동을 아래 띠로 크게 보여준다 (자리가 모자란 작은 폰은 위에 글자로)
-  const band = full && w >= 295 && (wo || woN) && (h - 32 - 44) / weeks >= 43 ? 38 : 0;
-  if (!band && (wo || woN)) txt(hr, "● 운동 " + woN + "일", 10, C.mint, true);
-  if (full) { hr.addSpacer(10); plusButton(hr, 16); }
-  k.addSpacer(2);
-  const iw = w - (full ? 0 : 14), ih = h - (full ? 0 : 10) - (full ? 19 : 16) - 2 - (band ? band + 6 : 0), cw = iw / 7, rh = (ih - 11) / weeks, c = canvas(iw, ih);
+  if (big && (wo || woN)) {   // 큰 위젯: 운동은 초록 배지로 크게
+    const p = hr.addStack(); p.centerAlignContent(); p.backgroundColor = C.gMint; p.cornerRadius = 12; p.setPadding(4, 10, 4, 10);
+    txt(p, "🏃 " + woN + "일", 13, Color.white(), true);
+    if (wo && wo.wTarget) { p.addSpacer(7); txt(p, "이번 주 " + wo.wDid + "/" + wo.wTarget, 11, Color.white(), true); }
+  } else if (wo || woN) txt(hr, "● 운동 " + woN + "일", 10, C.mint, true);
+  if (full) { hr.addSpacer(10); plusButton(hr, big ? 20 : 16); }
+  k.addSpacer(big ? 6 : 2);
+  const iw = w - (full ? 0 : 14), ih = h - (full ? 0 : 10) - (big ? 26 : full ? 19 : 16) - (big ? 6 : 2), cw = iw / 7, rh = (ih - 11) / weeks, c = canvas(iw, ih);
   const num = new Color("#85858B"), red = new Color("#E5533F"), blue = new Color("#4F8FDC"), purple = new Color("#8D74DC");
   c.setTextAlignedCenter();
   const put = (s, col, x, cy, size, bold) => {
@@ -37432,7 +37404,6 @@ function monthCard(parent, d, w, h, o) {
       });
     }
     k.addImage(c.getImage()).imageSize = new Size(iw, ih);
-    if (band) { k.addSpacer(6); workoutBand(k, d, iw, band, m, woN, off ? null : wo); }
     return;
   }
   const names = rh >= 21.5, s = Math.min(18, rh - (names ? 8.6 : 4)), most = Math.max(3, Math.floor(cw / 8.2));   // 이름을 넣을 높이가 안 되면 점만
