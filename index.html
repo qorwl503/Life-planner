@@ -3494,7 +3494,11 @@ function render() {
       try { drainExpenseInbox(true); } catch (e) { console.warn('가계부 수신함 처리 실패:', e); }
       try { drainTodoInbox(); } catch (e) { console.warn('위젯 수신함 처리 실패:', e); }
       try { setupInboxWatch(); } catch (e) {}
-      setTimeout(askWorkoutKind, 4000);
+      if (/[?&]open=kind/.test(location.search)) { history.replaceState(null, '', location.pathname); openKindFromPush(); }
+      else setTimeout(askWorkoutKind, 4000);
+      if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', (ev) => {
+        if (ev.data && ev.data.type === 'notification-click' && ev.data.kind === 'workout-kind') openKindFromPush();
+      });
       try { clearSeenNotifications(); } catch (e) {}
       try { setupTodoAlarmWatch(); } catch (e) {}
 
@@ -11498,6 +11502,13 @@ function unknownWorkouts() {
   return out.sort((a, b) => b.at - a.at);
 }
 function kstDateKeyAgo(n) { return new Date(Date.now() + 9 * 3600000 - n * 86400000).toISOString().slice(0, 10); }
+// 알림을 눌러 들어온 경우 — 방금 적힌 기록이 내려올 때까지 잠깐 기다렸다가 바로 묻는다
+async function openKindFromPush() {
+  window._kindLater = false;
+  try { await waitForCloudLoad(); } catch (e) {}
+  for (let i = 0; i < 20 && !unknownWorkouts().length; i++) await new Promise(r => setTimeout(r, 500));
+  if (unknownWorkouts().length) askWorkoutKind(); else showToast('종류를 고를 운동이 없어요');
+}
 async function askWorkoutKind() {
   if (window._kindLater || document.hidden) return;
   try { await waitForCloudLoad(); } catch (e) { return; }
@@ -11600,7 +11611,7 @@ async function openHealthSyncGuide() {
           '검색 칸에 <b>URL</b> → <b>URL 콘텐츠 가져오기</b> → 흐린 <b>URL</b> 글자를 눌러 주소 붙여넣기',
           '왼쪽 위 <b>&lt;</b>로 나오면 저장돼요',
         ]), true)}
-        <div style="margin:4px 0 12px; font-size:11px; color:var(--text-tertiary); line-height:1.8;">앱을 열 때 무슨 운동이었는지 한 번 물어요. 걷기·러닝·자전거·등산은 km도 적을 수 있어요.<br>🔒 복사한 주소는 비밀번호처럼 다뤄 주세요.</div>` : `
+        <div style="margin:4px 0 12px; font-size:11px; color:var(--text-tertiary); line-height:1.8;">끝나면 알림이 와요. 누르면 무슨 운동이었는지 고를 수 있고, AI 비서에게 말해도 돼요. 걷기·러닝·자전거·등산은 km도 적을 수 있어요.<br>🔒 복사한 주소는 비밀번호처럼 다뤄 주세요.</div>` : `
         <div style="padding:11px 12px; background:var(--bg-warning); color:var(--text-warning); border-radius:10px; font-size:12px; line-height:1.7;">서버에 연결이 안 돼서 주소를 못 만들었어요. 잠시 뒤 다시 열어 주세요.</div>`}
         <div style="margin-top:12px;">
         ${guideFold('📸 캡처로 넣기', '워치 캡처 · 런데이 · 나이키런', `

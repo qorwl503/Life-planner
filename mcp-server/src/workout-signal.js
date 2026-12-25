@@ -30,3 +30,23 @@ export function already(day, sport, minutes, now) {
   return sessionsOf(day).some((x) => x && x.sport === sport && Number(x.minutes) > 0 && Math.abs(Number(x.minutes) - minutes) <= Math.max(3, minutes * 0.1)
     && now - (Number(x.at) || 0) < 3 * 3600000);
 }
+
+// 🙋 신호로 시간만 적히고 종류를 모르는 기록
+export const isUnknown = (x) => !!x && x.via === 'signal' && x.sport === '기타';
+// 비서가 "걷기 45분"이라고 하면 어느 기록을 채울지 — 시간이 5분 또는 15% 안으로 맞는 것 중 가장 가까운 것. 없으면 -1 (새 기록)
+export function matchUnknown(sessions, minutes) {
+  let best = -1, gap = Infinity;
+  (Array.isArray(sessions) ? sessions : []).forEach((x, i) => {
+    const g = Math.abs((Number(x && x.minutes) || 0) - minutes);
+    if (isUnknown(x) && g <= Math.max(5, minutes * 0.15) && g < gap) { best = i; gap = g; }
+  });
+  return best;
+}
+// 종류를 채운다. 신호가 잰 시간은 그대로 둔다
+export function fillKind(x, s) {
+  const o = { ...x, sport: s.sport };
+  if (s.sport === '기타') o.via = 'watch';   // 기타로 정한 것은 다시 묻지 않는다
+  if (Number(s.kcal) > 0) o.kcal = s.kcal;
+  if (Number(s.dist) > 0) { o.dist = s.dist; o.unit = s.unit; }
+  return o;
+}
