@@ -10477,7 +10477,42 @@ function widgetData() {
       out.asset = { net: Math.round(nw.net), total: Math.round(nw.total), debt: Math.round(nw.debt),
         diff: (prevNet != null && isFinite(prevNet)) ? Math.round(nw.net - prevNet) : null,
         hist: hist.filter(v => isFinite(v)) };
+      // 종류별 구성 (도넛용)
+      const byType = {};
+      for (const a of (assets || [])) {
+        const v = assetKrwValue(a);
+        if (v > 0) byType[a.type || '기타'] = (byType[a.type || '기타'] || 0) + v;
+      }
+      out.asset.mix = Object.entries(byType).sort((x, y) => y[1] - x[1]).slice(0, 14).map(([k, v]) => [k, Math.round(v)]);
     }
+  } catch (e) {}
+  // 🍩 이달 지출 — 분류별 합계, 지난달 같은 날까지, 최근 내역 (투자·이체는 뺀다)
+  try {
+    const [yy, mm, dd] = tk.split('-').map(Number);
+    const ym = tk.slice(0, 7);
+    const pd = new Date(yy, mm - 2, 1);
+    const pm = `${pd.getFullYear()}-${String(pd.getMonth() + 1).padStart(2, '0')}`;
+    const rows = (budget?.expenses || []).filter(e => e && countsAsLiving(e) && String(e.dateKey || '') <= tk);
+    const sumOf = (list) => Math.round(list.reduce((n, e) => n + (Number(e.amt) || 0), 0));
+    const month = rows.filter(e => String(e.dateKey || '').startsWith(ym));
+    const spend = month.filter(isSpendRow);
+    const byCat = {};
+    for (const e of spend) { const k = catKey(e.cat); byCat[k] = (byCat[k] || 0) + (Number(e.amt) || 0); }
+    const all = Object.entries(byCat).filter(x => x[1] > 0).sort((a, b) => b[1] - a[1]);
+    const cats = all.slice(0, 9).map(([k, v]) => [k, catMeta(k).emoji, Math.round(v)]);
+    const rest = all.slice(9).reduce((n, x) => n + x[1], 0);
+    if (rest > 0) cats.push(['그 외', '', Math.round(rest)]);
+    out.spend = {
+      total: sumOf(spend),
+      prev: sumOf(rows.filter(e => isSpendRow(e) && String(e.dateKey || '').startsWith(pm) && Number(String(e.dateKey).slice(8, 10)) <= dd)),
+      cats,
+      recent: month.slice().sort((a, b) => String(b.dateKey).localeCompare(String(a.dateKey))).slice(0, 6).map(e => ({
+        d: Number(String(e.dateKey).slice(5, 7)) + '/' + Number(String(e.dateKey).slice(8, 10)),
+        e: isDepositEntry(e) ? '💰' : catMeta(catKey(e.cat)).emoji,
+        t: (String(e.memo || '').split(' · ')[0].trim() || catKey(e.cat)).slice(0, 24),
+        a: Math.round(Number(e.amt) || 0), in: isDepositEntry(e),
+      })),
+    };
   } catch (e) {}
   // 🎂 D-day — 날짜만 보낸다. 며칠 남았는지는 서버가 그날 기준으로 센다 (앱을 안 열어도 줄어들게)
   try {
@@ -32621,7 +32656,7 @@ async function runDeleteAccount() {
 
 // ===== 🛡️ 개인정보처리방침 =====
 // privacy.html 과 같은 내용이다. 고칠 때 두 곳을 같이 고쳐야 한다.
-const PRIVACY_UPDATED = '2026-08-26';
+const PRIVACY_UPDATED = '2026-12-25';
 
 const PRIVACY_SECTIONS = [
   {
@@ -32645,6 +32680,7 @@ const PRIVACY_SECTIONS = [
         <b>시세·뉴스 중계 서버</b> — 종목명·티커가 중계 서버를 거쳐 Yahoo Finance, 네이버, 구글 뉴스로 전달됩니다. 가계부나 자산 금액은 보내지 않습니다.<br><br>
         <b>allorigins.win</b> — 일부 뉴스는 이 외부 중계를 씁니다. 요청한 주소가 그 업체에 노출됩니다.<br><br>
         <b>알림 서버</b> — 알림을 켜면 브라우저 구독 정보와 <b>요약 문구</b>가 알림 서버에 저장됩니다. 정해진 시각에 보내기 위해서입니다.<br><br>
+        <b>홈 화면 위젯</b> — 위젯을 쓰면 위젯에 띄울 내용(할일·일정, 운동 횟수, 생활비, 이달 지출의 분류별 합계와 최근 내역 6건의 이름·금액, 자산 합계와 종류별 금액)이 알림 서버에 저장됩니다. 앱을 열 때마다 새 내용으로 바뀌고, 위젯 주소를 가진 기기만 읽을 수 있습니다. 위젯 주소는 비밀번호처럼 다뤄 주세요.<br><br>
         데이터를 파는 일은 없습니다.`
   },
   {
@@ -33650,7 +33686,8 @@ function openWidgetGuide() {
           <div style="font-size:12px; font-weight:800; margin:4px 0 8px;">3. 홈 화면에 놓기</div>
           <div style="font-size:11.5px; color:var(--text-secondary); line-height:1.8; margin-bottom:12px;">
             홈 화면 빈 곳 길게 누르기 → 왼쪽 위 <b>+</b> → <b>Scriptable</b> → 크기 고르기 →
-            놓인 위젯을 길게 눌러 <b>위젯 편집</b> → Script 에서 <b>MyPlanner</b>
+            놓인 위젯을 길게 눌러 <b>위젯 편집</b> → Script 에서 <b>MyPlanner</b><br>
+            <b>Parameter</b> 칸에 <b>지출 · 자산 · 운동 · 달력 · 할일</b> 중 하나를 적으면 그 화면만 크게 보여요 (비우면 한눈에).
           </div>
 
           <div style="font-size:12px; font-weight:800; margin:4px 0 8px;">4. 잠금화면에 놓기</div>
@@ -36799,32 +36836,110 @@ function confirmTossSync() {
 <!-- 📱 Scriptable 위젯 스크립트 원본. 실행되지 않는다 — '위젯 스크립트 복사' 가
      __WIDGET_URL__ 을 내 주소로 바꿔 클립보드에 넣는다. -->
 <script type="text/plain" id="widget-script-src">
-// MyPlanner — Scriptable 앱에 붙여넣어 쓰세요
-// · 홈 화면 위젯 (작게·중간·크게) — 할 일을 누르면 바로 체크돼요
-// · 잠금화면 위젯 (넓은 칸·한 줄)
-// · Scriptable 에서 이 스크립트를 열면 앱처럼 할 일 체크·추가가 돼요
-const URL = "__WIDGET_URL__";
+// MyPlanner 통합 위젯 — Scriptable 앱에 붙여넣어 쓰세요
+// · 할 일 체크·추가, 달력, D-day, 생활비, 순자산에 지출 분류·자산 구성 그래프를 더했어요
+// · 위젯 편집의 Parameter 칸: (비움) 한눈에 · 할일 · 달력 · 달력 다음달 · 지출 · 자산 · 운동
+// · 내 주소(열쇠)는 이 파일에 적지 않아도 돼요. 예전 MyPlanner 스크립트에서 저절로 찾아 폰 안에만 보관해요
+const GIVEN = "__WIDGET_URL__";
+const DASH = "";
 const APP = "https://qorwl503.github.io/Life-planner/";
-const TODO_URL = URL.replace("/widget?", "/widget/todo?");
 const ME = encodeURIComponent(Script.name());
 const params = args.queryParameters || {};
 
-const ink = Color.dynamic(new Color("#1A1A1A"), new Color("#F2F2F2"));
-const soft = Color.dynamic(new Color("#8A8A8A"), new Color("#8E8E93"));
-const green = new Color("#3D8168");
-const bg = Color.dynamic(new Color("#F4F4EE"), new Color("#1C1C1E"));
+// ── 내 주소 찾기 ─────────────────────────────────────
+// 순서: 앱이 넣어 준 주소 → 폰에 보관한 주소 → 예전 스크립트 파일 → (앱에서 열었을 때만) 복사해 둔 내용
+const KEY = "myplanner.widget.url";
+const URL_RE = /https:\/\/[^\s"'`<>\\]+\/widget\?uid=[^\s"'`<>\\&]+&key=[^\s"'`<>\\&]+/;
+let ADDR = "";
+
+function pickUrl(s) { const m = String(s || "").match(URL_RE); return m ? m[0] : ""; }
+// 다른 파일·복사한 내용에서 찾은 주소는 플래너 서버(workers.dev) 것만 믿는다 — 엉뚱한 곳에 내 할 일을 보내지 않게
+function trustedUrl(s) { const u = pickUrl(s); return /^https:\/\/[a-z0-9.-]+\.workers\.dev\/widget\?/i.test(u) ? u : ""; }
+function keepUrl(u) { try { Keychain.set(KEY, u); } catch (e) {} return u; }
+function keptUrl() { try { return Keychain.contains(KEY) ? pickUrl(Keychain.get(KEY)) : ""; } catch (e) { return ""; } }
+
+async function urlFromScripts(skip) {
+  const found = [];
+  for (const make of [() => FileManager.iCloud(), () => FileManager.local()]) {
+    try {
+      const fm = make(), dir = fm.documentsDirectory();
+      for (const name of fm.listContents(dir)) {
+        if (!/\.js$/i.test(name)) continue;
+        try {
+          const p = fm.joinPath(dir, name);
+          if (!fm.isFileDownloaded(p)) await fm.downloadFileFromiCloud(p);
+          const u = trustedUrl(fm.readString(p));
+          if (u && u !== skip) found.push({ u, at: Number(fm.modificationDate(p)) || 0 });
+        } catch (e) {}
+      }
+    } catch (e) {}
+  }
+  found.sort((a, b) => b.at - a.at);
+  return found.length ? found[0].u : "";
+}
+
+async function address() {
+  if (ADDR) return ADDR;
+  ADDR = pickUrl(GIVEN);
+  if (ADDR) return keepUrl(ADDR);
+  ADDR = keptUrl();
+  if (ADDR) return ADDR;
+  ADDR = await urlFromScripts("");
+  return ADDR ? keepUrl(ADDR) : "";
+}
+
+// ── 불러오기 ─────────────────────────────────────────
+// 마지막으로 받은 내용을 폰에 두었다가, 인터넷이 안 될 때 그것을 보여준다
+const pad2 = (n) => String(n).padStart(2, "0");
+const dayKey = (t) => t.getFullYear() + "-" + pad2(t.getMonth() + 1) + "-" + pad2(t.getDate());
+
+function cacheFile() {
+  const fm = FileManager.local();
+  return { fm, p: fm.joinPath(fm.libraryDirectory(), "myplanner-widget.json") };
+}
+function saveCache(d) { try { const { fm, p } = cacheFile(); fm.writeString(p, JSON.stringify({ at: Date.now(), d })); } catch (e) {} }
+function readCache() {
+  try {
+    const { fm, p } = cacheFile();
+    const c = fm.fileExists(p) ? JSON.parse(fm.readString(p)) : null;
+    return c && c.d ? c : null;
+  } catch (e) { return null; }
+}
+
+function fromCache() {
+  const c = readCache();
+  if (!c) return null;
+  const d = c.d, t = new Date(c.at), today = dayKey(new Date());
+  d.stale = (dayKey(t) === today ? "" : (t.getMonth() + 1) + "/" + t.getDate() + " ") + pad2(t.getHours()) + ":" + pad2(t.getMinutes()) + " 내용";
+  if (d.date !== today) {
+    // 다른 날 것이면 그날 할 일은 빼고, D-day 는 지난 날수만큼 줄인다
+    const gap = Math.round((Date.parse(today + "T00:00:00Z") - Date.parse(d.date + "T00:00:00Z")) / 864e5) || 0;
+    d.todos = null; d.count = null; d.next = ""; d.week = []; d.upcoming = []; d.spent = 0;
+    d.ddays = (d.ddays || []).map((x) => Object.assign({}, x, { n: x.n - gap }));
+    if (String(d.date).slice(0, 7) !== today.slice(0, 7)) { d.living = null; d.spend = null; d.workout = null; d.goals = null; }
+    else if (d.living) d.living = Object.assign({}, d.living, { perDay: 0 });
+  }
+  return d;
+}
 
 async function load() {
+  const url = await address();
+  if (!url) return { error: "위젯을 한 번 눌러 연결해 주세요", noUrl: true };
   try {
-    const r = new Request(URL);
+    const r = new Request(url);
     r.timeoutInterval = 10;
-    return await r.loadJSON();
-  } catch (e) { return null; }
+    const d = await r.loadJSON();
+    if (d && typeof d === "object" && !Array.isArray(d)) {
+      if (!d.error) saveCache(d);
+      return d;
+    }
+  } catch (e) {}
+  return fromCache();
 }
 
 async function send(body) {
   try {
-    const r = new Request(TODO_URL);
+    const r = new Request((await address()).replace("/widget?", "/widget/todo?"));
     r.method = "POST";
     r.headers = { "Content-Type": "application/json" };
     r.body = JSON.stringify(body);
@@ -36833,114 +36948,111 @@ async function send(body) {
   } catch (e) { return { error: "서버에 못 닿았어요" }; }
 }
 
-const won = (n) => Math.round(Number(n) || 0).toLocaleString() + "원";
+// ── 숫자·글자 ────────────────────────────────────────
 const runUrl = (q) => "scriptable:///run/" + ME + (q ? "?" + q : "");
 const todosOf = (d) => (d && Array.isArray(d.todos)) ? d.todos : null;
+const countOf = (d) => (d && d.count) || { done: 0, total: 0 };
+const spendOf = (d) => (d.spend && Array.isArray(d.spend.cats) && d.spend.cats.length && d.spend.total > 0) ? d.spend : null;
+const mixOf = (d) => (d.asset && Array.isArray(d.asset.mix) && d.asset.mix.length) ? d.asset.mix : null;
+const pct = (v, t) => t > 0 ? Math.round(v / t * 100) + "%" : "";
+const clip = (s, n) => { const a = [...String(s)]; return a.length > n ? a.slice(0, n - 1).join("") + "…" : a.join(""); };
+const shortCat = (n) => String(n).split("·")[0];
+const clock = (s) => String(s).replace(/(^|\s)\d{1,2}:\d{2}\s+/, "$1");
 
-// 1만 원이 넘으면 '만', 1억이 넘으면 '억 ○만' 으로 (11,770만 → 1억 1,770만)
+// 1만 원이 넘으면 '만', 1억이 넘으면 '억 ○만'
 function man(n) {
   const v = Math.abs(Number(n) || 0);
-  if (v >= 1e8) {
-    const eok = Math.floor(v / 1e8), rest = Math.round((v % 1e8) / 1e4);
-    return eok.toLocaleString() + "억" + (rest ? " " + rest.toLocaleString() + "만" : "");
+  const m = Math.round(v / 1e4);
+  if (m >= 1e4) {
+    const rest = m % 1e4;
+    return Math.floor(m / 1e4).toLocaleString() + "억" + (rest ? " " + rest.toLocaleString() + "만" : "");
   }
-  return v >= 10000 ? Math.round(v / 10000).toLocaleString() + "만" : Math.round(v).toLocaleString() + "원";
+  return v >= 10000 ? m.toLocaleString() + "만" : Math.round(v).toLocaleString() + "원";
 }
-// 좁은 칸용 — 1.18억
+// 좁은 칸용 — 1.27억
 function manShort(n) {
   const v = Math.abs(Number(n) || 0);
-  return v >= 1e8 ? (Math.round(v / 1e6) / 100).toLocaleString() + "억" : man(v);
+  return v >= 99995000 ? (Math.round(v / 1e6) / 100).toLocaleString() + "억" : man(v);
 }
+const signed = (n, f) => (n < 0 ? "−" : "") + f(n);
 
-function stats(d) {
-  const out = [];
-  if (d.count && d.count.total) out.push("✅ " + d.count.done + "/" + d.count.total);
-  if (d.workout) out.push(d.workout.done ? "💪 " + (d.workout.min ? d.workout.min + "분" : "함") : "💪 아직");
-  if (d.goals && d.goals.total) out.push("🎯 " + d.goals.done + "/" + d.goals.total);
-  return out.join("  ");
-}
-
-function moneyLine(d, short) {
+function livingLine(d) {
   const L = d.living;
-  if (L && L.total) {
-    if (L.left >= 0) return short ? "💰 " + man(L.left) + " 남음" : "💰 남은 생활비 " + man(L.left) + " · 하루 " + man(L.perDay);
-    return short ? "💰 " + man(-L.left) + " 초과" : "💰 생활비 " + man(-L.left) + " 초과 (" + L.daysLeft + "일 남음)";
-  }
-  if (d.spent) return "💰 오늘 " + man(d.spent) + " 씀";
-  return "";
+  if (!L || !(L.total > 0)) return d.spent > 0 ? "오늘 " + man(d.spent) + " 씀" : "";
+  if (L.left < 0) return "생활비 " + man(L.left) + " 초과";
+  return "생활비 " + man(L.left) + " 남음";
 }
-
-function assetLine(d, short) {
-  const A = d.asset;
-  if (!A) return "";
-  let s = (short ? "📈 " : "📈 순자산 ") + (A.net < 0 ? "−" : "") + man(A.net);
-  if (!short && A.diff != null && Math.abs(A.diff) >= 10000) s += " (지난달 " + (A.diff > 0 ? "+" : "−") + man(A.diff) + ")";
-  return s;
+function diffLine(A) {
+  if (!A || A.diff == null) return "";
+  if (Math.abs(A.diff) < 10000) return "지난달과 비슷해요";
+  return "지난달보다 " + (A.diff > 0 ? "+" : "−") + man(A.diff);
 }
 
 function ddLabel(x) { return x.n === 0 ? "D-DAY" : x.n < 0 ? "D+" + (-x.n) : "D-" + x.n; }
 function ddSoon(x) { return x && x.n >= 0 && x.n <= 7; }
-function ddLine(list, max) {
-  return (list || []).slice(0, max).map(x => x.e + " " + x.t + " " + ddLabel(x)).join("  ·  ");
-}
+function upDay(u) { return u.n === 1 ? "내일" : u.w + " " + u.d; }
 
-// D-day 박스 — 머리줄 날짜 옆. 위: 이모지 + D-숫자, 아래: 이름
-function ddBox(parent, x, width) {
-  const box = parent.addStack();
-  box.layoutVertically();
-  box.size = new Size(width || 104, 44);
-  box.backgroundColor = C.card;
-  box.cornerRadius = 10;
-  box.setPadding(4, 6, 4, 6);
-  const top = box.addStack(); top.addSpacer(); top.centerAlignContent();
-  const e = top.addText(x.e || "📌"); e.font = Font.systemFont(13);
-  top.addSpacer(3);
-  const l = txt(top, ddLabel(x), 14, ddSoon(x) ? C.red : C.pink, true);
-  l.minimumScaleFactor = 0.6;   // 날수는 잘리지 않게 줄여서라도 다 보이게
-  top.addSpacer();
-  const n = box.addStack(); n.addSpacer();
-  const nm = txt(n, x.t, 10, soft);
-  nm.minimumScaleFactor = 0.7;  // 이름도 웬만하면 다 보이게
-  n.addSpacer();
-  return box;
-}
-
-function upLine(u) {
-  return (u.n === 1 ? "내일" : u.w + " " + u.d) + " " + (u.at ? u.at + " " : "") + u.t;
-}
-
-function todoLine(t) {
-  return (t.done ? "✓ " : "○ ") + (t.at ? t.at + " " : "") + t.t + (t.rep ? " 🔁" : "");
-}
-
-// ── 위젯 ─────────────────────────────────────────────
-// 그림(링·막대·그래프·체크 동그라미)은 DrawContext 로 그려 이미지로 넣는다.
-// 글자색은 Color.dynamic (위젯 안에서는 다크모드 감지가 틀릴 때가 있어서), 그림 색은 양쪽 배경 다 보이는 중간색
-const C = {
-  card: Color.dynamic(new Color("#FFFFFF"), new Color("#2C2C2E")),
-  track: new Color("#8E8E93", 0.3),
-  green: new Color("#3D8168"),
-  mint: Color.dynamic(new Color("#2F7A5C"), new Color("#5FB38F")),
-  red: Color.dynamic(new Color("#D0402F"), new Color("#FF6B5E")),
-  dim: new Color("#8E8E93", 0.8),
-  ink: Color.dynamic(new Color("#1A1A1A"), new Color("#F2F2F2")),
-  gMint: new Color("#4A9E7C"),
-  gRed: new Color("#E5533F"),
-  // 카드별 색 (글자) — 밝은/어두운 화면에 맞춰
-  purple: Color.dynamic(new Color("#7B61C4"), new Color("#B9A6F2")),
-  blue: Color.dynamic(new Color("#3F7CC4"), new Color("#8EC1F5")),
-  orange: Color.dynamic(new Color("#C97A2B"), new Color("#F5B97A")),
-  pink: Color.dynamic(new Color("#C2557E"), new Color("#F2A3C1")),
-  // 그림용 고정색
-  gPurple: new Color("#9A82E0"),
-  gBlue: new Color("#6FA8E8"),
-  gOrange: new Color("#EBA05A"),
-  blueBg: new Color("#5A8FD6"),
-  // 일정 있는 날 숫자 바탕 (연보라) — 굵기 대신 색으로 구분
-  evBg: Color.dynamic(new Color("#7B61C4", 0.16), new Color("#B9A6F2", 0.26)),
+// ── 색 (대시보드와 같은 파스텔) ──────────────────────
+const dyn = (a, b) => Color.dynamic(new Color(a), new Color(b));
+const ink = dyn("#2B2623", "#F4F1EE");
+const soft = dyn("#857C76", "#A39C98");
+const green = new Color("#2F8F6F");
+const widgetBg = dyn("#FFFBF7", "#1B1A1E");
+const T = {
+  home:   { bg: dyn("#FDF1E9", "#3A312E"), ac: dyn("#B85C2C", "#F7C6A3") },
+  todo:   { bg: dyn("#F0EDFA", "#36323F"), ac: dyn("#6A53B8", "#C2B3EA") },
+  health: { bg: dyn("#E7F6F0", "#2D3936"), ac: dyn("#23795C", "#9AD9C0") },
+  money:  { bg: dyn("#FCEEEA", "#3C3130"), ac: dyn("#B94F36", "#F3B9A6") },
+  asset:  { bg: dyn("#E5F4F7", "#2B373C"), ac: dyn("#276C7F", "#93CFDD") },
 };
-const widgetBg = Color.dynamic(new Color("#F2F2F7"), new Color("#1C1C1E"));
+const C = {
+  ink, card: T.todo.bg,
+  track: new Color("#8E8E93", 0.24), dim: new Color("#8E8E93", 0.8),
+  green, mint: T.health.ac, purple: T.todo.ac,
+  red: dyn("#C8402E", "#FF8A7A"), blue: dyn("#2F6FBE", "#8EC1F5"), pink: dyn("#B84B7B", "#F2A3C1"),
+  gMint: new Color("#3FA87C"), gRed: new Color("#E5533F"), gMoney: new Color("#E07F55"), gAsset: new Color("#3E9DB4"), gRest: new Color("#A8A19C"),
+  blueBg: new Color("#5A8FD6"),
+  evBg: Color.dynamic(new Color("#7B61C4", 0.16), new Color("#B9A6F2", 0.26)),   // 일정 있는 날 숫자 바탕
+};
+// 이름마다 늘 같은 색 — 대시보드의 도넛과 같은 순서
+const HUES = ["#E07F55", "#4F8FDC", "#62983A", "#B659B8", "#A85F2F", "#DD6399", "#C48A14", "#8D74DC", "#1B9C95", "#3F6FC0"];
+const HUES2 = ["#EDB49C", "#98BDEA", "#A3C489", "#D59DD6", "#CBA085", "#EBA3C1", "#DDBB76", "#BBACEA", "#7BC5C1", "#8EABD9"];
+const TYPE_NAMES = ["현금", "해외ETF", "퇴직금", "국내ETF", "청약", "미국주식", "금", "예적금", "국내주식", "펀드", "채권", "달러", "부동산"];
+const CAT_NAMES = ["배달", "미용", "운동", "교통", "병원·약", "쇼핑·의류", "선물·경조사", "마트·생필품", "식비", "카페·간식", "술·모임", "집·관리비", "통신·구독", "차량", "공부·도서", "문화·취미", "여행", "가족·자녀", "데이트", "반려동물"];
+function hueOf(names, n) {
+  const i = names.indexOf(n);
+  return i < 0 ? C.gRest : new Color(i < 10 ? HUES[i] : HUES2[i % 10]);
+}
+// 큰 것 몇 개 + 나머지는 '그 외' 하나로. rows: [{ name, icon, v }]
+function topParts(rows, names, max) {
+  const all = rows.filter((x) => x.v > 0).sort((a, b) => b.v - a.v)
+    .map((x) => Object.assign({ color: hueOf(names, x.name) }, x));
+  const named = all.filter((x) => x.name !== "그 외"), etc = all.filter((x) => x.name === "그 외");
+  if (named.length <= max && !etc.length) return named;
+  const keep = named.slice(0, named.length + (etc.length ? 1 : 0) <= max ? max : max - 1);
+  const rest = named.slice(keep.length).concat(etc).reduce((s, x) => s + x.v, 0);
+  return rest > 0 ? keep.concat([{ name: "그 외", icon: "", v: rest, color: C.gRest }]) : keep;
+}
+const spendParts = (sp, max) => topParts(sp.cats.map((c) => ({ name: c[0], icon: c[1], v: Number(c[2]) || 0 })), CAT_NAMES, max);
+const mixParts = (mix, max) => topParts(mix.map((c) => ({ name: c[0], icon: "", v: Number(c[1]) || 0 })), TYPE_NAMES, max);
 
+// ── 위젯 크기 — 폰마다 달라서 화면 크기로 고른다 ─────
+function frameOf() {
+  const S = [[428, 926, 170, 364, 382], [414, 896, 169, 360, 379], [390, 844, 158, 338, 354], [375, 812, 155, 329, 345],
+    [414, 736, 157, 348, 357], [360, 780, 155, 329, 345], [375, 667, 148, 321, 324], [320, 568, 141, 292, 311]];
+  let f = S[2];
+  try {
+    if (Device.isPad()) f = [0, 0, 141, 305, 305];
+    else {
+      const z = Device.screenSize(), w = Math.min(z.width, z.height), h = Math.max(z.width, z.height);
+      f = S.find((x) => x[0] <= w && x[1] <= h) || S[7];
+    }
+  } catch (e) {}
+  return { s: f[2], w: f[3], l: f[4] };
+}
+const F = frameOf();
+
+// ── 그림 ─────────────────────────────────────────────
 function canvas(w, h) {
   const c = new DrawContext();
   c.size = new Size(w, h);
@@ -36950,9 +37062,8 @@ function canvas(w, h) {
 }
 
 function arcPath(cx, cy, r, from, to) {
-  const p = new Path();
-  const pts = [];
-  const steps = Math.max(2, Math.ceil((to - from) / (Math.PI / 36)));
+  const p = new Path(), pts = [];
+  const steps = Math.max(2, Math.ceil((to - from) / (Math.PI / 60)));
   for (let i = 0; i <= steps; i++) {
     const a = from + (to - from) * i / steps;
     pts.push(new Point(cx + r * Math.cos(a), cy + r * Math.sin(a)));
@@ -36961,36 +37072,55 @@ function arcPath(cx, cy, r, from, to) {
   return p;
 }
 
-function ringImage(done, total, size) {
-  const c = canvas(size, size);
-  const lw = Math.round(size * 0.13);
-  const r = size / 2 - lw / 2 - 1;
+// 도넛 — parts: [{ v, color }]. total 을 주면 남는 부분은 빈 고리로 둔다
+function donutImage(parts, size, lw, total) {
+  const c = canvas(size, size), r = size / 2 - lw / 2 - 0.5;
+  const sum = parts.reduce((s, x) => s + Math.max(0, x.v), 0), all = Math.max(total || 0, sum);
   c.setLineWidth(lw);
   c.setStrokeColor(C.track);
-  c.strokeEllipse(new Rect(size / 2 - r, size / 2 - r, r * 2, r * 2));
-  const pct = total ? Math.min(1, done / total) : 0;
-  if (pct > 0) {
-    c.setStrokeColor(C.green);
-    c.addPath(arcPath(size / 2, size / 2, r, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * pct));
-    c.strokePath();
+  if (!sum || all > sum) c.strokeEllipse(new Rect(size / 2 - r, size / 2 - r, r * 2, r * 2));
+  if (!sum) return c.getImage();
+  const live = parts.filter((x) => x.v > 0), gap = live.length > 1 ? 1.6 / r : 0;
+  let a = -Math.PI / 2;
+  for (const x of live) {
+    const w = Math.PI * 2 * x.v / all;
+    if (w > gap + 0.02) {
+      c.setStrokeColor(x.color);
+      c.addPath(arcPath(size / 2, size / 2, r, a + gap / 2, a + w - gap / 2));
+      c.strokePath();
+    }
+    a += w;
   }
   return c.getImage();
 }
 
-function ring(parent, done, total, size) {
-  const s = parent.addStack();
+function donut(parent, parts, size, o) {
+  const opt = o || {}, s = parent.addStack();
+  s.layoutVertically();
   s.size = new Size(size, size);
-  s.backgroundImage = ringImage(done, total, size);
-  s.centerAlignContent();
+  s.backgroundImage = donutImage(parts, size, opt.lw || Math.round(size * 0.15), opt.total);
+  if (opt.bare) { s.addSpacer(); return s; }
   s.addSpacer();
-  txt(s, total ? done + "/" + total : "–", Math.round(size * 0.27), C.ink, true);
+  const put = (text, fs, col, bold) => {
+    const r = s.addStack(); r.addSpacer();
+    const t = txt(r, text, fs, col, bold);
+    t.minimumScaleFactor = 0.6;
+    r.addSpacer();
+  };
+  if (opt.top) put(opt.top, Math.max(8, Math.round(size * 0.1)), soft);
+  if (opt.main) {
+    // 고리 안쪽 폭에 맞춰 글자 크기를 정한다 (숫자는 좁고 한글은 넓다)
+    const lw = opt.lw || Math.round(size * 0.15);
+    const em = [...opt.main].reduce((n, ch) => n + (/[.,]/.test(ch) ? 0.3 : /[0-9/−\-]/.test(ch) ? 0.62 : 0.95), 0);
+    put(opt.main, Math.max(8, Math.min(opt.fs || size * 0.19, (size - lw * 2 - 5) / em)), opt.color || C.ink, true);
+  }
+  if (opt.sub) put(opt.sub, Math.max(8, Math.round(size * 0.1)), soft);
   s.addSpacer();
   return s;
 }
 
 function checkImage(done) {
-  const s = 16;
-  const c = canvas(s, s);
+  const s = 16, c = canvas(s, s);
   if (done) {
     c.setFillColor(C.green);
     c.fillEllipse(new Rect(1, 1, s - 2, s - 2));
@@ -37008,166 +37138,605 @@ function checkImage(done) {
   return c.getImage();
 }
 
-function barImage(pct, w, h, color) {
+function barImage(p, w, h, color) {
   const c = canvas(w, h);
-  const bgP = new Path();
-  bgP.addRoundedRect(new Rect(0, 0, w, h), h / 2, h / 2);
-  c.addPath(bgP);
-  c.setFillColor(C.track);
-  c.fillPath();
-  const fw = Math.max(h, Math.min(1, Math.max(0, pct)) * w);
-  if (pct > 0) {
-    const fg = new Path();
-    fg.addRoundedRect(new Rect(0, 0, fw, h), h / 2, h / 2);
-    c.addPath(fg);
-    c.setFillColor(color);
+  const pill = (len, col) => {
+    const q = new Path();
+    q.addRoundedRect(new Rect(0, 0, len, h), h / 2, h / 2);
+    c.addPath(q);
+    c.setFillColor(col);
     c.fillPath();
-  }
+  };
+  pill(w, C.track);
+  if (p > 0) pill(Math.max(h, Math.min(1, p) * w), color);
   return c.getImage();
 }
+function bar(parent, p, w, h, color) { parent.addImage(barImage(p, w, h, color)).imageSize = new Size(w, h); }
 
 function lineImage(vals, w, h, color) {
-  const c = canvas(w, h);
-  const v = (vals || []).filter(x => isFinite(x));
-  if (v.length < 2) {
-    c.setStrokeColor(C.dim);
-    c.setLineWidth(1.5);
-    const p = new Path();
-    p.addLines([new Point(2, h / 2), new Point(w - 2, h / 2)]);
-    c.addPath(p);
-    c.strokePath();
-    return c.getImage();
-  }
-  const lo = Math.min(...v), hi = Math.max(...v);
-  const span = hi - lo || 1;
-  const pts = v.map((x, i) => new Point(2 + (w - 4) * i / (v.length - 1), h - 3 - (h - 6) * (x - lo) / span));
+  const c = canvas(w, h), v = (vals || []).map(Number).filter((x) => isFinite(x));
+  const lo = Math.min(...v), hi = Math.max(...v), span = hi - lo || 1;
+  const pts = v.length < 2 ? [new Point(2, h / 2), new Point(w - 4, h / 2)]
+    : v.map((x, i) => new Point(3 + (w - 7) * i / (v.length - 1), h - 4 - (h - 8) * (x - lo) / span));
   const p = new Path();
   p.addLines(pts);
   c.addPath(p);
-  c.setStrokeColor(color);
+  c.setStrokeColor(v.length < 2 ? C.dim : color);
   c.setLineWidth(2);
   c.strokePath();
-  const last = pts[pts.length - 1];
-  c.setFillColor(color);
-  c.fillEllipse(new Rect(last.x - 2.5, last.y - 2.5, 5, 5));
+  if (v.length > 1) {
+    const last = pts[pts.length - 1];
+    c.setFillColor(color);
+    c.fillEllipse(new Rect(last.x - 3, last.y - 3, 6, 6));
+  }
   return c.getImage();
 }
+function line(parent, vals, w, h, color) { parent.addImage(lineImage(vals, w, h, color)).imageSize = new Size(w, h); }
 
+// ── 글자·카드 ────────────────────────────────────────
 function txt(stack, s, size, color, bold) {
   const t = stack.addText(String(s));
-  t.font = bold ? Font.boldSystemFont(size) : Font.systemFont(size);
+  t.font = bold ? Font.boldRoundedSystemFont(size) : Font.regularRoundedSystemFont(size);
   t.textColor = color || C.ink;
   t.lineLimit = 1;
-  t.minimumScaleFactor = 1;   // 줄마다 크기가 달라 보이지 않게 — 넘치면 … 으로 자른다
+  t.minimumScaleFactor = 1;   // 넘치면 … 으로 자른다 (줄마다 크기가 달라 보이지 않게)
   return t;
 }
-
-function card(parent, w, h) {
+// 빈칸(addSpacer)은 적어도 8 을 먹는다고 보고 높이를 셈한다
+const PAD = 9;
+function card(parent, w, h, tone) {
   const s = parent.addStack();
   s.layoutVertically();
-  s.backgroundColor = C.card;
-  s.cornerRadius = 12;
-  s.setPadding(8, 10, 8, 10);
-  if (w || h) s.size = new Size(w || 0, h || 0);
+  s.backgroundColor = (tone || T.todo).bg;
+  s.cornerRadius = 14;
+  s.setPadding(7, PAD, 7, PAD);
+  s.size = new Size(w || 0, h || 0);
   return s;
 }
-
-// 억·만 단위
-function bigWon(n) {
-  const v = Math.abs(Number(n) || 0), sign = n < 0 ? "−" : "";
-  if (v >= 1e8) {
-    const eok = Math.floor(v / 1e8), man_ = Math.round((v % 1e8) / 1e4);
-    return sign + eok + "억" + (man_ ? " " + man_.toLocaleString() + "만" : "");
-  }
-  return sign + man(v);
+// 카드 머리줄 — 왼쪽 제목, 오른쪽 작은 값. 가로를 꽉 채운다
+function headRow(k, title, right, tone, rightColor) {
+  const r = k.addStack();
+  r.centerAlignContent();
+  txt(r, title, 11, tone.ac, true);
+  r.addSpacer();
+  if (right) { const t = txt(r, right, 10, rightColor || soft, true); t.minimumScaleFactor = 0.7; }
+  return r;
+}
+// 색 점 + 이름 + 값
+function legend(parent, parts, sum, o) {
+  parts.forEach((x, i) => {
+    if (i) parent.addSpacer(o.gap);
+    const r = parent.addStack();
+    r.centerAlignContent();
+    txt(r, "●", o.fs - 3, x.color);
+    r.addSpacer(3);
+    const n = txt(r, (o.icon && x.icon ? x.icon + " " : "") + clip(o.short ? shortCat(x.name) : x.name, o.short ? 5 : 8), o.fs, C.ink);
+    n.minimumScaleFactor = 0.8;
+    if (!o.amount) { r.addSpacer(4); txt(r, pct(x.v, sum), o.fs, soft, true); return; }
+    r.addSpacer();
+    txt(r, man(x.v), o.fs, C.ink, true).minimumScaleFactor = 0.7;
+    const p = r.addStack();
+    p.size = new Size(o.fs * 3.4, 0);
+    p.addSpacer();
+    txt(p, pct(x.v, sum), o.fs, soft).minimumScaleFactor = 0.8;
+  });
 }
 
-function moneyCard(parent, d, w, compact) {
-  const L = d.living;
-  const k = card(parent, w, 0);
-  txt(k, "💳 생활비", 11, C.orange, true);
-  if (L && L.total) {
-    const over = L.left < 0;
-    txt(k, over ? man(-L.left) + " 초과" : man(L.left) + " 남음", compact ? 13 : 15, over ? C.red : C.ink, true);
-    k.addSpacer(4);
-    k.addImage(barImage(L.spent / L.total, (w || 130) - 20, compact ? 5 : 6, over ? C.gRed : C.gOrange)).imageSize = new Size((w || 130) - 20, compact ? 5 : 6);
-    if (!compact) {
-      k.addSpacer(3);
-      txt(k, over ? man(L.spent) + " / " + man(L.total) : "하루 " + man(L.perDay) + " · " + L.daysLeft + "일", 10, soft);
-    }
-  } else {
-    txt(k, d.spent ? "오늘 " + man(d.spent) : "기록 없음", compact ? 13 : 15, C.ink, true);
-  }
-  return k;
+function plusButton(parent, size) {
+  const p = parent.addText("＋");
+  p.font = Font.boldSystemFont(size);
+  p.textColor = C.mint;
+  p.url = runUrl("add=1");
 }
 
-function assetCard(parent, d, w, compact) {
-  const A = d.asset;
-  const k = card(parent, w, 0);
-  txt(k, "📈 순자산", 11, C.blue, true);
-  if (!A) { txt(k, "기록 없음", 13, soft); return k; }
-  const up = A.diff == null ? null : A.diff >= 0;
-  if (compact) {
-    const row = k.addStack();
-    row.centerAlignContent();
-    txt(row, (A.net < 0 ? "−" : "") + manShort(A.net), 13, C.ink, true);
-    row.addSpacer(6);
-    const im = row.addImage(lineImage(A.hist, 44, 16, up === false ? C.gRed : C.gMint));
-    im.imageSize = new Size(44, 16);
-  } else {
-    txt(k, bigWon(A.net), 15, C.ink, true);
-    k.addSpacer(3);
-    const im = k.addImage(lineImage(A.hist, (w || 130) - 20, 18, up === false ? C.gRed : C.gBlue));
-    im.imageSize = new Size((w || 130) - 20, 18);
-    if (A.diff != null) {
-      k.addSpacer(2);
-      txt(k, "지난달 " + (up ? "+" : "−") + man(A.diff), 10, up ? C.blue : C.red);
-    }
-  }
-  return k;
-}
-
-// 🏃 이번 달 운동 — 오른쪽 열 맨 아래 (보라)
-function workoutCard(parent, d, w) {
-  const wo = d.workout;
-  if (!wo || !wo.mDays) return null;
-  parent.addSpacer(6);
-  const k = card(parent, w, 0);
-  const r1 = k.addStack(); r1.centerAlignContent();
-  txt(r1, "🏃 운동", 11, C.purple, true);
-  r1.addSpacer();
-  if (wo.wTarget) txt(r1, "주 " + wo.wDid + "/" + wo.wTarget, 10, wo.wDid >= wo.wTarget ? C.mint : soft, true);
-  const r2 = k.addStack(); r2.centerAlignContent();
-  txt(r2, wo.mDone + "일", 15, C.ink, true);
-  txt(r2, " / " + wo.mDays + "일", 11, soft);
-  r2.addSpacer();
-  txt(r2, Math.round(wo.mDone / wo.mDays * 100) + "%", 11, C.purple, true);
-  k.addSpacer(4);
-  k.addImage(barImage(wo.mDone / wo.mDays, w - 20, 5, C.gPurple)).imageSize = new Size(w - 20, 5);
-  return k;
-}
-
-function todoRows(parent, list, max, size, lines2) {
-  for (const it of list.slice(0, max)) {
+function todoRows(parent, list, max, size, lines, gap) {
+  list.slice(0, max).forEach((it, i) => {
+    if (i) parent.addSpacer(gap);
     const row = parent.addStack();
     row.centerAlignContent();
-    row.url = runUrl((it.done ? "undo=" : "done=") + encodeURIComponent(it.id));
-    const im = row.addImage(checkImage(it.done));
-    im.imageSize = new Size(15, 15);
-    row.addSpacer(7);
-    const tl = txt(row, (it.at ? it.at + " " : "") + it.t, size, it.done ? soft : C.ink);
-    if (lines2) tl.lineLimit = 2;   // 긴 제목은 두 줄까지
+    if (it.id) row.url = runUrl((it.done ? "undo=" : "done=") + encodeURIComponent(it.id));
+    row.addImage(checkImage(it.done)).imageSize = new Size(15, 15);
+    row.addSpacer(6);
+    txt(row, (it.at ? it.at + " " : "") + it.t, size, it.done ? soft : C.ink).lineLimit = lines || 1;
     row.addSpacer();
-    parent.addSpacer(5);
-  }
+  });
+}
+function upRows(parent, ups, size, gap) {
+  ups.forEach((u) => {
+    parent.addSpacer(gap);
+    const r = parent.addStack();
+    r.centerAlignContent();
+    txt(r, upDay(u), size, C.purple, true);
+    r.addSpacer(6);
+    txt(r, (u.at ? u.at + " " : "") + u.t, size, C.ink);
+    r.addSpacer();
+  });
 }
 
-function weekCard(parent, d) {
+// ── 돈 카드 ──────────────────────────────────────────
+// 분류별 값이 아직 안 오면 생활비 고리로 대신 보여준다
+function spendDonut(parent, d, size, maxParts, bare) {
+  const sp = spendOf(d), L = d.living;
+  if (sp) {
+    const parts = spendParts(sp, maxParts);
+    donut(parent, parts, size, { bare, main: manShort(sp.total), top: size >= 90 ? "이달 지출" : "" });
+    return { parts, sum: sp.total };
+  }
+  if (L && L.total > 0) {
+    const over = L.left < 0;
+    donut(parent, [{ v: Math.max(0, L.spent), color: over ? C.gRed : C.gMoney }], size,
+      { bare, total: L.total, main: manShort(L.left), top: size >= 90 ? (over ? "초과" : "남은 돈") : "", color: over ? C.red : C.ink });
+  } else donut(parent, [], size, { bare, main: d.spent > 0 ? manShort(d.spent) : "–" });
+  return null;
+}
+function assetDonut(parent, d, size, maxParts, bare) {
+  const mix = mixOf(d);
+  if (!mix) return null;
+  const parts = mixParts(mix, maxParts), sum = parts.reduce((s, x) => s + x.v, 0);
+  donut(parent, parts, size, { bare, main: signed(d.asset.net, manShort), top: size >= 90 ? (d.asset.debt > 0 ? "순자산" : "총자산") : "" });
+  return { parts, sum };
+}
+const livingColor = (d) => d.living && d.living.left < 0 ? C.red : soft;
+const diffColor = (A) => !A || A.diff == null || Math.abs(A.diff) < 10000 ? soft : A.diff > 0 ? C.blue : C.red;
+
+// 짧은 두 줄 설명 (그래프 옆에 둘 분류가 없을 때)
+function facts(parent, rows) {
+  rows.filter((x) => x && x[1]).forEach((x, i) => {
+    if (i) parent.addSpacer(3);
+    const r = parent.addStack(); txt(r, x[0], 9, soft); r.addSpacer();
+    txt(parent, x[1], 12, C.ink, true).minimumScaleFactor = 0.7;
+  });
+}
+
+function spendCard(parent, d, w, h) {
+  const k = card(parent, w, h, T.money), L = d.living;
+  k.url = runUrl("view=money");
+  headRow(k, spendOf(d) ? "이달 지출" : "생활비", L && L.total > 0 && L.left >= 0 && L.perDay ? "하루 " + man(L.perDay) : "", T.money);
+  k.addSpacer();
+  const size = Math.min(62, h - 56), row = k.addStack();
+  row.centerAlignContent();
+  const got = spendDonut(row, d, size, size < 54 ? 3 : 4);
+  row.addSpacer(7);
+  const R = row.addStack(); R.layoutVertically();
+  if (got) legend(R, got.parts, got.sum, { fs: 10, gap: 2, short: true });
+  else if (L && L.total > 0) facts(R, [["쓴 돈", man(L.spent)], size < 54 ? null : ["목표", man(L.total)]]);
+  else facts(R, [["오늘", d.spent > 0 ? man(d.spent) : "기록 없음"]]);
+  k.addSpacer();
+  const f = k.addStack(); txt(f, livingLine(d) || " ", 10, livingColor(d), true).minimumScaleFactor = 0.7; f.addSpacer();
+  return k;
+}
+
+function assetCard(parent, d, w, h) {
+  const k = card(parent, w, h, T.asset), A = d.asset;
+  k.url = runUrl("view=money");
+  headRow(k, "자산", "", T.asset);
+  k.addSpacer();
+  if (!A) { const r = k.addStack(); txt(r, "기록 없음", 12, soft); r.addSpacer(); k.addSpacer(); return k; }
+  const size = Math.min(62, h - 56);
+  if (mixOf(d)) {
+    const row = k.addStack();
+    row.centerAlignContent();
+    const got = assetDonut(row, d, size, size < 54 ? 3 : 4);
+    row.addSpacer(7);
+    const R = row.addStack(); R.layoutVertically();
+    legend(R, got.parts, got.sum, { fs: 10, gap: 2, short: true });
+  } else {
+    const r = k.addStack(); txt(r, signed(A.net, man), 16, C.ink, true).minimumScaleFactor = 0.7; r.addSpacer();
+    k.addSpacer(4);
+    line(k, A.hist, w - PAD * 2, size - 26, C.gAsset);
+  }
+  k.addSpacer();
+  const f = k.addStack(); txt(f, diffLine(A) || " ", 10, diffColor(A), true).minimumScaleFactor = 0.7; f.addSpacer();
+  return k;
+}
+
+const WO_GOAL = 12;   // 앱의 한 달 기준 횟수
+function workoutRing(parent, wo, size) {
+  donut(parent, [{ v: wo.mDone, color: C.gMint }], size, { total: WO_GOAL, main: String(wo.mDone), sub: size < 46 ? "" : "/ " + WO_GOAL + "회", fs: Math.round(size * 0.27) });
+}
+function workoutCard(parent, d, w, h) {
+  const k = card(parent, w, h, T.health), wo = d.workout;
+  headRow(k, "운동", wo && wo.done ? "오늘 ✓" : "", T.health, C.mint);
+  k.addSpacer();
+  const r = k.addStack(); r.addSpacer();
+  if (wo) workoutRing(r, wo, Math.min(58, h - 56)); else txt(r, "–", 14, soft);
+  r.addSpacer();
+  k.addSpacer();
+  const f = k.addStack(); f.addSpacer();
+  txt(f, wo && wo.wTarget ? "이번 주 " + wo.wDid + "/" + wo.wTarget : "이번 달", 10, soft, true);
+  f.addSpacer();
+}
+
+// ── 오류·안내 ────────────────────────────────────────
+function noteWidget(w, title, msg) {
+  w.backgroundColor = widgetBg;
+  w.setPadding(14, 14, 14, 14);
+  txt(w, title, 15, C.ink, true);
+  w.addSpacer(6);
+  const t = txt(w, msg, 12, soft);
+  t.lineLimit = 4;
+  return w;
+}
+const OPEN_APP = "플래너를 한 번 열면 오늘 할 일이 채워져요";
+
+// ── 화면별 위젯 ──────────────────────────────────────
+function newWidget(q) {
+  const w = new ListWidget();
+  w.url = runUrl(q || "");
+  w.refreshAfterDate = new Date(Date.now() + 5 * 60 * 1000);   // iOS 가 허락하는 만큼 자주
+  w.backgroundColor = widgetBg;
+  return w;
+}
+
+function lockWidget(d, fam, mode) {
+  const w = new ListWidget();   // 잠금화면은 바탕색을 정하지 않는다
+  w.url = runUrl("");
+  w.refreshAfterDate = new Date(Date.now() + 5 * 60 * 1000);
+  if (!d || d.error) { txt(w, d && d.noUrl ? "눌러서 연결" : "불러오지 못함", 12); return w; }
+  const list = todosOf(d), left = (list || []).filter((t) => !t.done), cnt = countOf(d), dd = (d.ddays || [])[0];
+  if (fam === "accessoryInline") {
+    w.addText(d.next ? "⏰ " + d.next : dd ? dd.e + " " + dd.t + " " + ddLabel(dd) : list ? "✅ " + cnt.done + "/" + cnt.total : "오늘 일정 없음");
+    return w;
+  }
+  if (fam === "accessoryCircular") {
+    w.addAccessoryWidgetBackground = true;
+    w.setPadding(0, 0, 0, 0);
+    const wo = mode === "workout" && d.workout, L = mode === "money" && d.living && d.living.total > 0 ? d.living : null;
+    const a = wo ? wo.mDone : L ? Math.max(0, L.left) : cnt.done, b = wo ? WO_GOAL : L ? L.total : cnt.total;
+    const s = donut(w, [{ v: Math.min(a, b), color: Color.white() }], 54, { total: b || 1, lw: 5,
+      main: wo ? wo.mDone + "회" : L ? manShort(L.left) : list ? cnt.done + "/" + cnt.total : "–", fs: 14, color: Color.white(),
+    });
+    s.url = w.url;
+    return w;
+  }
+  const lines = mode === "money" && d.living ? [livingLine(d), "하루 " + man(d.living.perDay) + " · " + d.living.daysLeft + "일 남음"]
+    : [d.next ? "⏰ " + d.next : "📋 오늘 " + (list ? cnt.done + "/" + cnt.total : "")].concat(left.slice(0, 2).map((t) => "○ " + t.t));
+  lines.forEach((s, i) => { const t = w.addText(s); t.font = i ? Font.systemFont(12) : Font.boldSystemFont(13); t.lineLimit = 1; });
+  return w;
+}
+
+function smallWidget(d, mode) {
+  const w = newWidget(mode === "money" || mode === "asset" ? "view=money" : "");
+  w.setPadding(12, 12, 12, 12);
+  const center = (fn) => { const r = w.addStack(); r.addSpacer(); fn(r); r.addSpacer(); };
+  const size = F.s - 24 - 43;
+  const foot = (s, col) => center((r) => { txt(r, s || " ", 11, col || soft, true).minimumScaleFactor = 0.7; });
+  if (mode === "money") {
+    const sp = spendOf(d);
+    headRow(w, sp ? "이달 지출" : "생활비", d.stale ? "오프라인" : "", T.money);
+    w.addSpacer();
+    center((r) => spendDonut(r, d, size, 6));
+    w.addSpacer();
+    const no1 = sp && spendParts(sp, 9).filter((x) => x.name !== "그 외")[0];
+    foot(no1 ? "1위 " + (no1.icon + " " + no1.name).trim() : livingLine(d), no1 ? C.ink : livingColor(d));
+    return w;
+  }
+  if (mode === "asset") {
+    const A = d.asset;
+    if (!A) return noteWidget(w, "자산", "플래너에 자산을 적으면 여기에 보여요");
+    headRow(w, "자산", d.stale ? "오프라인" : "", T.asset);
+    w.addSpacer();
+    if (mixOf(d)) center((r) => assetDonut(r, d, size, 6));
+    else { txt(w, signed(A.net, man), 19, C.ink, true).minimumScaleFactor = 0.6; w.addSpacer(8); line(w, A.hist, F.s - 24, 44, C.gAsset); }
+    w.addSpacer();
+    foot(diffLine(A), diffColor(A));
+    return w;
+  }
+  if (mode === "workout") {
+    const wo = d.workout;
+    if (!wo) return noteWidget(w, "운동", OPEN_APP);
+    headRow(w, "이달 운동", wo.done ? "오늘 ✓" : "", T.health, C.mint);
+    w.addSpacer();
+    center((r) => workoutRing(r, wo, size));
+    w.addSpacer();
+    foot(wo.wTarget ? "이번 주 " + wo.wDid + "/" + wo.wTarget : wo.done ? "오늘 했어요" : "오늘은 아직");
+    return w;
+  }
+  // 오늘
+  const list = todosOf(d), left = (list || []).filter((t) => !t.done), cnt = countOf(d), now = new Date();
+  const top = w.addStack();
+  top.centerAlignContent();
+  donut(top, [{ v: cnt.done, color: C.green }], 42, { total: cnt.total || 1, lw: 6, main: cnt.total ? cnt.done + "/" + cnt.total : "–", fs: 12 });
+  top.addSpacer(8);
+  const tt = top.addStack(); tt.layoutVertically();
+  txt(tt, "오늘", 15, C.ink, true);
+  txt(tt, (now.getMonth() + 1) + "/" + now.getDate() + " " + DOWS[now.getDay()], 11, soft);
+  w.addSpacer(8);
+  if (!list) { const t = txt(w, OPEN_APP, 11, soft); t.lineLimit = 3; }
+  else if (!left.length) txt(w, list.length ? "다 했어요 🎉" : "할 일이 없어요", 13, soft);
+  left.slice(0, 2).forEach((it) => { txt(w, "○ " + it.t, 13); w.addSpacer(3); });
+  w.addSpacer();
+  const dd = (d.ddays || [])[0];
+  if (dd) txt(w, dd.e + " " + dd.t + " " + ddLabel(dd), 11, ddSoon(dd) ? C.red : C.pink, true);
+  else if (livingLine(d)) txt(w, livingLine(d), 11, livingColor(d), true);
+  return w;
+}
+
+const DOWS = ["일", "월", "화", "수", "목", "금", "토"];
+const todayLabel = () => { const n = new Date(); return (n.getMonth() + 1) + "/" + n.getDate() + " " + DOWS[n.getDay()]; };
+
+function mediumWidget(d, mode) {
+  const w = newWidget(mode === "money" || mode === "asset" ? "view=money" : "");
+  const iw = F.w - 24, ih = F.s - 24;
+  w.setPadding(12, 12, 12, 12);
+
+  if (mode === "money" || mode === "asset") {
+    const money = mode === "money", tone = money ? T.money : T.asset, A = d.asset, L = d.living;
+    if (!money && !A) return noteWidget(w, "자산", "플래너에 자산을 적으면 여기에 보여요");
+    const body = w.addStack();
+    body.centerAlignContent();
+    const size = Math.min(124, ih), rw = iw - size - 14;
+    const hasMix = money ? spendOf(d) : mixOf(d);
+    const n = Math.min(6, Math.floor((ih - 13 - 16 - (money && L && L.total > 0 ? 21 : 0) + 3) / 17.4));
+    const got = money ? spendDonut(body, d, size, n) : (hasMix ? assetDonut(body, d, size, n) : null);
+    if (money || hasMix) body.addSpacer(14);
+    const R = body.addStack(); R.layoutVertically();
+    R.size = new Size(money || hasMix ? rw : iw, ih);
+    headRow(R, money ? (hasMix ? "어디에 썼나" : "생활비") : "자산 구성", d.stale || (money ? (L && L.perDay && L.left >= 0 ? "하루 " + man(L.perDay) : "") : diffLine(A).replace("지난달보다", "지난달")), tone, !d.stale && !money ? diffColor(A) : soft);
+    R.addSpacer();
+    if (got) legend(R, got.parts, got.sum, { fs: 12, gap: 3, amount: true, icon: true });
+    else if (money) facts(R, L && L.total > 0 ? [["쓴 돈", man(L.spent)], ["이달 목표", man(L.total)]] : [["오늘", d.spent > 0 ? man(d.spent) : "기록 없음"]]);
+    else { txt(R, signed(A.net, man), 22, C.ink, true); R.addSpacer(6); line(R, A.hist, iw, 48, C.gAsset); }
+    R.addSpacer();
+    if (money && L && L.total > 0) {
+      const f = R.addStack(); txt(f, livingLine(d), 10, livingColor(d), true); f.addSpacer(); txt(f, "목표 " + man(L.total), 10, soft);
+      R.addSpacer(3);
+      bar(R, L.spent / L.total, rw, 5, L.left < 0 ? C.gRed : C.gMoney);
+    }
+    return w;
+  }
+
+  if (mode === "workout") {
+    const wo = d.workout;
+    if (!wo) return noteWidget(w, "운동", OPEN_APP);
+    const body = w.addStack();
+    body.centerAlignContent();
+    const L = body.addStack(); L.layoutVertically();
+    L.size = new Size(116, ih);
+    headRow(L, "이달 운동", "", T.health);
+    L.addSpacer();
+    const rr = L.addStack(); rr.addSpacer(); workoutRing(rr, wo, Math.min(92, ih - 43)); rr.addSpacer();
+    L.addSpacer();
+    txt(L, wo.wTarget ? "이번 주 " + wo.wDid + "/" + wo.wTarget : wo.done ? "오늘 했어요" : "오늘은 아직", 11, soft, true);
+    body.addSpacer(10);
+    workoutMonth(body, d, iw - 126, ih);
+    return w;
+  }
+
+  const list = todosOf(d), all = list || [], cnt = countOf(d), only = mode === "todo";
+  const show = only ? all : all.filter((t) => !t.done), ups = d.upcoming || [], dds = d.ddays || [];
+  const body = w.addStack();
+  const rw = 118, lw = only ? iw : iw - rw - 10;
+  const L = body.addStack(); L.layoutVertically();
+  L.size = new Size(lw, ih);
+  const head = L.addStack();
+  head.centerAlignContent();
+  txt(head, "오늘", 16, C.ink, true);
+  head.addSpacer(6);
+  txt(head, d.stale || (cnt.total ? cnt.done + "/" + cnt.total : todayLabel()), 12, d.stale ? soft : C.mint, true);
+  head.addSpacer();
+  plusButton(head, 18);
+  if (dds.length) { L.addSpacer(2); txt(L, dds.slice(0, only ? 3 : 1).map((x) => x.e + " " + x.t + " " + ddLabel(x)).join("  ·  "), 11, ddSoon(dds[0]) ? C.red : C.pink, true); }
+  L.addSpacer(6);
+  if (!list) { const t = txt(L, OPEN_APP, 12, soft); t.lineLimit = 3; }
+  else if (!show.length) txt(L, all.length ? "오늘 할 일 다 했어요 🎉" : "오늘 할 일이 없어요", 13, soft);
+  const foot = only ? "" : d.next ? "⏰ " + d.next : ups.length ? upDay(ups[0]) + " " + ups[0].t : "";
+  const room = Math.floor((ih - 20 - 6 - 8 - (dds.length ? 16 : 0) - (foot ? 14 : 0) + 4) / 19.6);
+  todoRows(L, show, room, 13, 1, 4);
+  L.addSpacer();
+  if (foot) txt(L, foot, 11, d.next ? C.mint : soft);
+  if (only) return w;
+
+  body.addSpacer(10);
+  const R = body.addStack(); R.layoutVertically();
+  const ch = Math.floor((ih - 6) / 2);
+  miniCard(R, rw, ch, T.money, spendOf(d) ? "이달 지출" : "생활비", (r, s) => spendDonut(r, d, s, 5, true),
+    spendOf(d) ? man(spendOf(d).total) : d.living ? man(d.living.left) : d.spent > 0 ? man(d.spent) : "–",
+    spendOf(d) ? (d.living && d.living.total > 0 ? (d.living.left < 0 ? man(d.living.left) + " 초과" : man(d.living.left) + " 남음") : "") : d.living ? (d.living.left < 0 ? "초과" : "남음") : "", livingColor(d));
+  R.addSpacer(6);
+  const A = d.asset;
+  miniCard(R, rw, ch, T.asset, "자산", mixOf(d) ? (r, s) => assetDonut(r, d, s, 5, true) : null, A ? signed(A.net, manShort) : "–",
+    A && A.diff != null && Math.abs(A.diff) >= 10000 ? (A.diff > 0 ? "+" : "−") + manShort(A.diff) : "", diffColor(A), A && !mixOf(d) ? A.hist : null);
+  return w;
+}
+
+// 중간 위젯 오른쪽 작은 카드 — 도넛(가운데 글자 없이) + 제목·값
+function miniCard(parent, w, h, tone, title, draw, main, sub, subColor, hist) {
+  const k = parent.addStack();
+  k.size = new Size(w, h);
+  k.backgroundColor = tone.bg;
+  k.cornerRadius = 14;
+  k.setPadding(6, 8, 6, 8);
+  k.centerAlignContent();
+  k.url = runUrl("view=money");
+  const L = k.addStack(); L.layoutVertically();
+  txt(L, title, 10, tone.ac, true);
+  txt(L, main, 14, C.ink, true).minimumScaleFactor = 0.7;
+  if (sub) txt(L, sub, 9, subColor, true).minimumScaleFactor = 0.7;
+  k.addSpacer();
+  if (draw) draw(k, 38);
+  else if (hist) line(k, hist, 42, 24, C.gAsset);
+}
+
+// 이번 달 운동한 날 달력 — 칸이 작아 그림으로 그린다 (글자가 잘리지 않게)
+function workoutMonth(parent, d, w, h) {
+  const now = new Date(), y = now.getFullYear(), m = now.getMonth() + 1, mk = y + "-" + pad2(m);
+  const arr = (d.months && d.months[mk]) || (d.mon === mk ? d.month : []) || [];
+  const did = {}; for (const x of arr) if (x.wo) did[x.d] = true;
+  if (d.workout && d.workout.done && !d.stale) did[now.getDate()] = true;
+  const first = new Date(y, m - 1, 1).getDay(), dim = new Date(y, m, 0).getDate(), weeks = Math.ceil((first + dim) / 7);
+  const k = parent.addStack();
+  k.size = new Size(w, h); k.backgroundColor = T.health.bg; k.cornerRadius = 14; k.setPadding(7, 7, 7, 7);
+  const iw = w - 14, ih = h - 14, cw = iw / 7, rh = (ih - 14) / weeks, c = canvas(iw, ih);
+  const gray = new Color("#8E8E93");
+  c.setTextAlignedCenter();
+  const put = (s, col, x, cy, size, bold) => {
+    c.setFont(bold ? Font.boldRoundedSystemFont(size) : Font.regularRoundedSystemFont(size));
+    c.setTextColor(col);
+    c.drawTextInRect(s, new Rect(x, cy - size * 0.6, cw, size * 1.3));
+  };
+  DOWS.forEach((x, i) => put(x, i === 0 ? C.gRed : i === 6 ? new Color("#5A8FD6") : gray, i * cw, 6, 9, true));
+  for (let day = 1; day <= dim; day++) {
+    const n = first + day - 1, x = (n % 7) * cw, cy = 14 + (Math.floor(n / 7) + 0.5) * rh, today = day === now.getDate();
+    const s = Math.min(rh - 1.5, cw - 2, 19), box = new Rect(x + (cw - s) / 2, cy - s / 2, s, s);
+    if (did[day]) { c.setFillColor(C.gMint); c.fillEllipse(box); }
+    else if (today) { c.setStrokeColor(C.gMint); c.setLineWidth(1.5); c.strokeEllipse(box); }
+    put(String(day), did[day] ? Color.white() : today ? C.gMint : gray, x, cy, 10, did[day] || today);
+  }
+  k.addImage(c.getImage()).imageSize = new Size(iw, ih);
+}
+
+function ddBox(parent, x, width) {
+  const box = parent.addStack();
+  box.layoutVertically();
+  box.size = new Size(width, 42);
+  box.backgroundColor = dyn("#FBECF3", "#3C3037");
+  box.cornerRadius = 11;
+  box.setPadding(4, 6, 4, 2);
+  const top = box.addStack(); top.centerAlignContent();
+  top.addText(x.e || "📌").font = Font.systemFont(12);
+  top.addSpacer(3);
+  txt(top, ddLabel(x), 13, ddSoon(x) ? C.red : C.pink, true).minimumScaleFactor = 0.6;   // 날수는 줄여서라도 다 보이게
+  top.addSpacer();
+  txt(box, x.t, 10, soft).minimumScaleFactor = 0.7;
+}
+
+function largeHead(w, d, iw) {
+  const cnt = countOf(d), head = w.addStack();
+  head.size = new Size(iw, 42);
+  head.centerAlignContent();
+  donut(head, [{ v: cnt.done, color: C.green }], 42, { total: cnt.total || 1, lw: 6, main: cnt.total ? cnt.done + "/" + cnt.total : "–", fs: 12 });
+  head.addSpacer(9);
+  const tt = head.addStack(); tt.layoutVertically();
+  const tight = F.w < 350 && (d.ddays || []).length > 1;   // 큰 폰이 아니면 날짜만 (＋ 가 밀리지 않게)
+  txt(tt, (tight ? "" : "오늘 ") + todayLabel(), 16, C.ink, true).minimumScaleFactor = 0.8;
+  txt(tt, d.stale ? "오프라인 · " + d.stale : d.next ? "⏰ " + d.next : cnt.total ? (cnt.done === cnt.total ? "할 일 다 했어요 🎉" : "남은 할 일 " + (cnt.total - cnt.done) + "개") : "할 일 없음", 11, d.next && !d.stale ? C.mint : soft);
+  head.addSpacer();
+  const dds = (d.ddays || []).slice(0, 2);
+  dds.forEach((x) => { ddBox(head, x, dds.length > 1 ? 68 : 92); head.addSpacer(6); });
+  plusButton(head, 24);
+}
+
+function largeWidget(d, mode) {
+  if (mode === "money" || mode === "asset") return largeMoney(d, mode);
+  const w = newWidget("");
+  const iw = F.w - 24;
+  w.setPadding(12, 12, 12, 12);
+  largeHead(w, d, iw);
+  const list = todosOf(d), all = list || [], ups = d.upcoming || [], hasWeek = (d.week || []).length > 0;
+  let rest = F.l - 24 - 42;
+  if (hasWeek) { w.addSpacer(6); weekCard(w, d, iw); rest -= 6 + 48; }
+  w.addSpacer(6); rest -= 6;
+  const only = mode === "todo";
+  const bh = only ? 0 : F.l >= 370 ? 120 : F.l < 340 ? 102 : 114;
+  const th = only ? rest : rest - bh - 6;
+  const row = w.addStack();
+  const cw = only ? iw : iw - 98 - 6;
+  const k = card(row, cw, th, T.todo);
+  const inner = th - 14 - 14 - 4, pitch = only ? 21 : 18.6;
+  const slots = Math.max(1, Math.floor((inner + pitch - 15.6) / pitch));
+  const more = all.length - slots;
+  headRow(k, "할 일", more > 0 ? "외 " + more + "개" : "", T.todo);
+  k.addSpacer(4);
+  if (!list) { const t = txt(k, OPEN_APP, 12, soft); t.lineLimit = 2; }
+  else if (!all.length) txt(k, "오늘 할 일이 없어요", 13, soft);
+  const two = all.length * 2 <= slots ? 2 : 1;   // 자리가 넉넉하면 긴 제목은 두 줄
+  todoRows(k, all, slots, 13, two, Math.floor(pitch - 15.6));
+  const used = Math.max(1, Math.min(slots, all.length) * two);
+  const free = Math.floor((inner - used * pitch - 6 - 12 - 8) / 17.6);
+  if (free > 0 && ups.length) {
+    k.addSpacer(6);
+    txt(k, "다가오는 일정", 10, C.purple, true);
+    upRows(k, ups.slice(0, free), 12, 3);
+  }
+  if (inner - used * pitch > 8) k.addSpacer();
+  if (only) return w;
+  row.addSpacer(6);
+  workoutCard(row, d, 98, th);
+  w.addSpacer(6);
+  const b = w.addStack(), half = Math.floor((iw - 6) / 2);
+  spendCard(b, d, half, bh);
+  b.addSpacer(6);
+  assetCard(b, d, half, bh);
+  return w;
+}
+
+// 큰 지출·자산 화면
+function largeMoney(d, mode) {
+  const money = mode === "money", w = newWidget("view=money"), iw = F.w - 28, sp = spendOf(d), A = d.asset, L = d.living;
+  w.setPadding(14, 14, 14, 14);
+  if (!money && !A) return noteWidget(w, "자산", "플래너에 자산을 적으면 여기에 보여요");
+  const tone = money ? T.money : T.asset;
+  const h = w.addStack(); h.centerAlignContent();
+  txt(h, money ? (new Date().getMonth() + 1) + "월 지출" : "자산", 17, C.ink, true);
+  h.addSpacer();
+  txt(h, d.stale ? "오프라인 · " + d.stale : money ? (sp && sp.prev != null ? sameDayLine(sp) : "") : diffLine(A), 12, d.stale || money ? soft : diffColor(A), true);
+  w.addSpacer(10);
+  const has = money ? sp : mixOf(d), size = 124, rows = 6;
+  if (has || money) {
+    const top = w.addStack(); top.centerAlignContent();
+    top.size = new Size(iw, size);
+    const got = money ? spendDonut(top, d, size, rows) : assetDonut(top, d, size, rows);
+    top.addSpacer(14);
+    const R = top.addStack(); R.layoutVertically();
+    R.size = new Size(iw - size - 14, 0);
+    if (got) legend(R, got.parts, got.sum, { fs: 12, gap: 4, amount: true, icon: true });
+    else facts(R, L && L.total > 0 ? [["쓴 돈", man(L.spent)], ["이달 목표", man(L.total)], ["남은 날", L.daysLeft + "일"]] : [["오늘", d.spent > 0 ? man(d.spent) : "기록 없음"]]);
+  } else {
+    txt(w, signed(A.net, man), 28, C.ink, true).minimumScaleFactor = 0.6;
+  }
+  w.addSpacer(10);
+  if (!money) {
+    const kh = F.l - 28 - 21 - 10 - (has ? size : 34) - 10, k = card(w, iw, kh, tone);
+    headRow(k, "순자산 흐름", signed(A.net, man) + (A.debt > 0 ? " · 부채 " + man(A.debt) : ""), tone);
+    k.addSpacer(6);
+    line(k, A.hist, iw - PAD * 2, Math.max(40, kh - 14 - 14 - 6 - 3 - 13), C.gAsset);
+    k.addSpacer(3);
+    const f = k.addStack(), n = (A.hist || []).length;
+    txt(f, n > 1 ? "최근 " + n + "번 기록" : "기록이 쌓이면 선이 그려져요", 10, soft); f.addSpacer(); if (n > 1) txt(f, "지금", 10, soft);
+    return w;
+  }
+  if (L && L.total > 0) {
+    const k = card(w, iw, 46, tone);
+    headRow(k, livingLine(d), L.left >= 0 ? (L.perDay ? "하루 " + man(L.perDay) + " · " : "") + L.daysLeft + "일 남음" : "목표 " + man(L.total), tone);
+    k.addSpacer();
+    bar(k, L.spent / L.total, iw - PAD * 2, 7, L.left < 0 ? C.gRed : C.gMoney);
+    w.addSpacer(8);
+  }
+  const recent = sp && Array.isArray(sp.recent) ? sp.recent : [];
+  const room = Math.floor((F.l - 28 - 21 - 10 - size - 10 - (L && L.total > 0 ? 54 : 0) - 14 - 8) / 18.6);
+  if (recent.length) {
+    const hd = w.addStack(); txt(hd, "최근 내역", 11, tone.ac, true); hd.addSpacer();
+    recent.slice(0, room).forEach((x) => {
+      w.addSpacer(4);
+      const r = w.addStack(); r.centerAlignContent();
+      const c = r.addStack(); c.size = new Size(38, 0); txt(c, x.d, 11, soft); c.addSpacer();
+      txt(r, (x.e ? x.e + " " : "") + clip(x.t, F.w < 335 ? 11 : 15), 12, C.ink);   // 긴 이름이 금액을 밀지 않게
+      r.addSpacer();
+      txt(r, (x.in ? "+" : "") + Math.round(x.a).toLocaleString() + "원", 12, x.in ? C.blue : C.ink, true);
+    });
+  } else if ((d.goals && d.goals.items || []).length) {
+    const hd = w.addStack(); txt(hd, "이달 목표 " + d.goals.done + "/" + d.goals.total, 11, tone.ac, true); hd.addSpacer();
+    d.goals.items.slice(0, Math.min(3, room)).forEach((g) => { w.addSpacer(4); txt(w, "○ " + g, 12); });
+  }
+  w.addSpacer();
+  return w;
+}
+// 지난달 같은 날까지와 견준 말
+function sameDayLine(sp) {
+  const gap = sp.total - sp.prev;
+  if (!(sp.prev > 0)) return "";
+  if (Math.abs(gap) < 10000) return "지난달 이맘때와 비슷해요";
+  return "지난달 이맘때보다 " + man(gap) + (gap > 0 ? " 더 씀" : " 덜 씀");
+}
+
+function weekCard(parent, d, w) {
   const k = parent.addStack();
   k.url = runUrl("view=month" + (d.mon ? "&m=" + d.mon : ""));   // 누르면 ◀ ▶ 달력
-  k.backgroundColor = C.card;
-  k.cornerRadius = 12;
-  k.setPadding(6, 8, 6, 8);
+  k.size = new Size(w, 48);
+  k.backgroundColor = T.home.bg;
+  k.cornerRadius = 14;
+  k.setPadding(5, 8, 5, 8);
   k.centerAlignContent();
   const days = d.week || [];
   const b0 = d.date ? new Date(d.date + "T00:00:00") : new Date();
@@ -37176,6 +37745,7 @@ function weekCard(parent, d) {
     const hd = holOf(d, dt.getFullYear(), dt.getMonth() + 1, dt.getDate());
     const off = x.sun || (hd && hd.h);
     const col = k.addStack();
+    col.size = new Size(Math.floor((w - 16) / 7), 0);
     col.layoutVertically();
     col.centerAlignContent();
     const top = col.addStack(); top.addSpacer(); txt(top, x.w, 10, off ? C.red : soft); top.addSpacer();
@@ -37183,7 +37753,6 @@ function weekCard(parent, d) {
     const bot = col.addStack(); bot.addSpacer();
     txt(bot, x.n ? "●".repeat(Math.min(3, x.n)) : " ", 7, C.purple);
     bot.addSpacer();
-    if (i < days.length - 1) k.addSpacer();
   });
   return k;
 }
@@ -37219,19 +37788,17 @@ function buildMonth(d, offset) {
   const plus = head.addText("＋"); plus.font = Font.boldSystemFont(20); plus.textColor = C.green; plus.url = runUrl("add=1");
   w.addSpacer(6);
 
+  const weeks = Math.ceil((first + dim) / 7);
+  const CW = Math.floor((F.w - 24) / 7), RH = Math.min(52, Math.floor((F.l - 22 - 24 - 6 - 17 - 32) / weeks));   // 폰 크기에 맞춰
   const DOW = ["일", "월", "화", "수", "목", "금", "토"];
   const hr = w.addStack();
   DOW.forEach((x, i) => {
-    const c = hr.addStack(); c.size = new Size(44, 14); c.addSpacer();
+    const c = hr.addStack(); c.size = new Size(CW, 14); c.addSpacer();
     txt(c, x, 10, i === 0 ? C.red : i === 6 ? C.blue : soft, true);
     c.addSpacer();
-    if (i < 6) hr.addSpacer();
   });
   w.addSpacer(3);
 
-  const weeks = Math.ceil((first + dim) / 7);
-  // 칸 크기를 정해 둔다 — 숫자 칸을 좁게 잡았더니 10 이 '1…' 로 잘렸다
-  const CW = 44, RH = weeks > 5 ? 44 : 52;
   for (let r = 0; r < weeks; r++) {
     const row = w.addStack();
     for (let c = 0; c < 7; c++) {
@@ -37239,7 +37806,6 @@ function buildMonth(d, offset) {
       const cell = row.addStack();
       cell.layoutVertically();
       cell.size = new Size(CW, RH);
-      if (c < 6) row.addSpacer();
       if (day < 1 || day > dim) continue;
       const x = days[day] || {};
       const hd = holOf(d, yy, mm, day);
@@ -37254,15 +37820,14 @@ function buildMonth(d, offset) {
       nt.minimumScaleFactor = 0.8;
       top.addSpacer();
       // 🎌 공휴일 이름 (빨강) · 기념일 (회색)
-      if (hd) { const hl = cell.addStack(); hl.addSpacer(); const ht = txt(hl, hd.n, 8, hd.h ? C.red : soft, !!hd.h); ht.lineLimit = 1; hl.addSpacer(); }
+      if (hd) { const hl = cell.addStack(); hl.setPadding(0, 2, 0, 0); const ht = txt(hl, hd.n, 8, hd.h ? C.red : soft, !!hd.h); ht.minimumScaleFactor = 0.8; }
       // 그날 일정 제목 (작게, 한두 줄) — 없으면 점
-      const titles = (x.t || []).slice(0, (RH >= 52 ? 2 : 1) - (hd ? 1 : 0));
+      const titles = (x.t || []).slice(0, (RH >= 49 ? 2 : RH >= 38 ? 1 : 0) - (hd ? 1 : 0));
       if (titles.length) {
         for (const tt of titles) {
-          const tl = cell.addStack(); tl.addSpacer();
+          const tl = cell.addStack(); tl.setPadding(0, 2, 0, 0);
           const tx = txt(tl, tt.replace(/(^|\s)\d{1,2}:\d{2}\s+/, "$1"), 8, tt.indexOf(x.dd || "\u0000") === 0 && x.dd ? C.pink : C.purple);
-          tx.minimumScaleFactor = 1;
-          tl.addSpacer();
+          tx.minimumScaleFactor = 0.9;
         }
       } else if (x.dd || x.n) {
         const dl = cell.addStack(); dl.addSpacer();
@@ -37301,7 +37866,7 @@ function buildMonthMedium(d, offset) {
   w.refreshAfterDate = new Date(Date.now() + 10 * 60 * 1000);
   w.backgroundColor = widgetBg;
   w.setPadding(10, 12, 10, 12);
-  const CW = 30;   // 칸 폭 고정 — 요일·날짜 사이가 너무 벌어지지 않게
+  const CW = F.w < 325 ? 28 : 30;   // 칸 폭 고정 — 요일·날짜 사이가 너무 벌어지지 않게
   const [yy, mm] = mon.split("-").map(Number);
   const arr = (d.months && d.months[mon]) || (mon === d.mon ? d.month : []) || [];
   const days = {};
@@ -37313,6 +37878,7 @@ function buildMonthMedium(d, offset) {
 
   const body = w.addStack();
   // ── 왼쪽: 달력 ──
+  const gap = Math.max(1, Math.floor((F.s - 20 - 14 - weeks * 18) / weeks));
   const G = body.addStack(); G.layoutVertically();
   const hr = G.addStack();
   ["일", "월", "화", "수", "목", "금", "토"].forEach((x, i) => {
@@ -37320,7 +37886,7 @@ function buildMonthMedium(d, offset) {
     txt(c, x, 11, i === 0 ? C.red : i === 6 ? C.blue : soft, true);
   });
   for (let r = 0; r < weeks; r++) {
-    G.addSpacer();   // 줄 사이를 고르게
+    G.addSpacer(gap);   // 줄 사이를 고르게
     const row = G.addStack();
     for (let c = 0; c < 7; c++) {
       const day = r * 7 + c - first + 1;
@@ -37341,7 +37907,6 @@ function buildMonthMedium(d, offset) {
       }
     }
   }
-  G.addSpacer();
   body.addSpacer(8);
 
   // ── 오른쪽: 월 이름 + 다가오는 일정 제목 ──
@@ -37373,180 +37938,28 @@ function buildMonthMedium(d, offset) {
   return w;
 }
 
-function buildWidget(d, fam) {
-  const w = new ListWidget();
-  w.url = runUrl("");
-  w.refreshAfterDate = new Date(Date.now() + 5 * 60 * 1000);   // 체크한 게 빨리 보이게 (iOS 가 허락하는 만큼)
-
-  if (!d || d.error) {
-    txt(w, d && d.error ? d.error : "불러오지 못했어요", 12, soft);
-    return w;
+// ── 어떤 화면을 그릴지 ───────────────────────────────
+function modeOf(p) {
+  const s = String(p || "").replace(/\s+/g, "");
+  if (/달력|캘린더|calendar|month/i.test(s)) return "month";
+  if (/지출|가계부|소비|생활비/.test(s)) return "money";
+  if (/자산/.test(s)) return "asset";
+  if (/운동|건강/.test(s)) return "workout";
+  if (/할일/.test(s)) return "todo";
+  return "";
+}
+function buildWidget(d, fam, param) {
+  const mode = modeOf(param);
+  if (fam.indexOf("accessory") === 0) return lockWidget(d, fam, mode);
+  if (!d) return noteWidget(newWidget(""), "MyPlanner", "불러오지 못했어요. 인터넷이 되면 다시 그릴게요");
+  if (d.error) return noteWidget(newWidget(d.noUrl ? "setup=1" : ""), "MyPlanner", d.error);
+  if (fam === "small") return smallWidget(d, mode);
+  if (mode === "month") {
+    // '달력 다음달' / '달력 +1' / '달력 +2' → 그 달을 보여준다
+    const off = /다음\s*달/.test(param) ? 1 : (Number((String(param).match(/\+\s*(\d)/) || [])[1]) || 0);
+    return fam === "medium" ? buildMonthMedium(d, off) : buildMonth(d, off);
   }
-  const list = todosOf(d);
-  const left = list ? list.filter(t => !t.done) : [];
-  const cnt = d.count || { done: 0, total: 0 };
-
-  // 잠금화면
-  if (fam === "accessoryInline") {
-    const dd1 = (d.ddays || [])[0];
-    w.addText(d.next ? "⏰ " + d.next : dd1 ? dd1.e + " " + dd1.t + " " + ddLabel(dd1) : (list ? "✅ " + cnt.done + "/" + cnt.total : "오늘 일정 없음"));
-    return w;
-  }
-  if (fam.indexOf("accessory") === 0) {
-    const head = w.addText(d.next ? "⏰ " + d.next : "📋 오늘 " + (list ? cnt.done + "/" + cnt.total : ""));
-    head.font = Font.boldSystemFont(13);
-    head.lineLimit = 1;
-    for (const l of (list ? left.slice(0, 2).map(t => "○ " + t.t) : [])) {
-      const t = w.addText(l);
-      t.font = Font.systemFont(12);
-      t.lineLimit = 1;
-    }
-    return w;
-  }
-
-  w.backgroundColor = widgetBg;
-  if (!list) {
-    w.setPadding(14, 14, 14, 14);
-    txt(w, "📋 오늘", 17, C.ink, true);
-    w.addSpacer(6);
-    const t = w.addText("플래너를 한 번 열면 오늘 할 일·일정이 채워져요");
-    t.font = Font.systemFont(13);
-    t.textColor = soft;
-    return w;
-  }
-
-  const now = new Date();
-  const DOW = ["일", "월", "화", "수", "목", "금", "토"];
-  const dateLabel = (now.getMonth() + 1) + "/" + now.getDate() + " " + DOW[now.getDay()];
-  const showList = fam === "large" ? list : left;
-
-  // ── 작게 ──
-  if (fam === "small") {
-    w.setPadding(12, 12, 12, 12);
-    const top = w.addStack();
-    top.centerAlignContent();
-    ring(top, cnt.done, cnt.total, 40);
-    top.addSpacer(8);
-    const tt = top.addStack(); tt.layoutVertically();
-    txt(tt, "오늘", 15, C.ink, true);
-    txt(tt, dateLabel, 11, soft);
-    w.addSpacer(8);
-    if (!left.length) txt(w, list.length ? "다 했어요 🎉" : "할 일 없음", 13, soft);
-    for (const it of left.slice(0, 2)) { txt(w, "○ " + it.t, 13, C.ink); w.addSpacer(3); }
-    w.addSpacer();
-    const dd0 = (d.ddays || [])[0];
-    if (dd0) txt(w, dd0.e + " " + dd0.t + " " + ddLabel(dd0), 11, ddSoon(dd0) ? C.red : C.mint, true);
-    else {
-      const m = moneyLine(d, true);
-      if (m) txt(w, m, 11, d.living && d.living.left < 0 ? C.red : soft);
-    }
-    return w;
-  }
-
-  // ── 중간 ──
-  if (fam === "medium") {
-    w.setPadding(12, 14, 12, 12);
-    const body = w.addStack();
-    const L = body.addStack();
-    L.layoutVertically();
-    const head = L.addStack();
-    head.centerAlignContent();
-    txt(head, "오늘", 16, C.ink, true);
-    head.addSpacer(6);
-    txt(head, cnt.done + "/" + cnt.total, 13, C.mint, true);
-    head.addSpacer();
-    const plus = head.addText("＋");
-    plus.font = Font.boldSystemFont(18);
-    plus.textColor = C.green;
-    plus.url = runUrl("add=1");
-    const ddm = d.ddays || [];
-    if (ddm.length) { L.addSpacer(3); txt(L, ddLine(ddm, 2), 11, ddSoon(ddm[0]) ? C.red : C.mint, true); }
-    L.addSpacer(6);
-    if (!showList.length) { txt(L, list.length ? "오늘 할 일 다 했어요 🎉" : "오늘 할 일이 없어요", 13, soft); L.addSpacer(5); }
-    todoRows(L, showList, (d.next ? 2 : 3) - (ddm.length ? 1 : 0), 13);
-    L.addSpacer();
-    const ups = d.upcoming || [];
-    const foot = d.next ? "⏰ " + d.next : (ups.length ? upLine(ups[0]) + (ups.length > 1 ? " 외 " + (ups.length - 1) : "") : "");
-    if (foot) txt(L, foot, 11, d.next ? C.mint : soft);
-
-    body.addSpacer(10);
-    const R = body.addStack();
-    R.layoutVertically();
-    R.size = new Size(124, 0);
-    moneyCard(R, d, 124, true);
-    R.addSpacer(6);
-    assetCard(R, d, 124, true);
-    return w;
-  }
-
-  // ── 크게 ──
-  w.setPadding(14, 14, 12, 14);
-  const head = w.addStack();
-  head.centerAlignContent();
-  ring(head, cnt.done, cnt.total, 40);
-  head.addSpacer(10);
-  const tt = head.addStack(); tt.layoutVertically();
-  txt(tt, "오늘 · " + dateLabel, 17, C.ink, true);
-  txt(tt, d.next ? "⏰ 다음 " + d.next : (cnt.total ? "할 일 " + cnt.done + "/" + cnt.total : "오늘 할 일 없음"), 12, d.next ? C.mint : soft);
-  head.addSpacer();
-  const dds = d.ddays || [];
-  // 하나면 넓게, 둘이면 조금 좁게 — 날수·이름이 잘리지 않게
-  const ddw = dds.length >= 2 ? 84 : 104;
-  dds.slice(0, 2).forEach(x => { ddBox(head, x, ddw); head.addSpacer(6); });
-  const plus = head.addText("＋");
-  plus.font = Font.boldSystemFont(24);
-  plus.textColor = C.green;
-  plus.url = runUrl("add=1");
-
-  // 주간 달력은 머리 바로 아래 (날짜 → 자세한 내용 순으로 읽히게)
-  if ((d.week || []).length) { w.addSpacer(8); weekCard(w, d); }
-
-  w.addSpacer(8);
-  const mid = w.addStack();
-  const Lc = mid.addStack();
-  Lc.layoutVertically();
-  const T = card(Lc, 0, 0);
-  const th = T.addStack();   // 가로로 꽉 채우는 머리줄
-  txt(th, "✅ 할 일", 11, C.mint, true);
-  th.addSpacer();
-  if (cnt.total) txt(th, cnt.done + "/" + cnt.total, 11, C.mint, true);
-  T.addSpacer(5);
-  if (!showList.length) { txt(T, "오늘 할 일이 없어요", 13, soft); T.addSpacer(5); }
-  todoRows(T, showList, 5, 13, true);
-  const more = showList.length - 5;
-  if (more > 0) txt(T, "외 " + more + "개", 10, soft);
-  // 남는 줄에 다가오는 일정
-  const room = 5 - Math.min(5, showList.length) - (showList.length ? 0 : 1);
-  const ups = (d.upcoming || []).slice(0, Math.max(0, room - 1));
-  if (ups.length) {
-    T.addSpacer(4);
-    txt(T, "📅 다가오는 일정", 11, C.purple, true);
-    T.addSpacer(4);
-    for (const u of ups) {
-      const r = T.addStack();
-      r.centerAlignContent();
-      const dc = r.addStack();
-      dc.size = new Size(58, 0);
-      txt(dc, u.n === 1 ? "내일" : u.w + " " + u.d, 13, C.purple, true);
-      dc.addSpacer();
-      txt(r, (u.at ? u.at + " " : "") + u.t, 13, C.ink);
-      r.addSpacer();
-      T.addSpacer(4);
-    }
-  }
-  T.addSpacer();
-  mid.addSpacer(8);
-  const R = mid.addStack();
-  R.layoutVertically();
-  R.size = new Size(132, 0);
-  // 세 카드가 다 들어가도록 짧은 모양으로 (넘치면 위젯 아래가 잘린다)
-  moneyCard(R, d, 132, false);
-  R.addSpacer(6);
-  assetCard(R, d, 132, false);
-  workoutCard(R, d, 132);
-  R.addSpacer();
-
-  return w;
+  return fam === "medium" ? mediumWidget(d, mode) : largeWidget(d, mode);
 }
 
 // ── 앱처럼 쓰는 화면 ─────────────────────────────────
@@ -37573,7 +37986,7 @@ async function notice(msg) {
   await a.presentAlert();
 }
 
-async function showApp(d, banner) {
+async function showApp(d, banner, moneyFirst) {
   const table = new UITable();
   table.showSeparators = true;
 
@@ -37584,8 +37997,8 @@ async function showApp(d, banner) {
     const head = new UITableRow();
     head.isHeader = true;
     head.height = 64;
-    const h = head.addText("📋 오늘" + (list && d.count.total ? "  " + d.count.done + "/" + d.count.total : ""),
-      banner || stats(d) || (d.next ? "⏰ " + d.next : ""));
+    const h = head.addText("📋 오늘" + (list && d.count && d.count.total ? "  " + d.count.done + "/" + d.count.total : ""),
+      banner || (d.stale ? "오프라인 · " + d.stale : "") || (d.next ? "⏰ " + d.next : todayLabel()));
     h.titleFont = Font.boldSystemFont(20);
     h.subtitleColor = banner ? green : soft;
     table.addRow(head);
@@ -37598,9 +38011,44 @@ async function showApp(d, banner) {
     cal.onSelect = () => { showMonthView(d, d.mon); };
     table.addRow(cal);
 
+    const section = (title) => {
+      const r = new UITableRow();
+      r.isHeader = true;
+      r.height = 38;
+      const c = r.addText(title);
+      c.titleFont = Font.boldSystemFont(15);
+      table.addRow(r);
+    };
+    const plain = (title, sub, o) => {
+      const r = new UITableRow(), c = r.addText(title, sub || ""), q = o || {};
+      r.height = q.h || 46;
+      r.dismissOnSelect = false;
+      if (q.color) c.titleColor = q.color;
+      c.subtitleColor = q.sub || soft;
+      if (q.tap) r.onSelect = q.tap;
+      table.addRow(r);
+    };
+    const moneyRows = () => {
+      const L = d.living, A = d.asset, sp = spendOf(d), mix = mixOf(d);
+      if (L && L.total > 0 || sp || d.spent > 0) section("💰 이달 지출");
+      if (L && L.total > 0) plain(livingLine(d), "목표 " + man(L.total) + " · 쓴 돈 " + man(L.spent) + " · " + L.daysLeft + "일 남음" + (L.left >= 0 && L.perDay ? " · 하루 " + man(L.perDay) : ""), { h: 50, color: L.left < 0 ? C.red : ink });
+      else if (!sp && d.spent > 0) plain(livingLine(d));
+      if (sp) {
+        const cmp = sameDayLine(sp);
+        plain("모두 " + Math.round(sp.total).toLocaleString() + "원", cmp);
+        for (const x of spendParts(sp, 8)) plain((x.icon || "▫️") + "  " + x.name, man(x.v) + " · " + pct(x.v, sp.total), { h: 42 });
+      }
+      if (A) {
+        section("📈 자산");
+        plain("순자산 " + signed(A.net, man), [diffLine(A), "자산 " + man(A.total), A.debt > 0 ? "부채 " + man(A.debt) : ""].filter(Boolean).join(" · "), { h: 50 });
+        if (mix) { const parts = mixParts(mix, 13), sum = parts.reduce((s, x) => s + x.v, 0); for (const x of parts) plain(x.name, man(x.v) + " · " + pct(x.v, sum), { h: 42 }); }
+      }
+    };
+    if (moneyFirst) moneyRows();
+
     if (!list) {
       const r = new UITableRow();
-      r.addText("앱(플래너)을 한 번 열면 체크 목록이 나와요", "지금은 예전 요약만 있어요");
+      r.addText("앱(플래너)을 한 번 열면 체크 목록이 나와요", d.stale ? "인터넷이 되면 다시 받아올게요" : "돈·자산·달력은 아래에서 볼 수 있어요");
       table.addRow(r);
     } else {
       if (!list.length) {
@@ -37638,14 +38086,6 @@ async function showApp(d, banner) {
     };
     table.addRow(add);
 
-    const section = (title) => {
-      const r = new UITableRow();
-      r.isHeader = true;
-      r.height = 38;
-      const c = r.addText(title);
-      c.titleFont = Font.boldSystemFont(15);
-      table.addRow(r);
-    };
     const ddl = d.ddays || [];
     if (ddl.length) {
       section("🎂 D-day");
@@ -37668,27 +38108,7 @@ async function showApp(d, banner) {
         table.addRow(r);
       }
     }
-    const money = moneyLine(d, false), asset = assetLine(d, false);
-    if (money || asset) {
-      section("💰 돈");
-      if (money) {
-        const r = new UITableRow();
-        r.height = 50;
-        const L = d.living;
-        const c = r.addText(money.replace("💰 ", ""), L && L.total ? "이번 달 목표 " + man(L.total) + " · 쓴 돈 " + man(L.spent) + " · " + L.daysLeft + "일 남음" : "");
-        if (L && L.left < 0) c.titleColor = new Color("#C0392B");
-        c.subtitleColor = soft;
-        table.addRow(r);
-      }
-      if (asset) {
-        const r = new UITableRow();
-        r.height = 50;
-        const A = d.asset;
-        const c = r.addText(asset.replace("📈 ", ""), "자산 " + man(A.total) + (A.debt ? " · 부채 " + man(A.debt) : ""));
-        c.subtitleColor = soft;
-        table.addRow(r);
-      }
-    }
+    if (!moneyFirst) moneyRows();
 
     if (d.goals && d.goals.items && d.goals.items.length) {
       const g = new UITableRow();
@@ -37697,6 +38117,9 @@ async function showApp(d, banner) {
       gc.subtitleColor = soft;
       table.addRow(g);
     }
+
+    plain("👀  위젯 미리보기", "홈 화면에 놓기 전에 크기별로 볼 수 있어요", { h: 50, tap: () => preview(d) });
+    if (/^https:/.test(DASH)) plain("📊  대시보드 열기", "Claude 로그인이 필요할 수 있어요", { h: 50, tap: () => Safari.open(DASH) });
 
     // iOS 는 주소로 홈 화면 앱을 열 수 없다 → Safari 로 연다 (Safari 에서 한 번 로그인하면 유지)
     const open = new UITableRow();
@@ -37836,39 +38259,68 @@ draw();
   await wv.present(true);
 }
 
-// ── 시작 ─────────────────────────────────────────────
-if (config.runsInWidget || config.runsInAccessoryWidget) {
-  const d = await load();
-  const fam = config.widgetFamily || "medium";
-  const wp = String(args.widgetParameter || "");
-  const wantMonth = /달력|캘린더|calendar|month/i.test(wp);
-  // '달력 다음달' / '달력 +1' / '달력 +2' → 그 달을 보여준다
-  const mOff = /다음\s*달/.test(wp) ? 1 : (Number((wp.match(/\+\s*(\d)/) || [])[1]) || 0);
-  const ok = d && !d.error;
-  Script.setWidget(wantMonth && ok && fam === "large" ? buildMonth(d, mOff)
-    : wantMonth && ok && fam === "medium" ? buildMonthMedium(d, mOff)
-    : buildWidget(d, fam));
-} else {
-  let d = await load();
-  let banner = "";
-  if (!d || d.error) {
-    await notice((d && d.error) || "불러오지 못했어요. 인터넷 연결을 확인해주세요");
-  } else {
-    const monthView = params.view === "month";
-    if (monthView) {
-      await showMonthView(d, params.m);
-    } else if (params.done || params.undo) {
-      const res = await send({ op: params.done ? "done" : "undo", id: params.done || params.undo });
-      if (res && !res.error) { d = Object.assign({}, d, res); banner = params.done ? "✅ 완료!" : "되돌렸어요"; }
-      else banner = (res && res.error) || "실패했어요";
-    } else if (params.add) {
-      const res = await askAdd();
-      if (res && !res.error) { d = Object.assign({}, d, res); banner = "추가했어요"; }
-      else if (res && res.error) banner = res.error;
-    }
-    if (!monthView) await showApp(d, banner);
-  }
+// 놓기 전에 크기별로 보기
+async function preview(d) {
+  const kinds = [["크게 · 한눈에", "large", ""], ["크게 · 지출", "large", "지출"], ["크게 · 자산", "large", "자산"], ["크게 · 달력", "large", "달력"],
+    ["중간 · 한눈에", "medium", ""], ["중간 · 지출", "medium", "지출"], ["중간 · 자산", "medium", "자산"], ["중간 · 운동", "medium", "운동"], ["작게 · 오늘", "small", ""], ["작게 · 지출", "small", "지출"]];
+  const a = new Alert();
+  a.title = "위젯 미리보기";
+  kinds.forEach((k) => a.addAction(k[0]));
+  a.addCancelAction("닫기");
+  const i = await a.presentSheet();
+  if (i < 0) return;
+  const w = buildWidget(d, kinds[i][1], kinds[i][2]);
+  if (kinds[i][1] === "large") await w.presentLarge();
+  else if (kinds[i][1] === "medium") await w.presentMedium();
+  else await w.presentSmall();
 }
+
+// 주소를 못 찾았을 때 — 앱에서 복사한 스크립트에서 꺼낸다 (직접 적을 것 없음)
+async function setup() {
+  const a = new Alert();
+  a.title = "플래너와 연결하기";
+  a.message = "플래너 앱의 위젯 안내에서 '위젯 스크립트 복사' 를 누른 뒤 여기로 돌아와 '복사한 것으로 연결' 을 누르세요.";
+  a.addAction("복사한 것으로 연결");
+  a.addCancelAction("나중에");
+  if ((await a.presentAlert()) !== 0) return false;
+  const u = trustedUrl(Pasteboard.paste());
+  if (!u) { await notice("복사한 내용에서 주소를 못 찾았어요. 플래너 앱에서 '위젯 스크립트 복사' 를 다시 눌러 주세요"); return false; }
+  ADDR = keepUrl(u);
+  return true;
+}
+
+// ── 시작 ─────────────────────────────────────────────
+async function main() {
+  let d = await load();
+  if (config.runsInWidget || config.runsInAccessoryWidget) {
+    Script.setWidget(buildWidget(d, config.widgetFamily || "medium", String(args.widgetParameter || "")));
+    return;
+  }
+  // 열쇠가 바뀌었으면 다른 스크립트에 새 주소가 있는지 한 번 더 찾는다
+  if (d && d.error && !d.noUrl && /열쇠|주소/.test(d.error)) {
+    const other = await urlFromScripts(ADDR);
+    if (other) { const old = ADDR; ADDR = other; d = await load(); if (d && !d.error) keepUrl(other); else ADDR = old; }
+  }
+  if (d && d.error && (d.noUrl || /열쇠|주소/.test(d.error))) {
+    if (!(await setup())) return;
+    d = await load();
+  }
+  if (!d || d.error) { await notice((d && d.error) || "불러오지 못했어요. 인터넷 연결을 확인해 주세요"); return; }
+
+  if (params.view === "month") { await showMonthView(d, params.m); return; }
+  let banner = "";
+  if (params.done || params.undo) {
+    const res = await send({ op: params.done ? "done" : "undo", id: params.done || params.undo });
+    if (res && !res.error) { d = Object.assign({}, d, res); banner = params.done ? "✅ 완료!" : "되돌렸어요"; }
+    else banner = (res && res.error) || "실패했어요";
+  } else if (params.add) {
+    const res = await askAdd();
+    if (res && !res.error) { d = Object.assign({}, d, res); banner = "추가했어요"; }
+    else if (res) banner = res.error;
+  }
+  await showApp(d, banner, params.view === "money");
+}
+await main();
 Script.complete();
 </script>
 </body>
