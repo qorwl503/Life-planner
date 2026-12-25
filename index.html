@@ -1801,7 +1801,10 @@ async function checkAiChanges(force) {
     const all = snap.docs.map(d => ({ id: d.id, ...d.data() })).filter(c => !c.undone).sort((a, b) => (b.at || 0) - (a.at || 0));
     const ib = all.filter(c => c.target && c.target.kind === 'inbox');
     if (ib.length) aiTakeInbox(ib);
-    const list = all.filter(c => !(c.target && c.target.kind === 'inbox'));
+    // 워치 운동 신호는 '무슨 운동이었어요?' 창이 대신 묻는다 — 되돌리기 띠를 같이 띄우면 잘못 눌러 지워진다 (변경 기록에는 그대로 남는다)
+    const sig = all.filter(c => c.app === '운동 신호');
+    if (sig.length) aiMark(sig.map(c => c.id));
+    const list = all.filter(c => !(c.target && c.target.kind === 'inbox') && c.app !== '운동 신호');
     window._aiUnseen = list;
     let pend = [];
     try {
@@ -1810,10 +1813,11 @@ async function checkAiChanges(force) {
     } catch (e) { console.warn('승인 대기 확인 실패:', e.message); }
     window._aiPending = pend;
     if (pend.length) { showAiPendingBar(pend); return; }
-    if (!list.length) { hideAiBar(); return; }
-    const maxV = Math.max(...list.map(c => Number(c.dataVersion) || 0));
+    if (!list.length && !sig.length) { hideAiBar(); return; }
+    const maxV = Math.max(...list.concat(sig).map(c => Number(c.dataVersion) || 0));
     if (maxV > (Number(window._dataVersion) || 0)) { _lastCloudCheckAt = 0; await refreshFromCloudIfStale(); }
-    showAiBar(list);
+    if (sig.length) kindSoon();
+    if (list.length) showAiBar(list); else hideAiBar();
   } catch (e) { console.warn('AI 변경 확인 실패:', e.message); }
 }
 
@@ -2476,6 +2480,7 @@ function liveApply() {
   window._lastSavedAt = Number(cloud.updatedAt) || Date.now();
   const y = screen ? screen.scrollTop : 0;
   try { render(); } catch (e) { console.warn('실시간 화면 갱신 실패:', e.message); }
+  kindSoon();   // 방금 끝난 운동이면 바로 묻는다
   if (screen) screen.scrollTop = y;
 }
 function liveAiCheck() {
@@ -3495,7 +3500,7 @@ function render() {
       try { drainTodoInbox(); } catch (e) { console.warn('위젯 수신함 처리 실패:', e); }
       try { setupInboxWatch(); } catch (e) {}
       if (/[?&]open=kind/.test(location.search)) { history.replaceState(null, '', location.pathname); openKindFromPush(); }
-      else setTimeout(askWorkoutKind, 4000);
+      else kindSoon();
       if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', (ev) => {
         if (ev.data && ev.data.type === 'notification-click' && ev.data.kind === 'workout-kind') openKindFromPush();
       });
@@ -10694,7 +10699,6 @@ function setupInboxWatch() {
     try { drainExpenseInbox(true); } catch (e) {}
     try { drainTodoInbox(); } catch (e) {}
     try { refreshSummaryPlan(why); } catch (e) {}
-    setTimeout(askWorkoutKind, 4000);   // 그 사이 서버가 적은 기록이 내려올 시간을 준다
     try { clearSeenNotifications(); } catch (e) {}
   };
 
@@ -11502,13 +11506,19 @@ function unknownWorkouts() {
   return out.sort((a, b) => b.at - a.at);
 }
 function kstDateKeyAgo(n) { return new Date(Date.now() + 9 * 3600000 - n * 86400000).toISOString().slice(0, 10); }
-// 알림을 눌러 들어온 경우 — 방금 적힌 기록이 내려올 때까지 잠깐 기다렸다가 바로 묻는다
-async function openKindFromPush() {
-  window._kindLater = false;
-  try { await waitForCloudLoad(); } catch (e) {}
-  for (let i = 0; i < 20 && !unknownWorkouts().length; i++) await new Promise(r => setTimeout(r, 500));
-  if (unknownWorkouts().length) askWorkoutKind(); else showToast('종류를 고를 운동이 없어요');
+// 기록이 내려오고 다른 창이 닫히기를 잠깐 기다렸다가 묻는다.
+//   부르는 때: 앱이 화면에 보일 때 · 서버 기록이 도착했을 때 · 알림을 눌렀을 때
+//   ⚠️ 아이폰은 멈춰 둔 앱에 '알림을 눌렀다'는 신호를 못 전할 때가 있어 그것 하나에만 기대지 않는다
+function kindSoon(tries = 12) {
+  clearTimeout(window._kindT);
+  window._kindT = setTimeout(() => {
+    if (document.hidden || window._kindLater) return;
+    if (!window._cloudLoadPending && unknownWorkouts().length && !modal.classList.contains('show')) { askWorkoutKind(); return; }
+    if (tries > 0) kindSoon(tries - 1);
+  }, 800);
 }
+function openKindFromPush() { window._kindLater = false; kindSoon(25); }
+document.addEventListener('visibilitychange', () => { if (!document.hidden) kindSoon(); });
 async function askWorkoutKind() {
   if (window._kindLater || document.hidden) return;
   try { await waitForCloudLoad(); } catch (e) { return; }
