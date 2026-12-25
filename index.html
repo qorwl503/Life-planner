@@ -10435,6 +10435,27 @@ function widgetFar() {
   return out;
 }
 
+// 시세가 있어야 하는데 아직 못 받은 자산
+function missingPrices() {
+  return (assets || []).filter(a => !DEPOSIT_TYPES.includes(a.type) && (a.ticker || guessKRTicker(a.name) || a.type === '금' || a.type === '달러')
+    && !(liveAssetData[a.id] && liveAssetData[a.id].hasLive && Number(liveAssetData[a.id].krwValue) > 0));
+}
+function lastGoodWidgetAsset() {
+  try {
+    const x = JSON.parse(localStorage.getItem('mp_widgetAsset') || 'null');
+    return x && x.uid === ((currentUser && currentUser.uid) || '') && Date.now() - x.at < 7 * 86400000 ? x.asset : null;
+  } catch (e) { return null; }
+}
+// 위젯에 보내기 전에 시세를 받아 둔다 (5분 안에 받았으면 그대로, 오래 걸리면 12초까지만 기다린다)
+async function readyWidgetPrices() {
+  if (!settings.widgetUsed) return;
+  if (!missingPrices().length && Date.now() - (window._widgetPriceAt || 0) < 5 * 60000) return;
+  if (!window._widgetPriceJob) {
+    window._widgetPriceJob = refreshAllAssetPrices().catch(() => {}).then(() => { window._widgetPriceAt = Date.now(); window._widgetPriceJob = null; });
+  }
+  await Promise.race([window._widgetPriceJob, new Promise(r => setTimeout(r, 12000))]);
+}
+
 function widgetData() {
   const tk = todayKey();
   const out = { date: tk, todos: [] };
@@ -10515,6 +10536,9 @@ function widgetData() {
         if (v > 0) byType[a.type || '기타'] = (byType[a.type || '기타'] || 0) + v;
       }
       out.asset.mix = Object.entries(byType).sort((x, y) => y[1] - x[1]).slice(0, 14).map(([k, v]) => [k, Math.round(v)]);
+      // 시세를 다 못 받았으면 원가·옛 금액이 섞여 실제보다 적게 나온다 → 마지막으로 제대로 계산한 값을 보낸다
+      if (missingPrices().length) out.asset = lastGoodWidgetAsset() || out.asset;
+      else localStorage.setItem('mp_widgetAsset', JSON.stringify({ uid: (currentUser && currentUser.uid) || '', at: Date.now(), asset: out.asset }));
     }
   } catch (e) {}
   // 🍩 이달 지출 — 분류별 합계, 지난달 같은 날까지, 최근 내역 (투자·이체는 뺀다)
@@ -10525,6 +10549,7 @@ function widgetData() {
     const pm = `${pd.getFullYear()}-${String(pd.getMonth() + 1).padStart(2, '0')}`;
     const rows = (budget?.expenses || []).filter(e => e && countsAsLiving(e) && String(e.dateKey || '') <= tk);
     const sumOf = (list) => Math.round(list.reduce((n, e) => n + (Number(e.amt) || 0), 0));
+    const netOf = (list) => Math.max(0, Math.round(list.reduce((n, e) => n + livingAmount(e), 0)));
     const month = rows.filter(e => String(e.dateKey || '').startsWith(ym));
     const spend = month.filter(isSpendRow);
     const byCat = {};
@@ -10534,8 +10559,9 @@ function widgetData() {
     const rest = all.slice(9).reduce((n, x) => n + x[1], 0);
     if (rest > 0) cats.push(['그 외', '', Math.round(rest)]);
     out.spend = {
-      total: sumOf(spend),
-      prev: sumOf(rows.filter(e => isSpendRow(e) && String(e.dateKey || '').startsWith(pm) && Number(String(e.dateKey).slice(8, 10)) <= dd)),
+      // 가계부 화면과 같게 — 입금받은 만큼 뺀다
+      total: Math.max(0, sumOf(spend) - sumOf(month.filter(isDepositEntry))),
+      prev: netOf(rows.filter(e => String(e.dateKey || '').startsWith(pm) && Number(String(e.dateKey).slice(8, 10)) <= dd)),
       cats,
       recent: month.slice().sort((a, b) => String(b.dateKey).localeCompare(String(a.dateKey))).slice(0, 6).map(e => ({
         d: Number(String(e.dateKey).slice(5, 7)) + '/' + Number(String(e.dateKey).slice(8, 10)),
@@ -11737,8 +11763,8 @@ function healthTestBlock() {
         </div>`;
   return `
         <div style="margin-top:12px; padding:11px 12px; background:var(--bg-info); border-radius:10px; font-size:11.5px; color:var(--text-info); line-height:1.8;">
-          <b>❤️ 건강 앱에서 바로 가져오기 (시험)</b><br>
-          이게 되면 캡처도 단축어도 필요 없어져요. 눌러서 최근 2주 운동이 보이는지 확인해 주세요.
+          <b>❤️ 건강 앱에서 바로 가져오기</b><br>
+          먼저 최근 2주 운동이 보이는지 확인해요. 보이면 바로 켤 수 있어요.
           <button onclick="testHealthWorkouts()" style="width:100%; margin-top:8px; padding:10px; border:none; background:var(--accent-tab, #6B5B96); color:#fff; border-radius:10px; font-size:12px; font-weight:700; cursor:pointer; font-family:inherit;">❤️ 건강 앱 운동 기록 읽어보기</button>
         </div>`;
 }
@@ -11815,40 +11841,22 @@ function openHealthSyncGuide() {
       <div class="modal-handle"></div>
       <div class="modal-header">
         <button class="modal-cancel" onclick="closeModal()">닫기</button>
-        <h2 style="font-size:15px;">⌚ 워치·운동앱 연동</h2>
+        <h2 style="font-size:15px;">⌚ 운동 자동 기록</h2>
         <span style="width:44px;"></span>
       </div>
       <div style="padding:0 16px 20px;">
 
-        <div style="padding:12px 13px; background:var(--bg-secondary); border-radius:11px; font-size:11.5px; color:var(--text-secondary); line-height:1.9;">
-          운동 끝나고 워치에서 <b>크라운 + 옆버튼</b>을 눌러 화면을 캡처하면,
-          단축어가 그 사진을 앱으로 보내줍니다.<br>
-          앱은 사진을 읽어 <b>종목 · 시간 · 칼로리 · 거리</b>를 기록하고, 사진도 그 날짜에 남겨요.
-        </div>
-
-        <div style="margin-top:10px; font-size:11px; color:var(--text-tertiary); line-height:1.9;">
-          · 설정은 <b>한 번만</b> 하면 됩니다<br>
-          · 런데이·나이키런·삼성헬스 화면을 캡처해도 똑같이 읽습니다
-        </div>
-        ${healthTestBlock()}
-
-        ${pushServerUrl() ? `
-        <div style="margin-top:12px; padding:11px 12px; background:var(--bg-success); border-radius:10px; font-size:11.5px; color:var(--text-success); line-height:1.8;">
-          <b>🔔 알림 서버가 연결돼 있어요.</b><br>
-          단축어 주소를 서버 것으로 넣으면 <b>앱이 꺼져 있어도</b> 도착하는 순간 알림이 옵니다.<br>
-          <span style="opacity:0.85;">이미 만들어둔 단축어가 있다면 <b>주소를 바꿔야</b> 알림이 옵니다.</span>
-        </div>` : `
-        <div style="margin-top:12px; padding:11px 12px; background:var(--bg-danger); border-radius:10px; font-size:11.5px; color:var(--text-danger); line-height:1.8;">
-          <b>알림 서버 주소가 없습니다.</b><br>
-          지금은 기록이 들어와도 <b>앱을 열어야</b> 알 수 있어요.<br>
-          <span style="opacity:0.85;">설정 → 알림 에서 서버 주소를 넣으면 도착 알림이 켜집니다.</span>
+        ${isNativeApp() ? healthTestBlock() : `
+        <div style="padding:11px 12px; background:var(--bg-info); color:var(--text-info); border-radius:10px; font-size:12px; line-height:1.7;">
+          <b>MyPlanner 아이폰 앱</b>에서 이 화면을 열면 워치 운동을 캡처 없이 자동으로 넣을 수 있어요.
         </div>`}
-
-        <button onclick="openWatchPhotoSetup()" style="width:100%; margin-top:14px; padding:13px; border:none; background:var(--accent-tab, #6B5B96); color:white; border-radius:11px; font-size:13px; font-weight:800; cursor:pointer; font-family:inherit;">⌚ 연동 설정하기</button>
-
-        <div style="margin-top:14px; padding:11px 12px; background:var(--bg-secondary); border-radius:10px; font-size:11px; color:var(--text-tertiary); line-height:1.8;">
-          설정 없이 쓰시려면 운동 탭의 <b>📸 운동 사진 넣기</b>로 캡처를 직접 올리셔도 됩니다.
-          판독은 똑같아요.
+        <div style="margin-top:12px;">
+        ${guideFold('📸 캡처로 넣기', '건강 앱 연결이 안 될 때', `
+          <div style="font-size:11.5px; color:var(--text-secondary); line-height:1.8;">
+            운동이 끝나고 워치에서 <b>크라운 + 옆버튼</b>으로 캡처하면 단축어가 앱으로 보내요. 런데이·나이키런 화면도 읽어요.
+            ${pushServerUrl() ? '' : '<br><b>설정 → 알림</b>에서 서버를 연결하면 도착 알림도 와요.'}
+          </div>
+          <button onclick="openWatchPhotoSetup()" style="width:100%; margin-top:10px; padding:11px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); color:var(--text-secondary); border-radius:10px; font-size:12px; font-weight:700; cursor:pointer; font-family:inherit;">캡처 단축어 설정</button>`)}
         </div>
       </div>
     </div>`;
@@ -14286,16 +14294,13 @@ function renderMoney() {
       <button onclick="document.getElementById('exp-list-capture').click()" style="flex:1; padding:10px; border:1px dashed var(--text-info); background:rgba(69,110,158,0.05); color:var(--text-info); border-radius:10px; font-size:11.5px; font-weight:700; cursor:pointer; font-family:inherit;">
         📸 내역 캡처로 넣기
       </button>
-      <button onclick="openSmsSyncGuide()" style="flex:1; padding:10px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); color:var(--text-secondary); border-radius:10px; font-size:11.5px; font-weight:700; cursor:pointer; font-family:inherit;">
-        💬 문자 자동 연동
+      <button onclick="openPayAutoGuide()" style="flex:1; padding:10px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); color:var(--text-secondary); border-radius:10px; font-size:11.5px; font-weight:700; cursor:pointer; font-family:inherit;">
+        ⚡ 결제 자동 기록
       </button>
     </div>
     ${suspectCancelRows().length ? `<button onclick="openSuspectRows()" style="width:100%; margin:-4px 0 12px; padding:10px; border:0.5px solid var(--border-tertiary); background:var(--bg-secondary); color:var(--text-secondary); border-radius:10px; font-size:12px; font-weight:700; font-family:inherit;">🔎 확인이 필요한 결제 ${suspectCancelRows().length}건 (취소·거절 문자였을 수 있어요)</button>` : ''}
     ${(budget.pendingCancels || []).length ? `<button onclick="openPendingCancels()" style="width:100%; margin:-4px 0 12px; padding:10px; border:1px solid var(--text-warning); background:var(--bg-warning); color:var(--text-warning); border-radius:10px; font-size:12px; font-weight:700; font-family:inherit;">↩️ 취소 확인 대기 ${(budget.pendingCancels || []).length}건 — 원래 결제를 골라 주세요</button>` : ''}
-    <!-- ⚡ 2026-12-22 다시 열음: 아이폰 앱이 단축어 동작을 대신 만들어 준다 (직접 만들던 것은 openShotExpenseGuide 에 남아 있다) -->
-    <button onclick="openPayAutoGuide()" style="width:100%; margin:-4px 0 12px; padding:10px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); color:var(--text-secondary); border-radius:10px; font-size:11.5px; font-weight:700; cursor:pointer; font-family:inherit;">
-      ⚡ 결제 자동 기록 (Apple Pay · 문자 · 알림 화면)
-    </button>`;
+`;
 
   if (typeof window.fixedExpanded === 'undefined') window.fixedExpanded = false;
 
@@ -22815,16 +22820,26 @@ async function linkPayToApp() {
   openPayAutoGuide();
 }
 
+// 자동 기록 안내에서 쓰는 '눌러서 펼치기' 카드
+function guideFold(title, sub, body, open) {
+  return `
+      <details ${open ? 'open' : ''} style="border:0.5px solid var(--border-tertiary); border-radius:12px; margin-bottom:8px;">
+        <summary style="padding:12px; cursor:pointer; list-style:none; display:flex; align-items:center; gap:8px;">
+          <span style="flex:1; min-width:0;"><span style="display:block; font-size:12.5px; font-weight:800;">${title}</span><span style="display:block; font-size:11px; color:var(--text-tertiary); margin-top:2px;">${sub}</span></span>
+          <span style="color:var(--text-tertiary); font-size:11px;">▾</span>
+        </summary>
+        <div style="padding:0 12px 12px;">${body}</div>
+      </details>`;
+}
+function guideSteps(steps) {
+  return `<ol style="margin:0; padding-left:18px; font-size:11.5px; color:var(--text-secondary); line-height:1.9;">${steps.map(x => `<li>${x}</li>`).join('')}</ol>`;
+}
+
 async function openPayAutoGuide() {
   const P = nativePayLink();
   let linked = false;
   if (P) { try { linked = !!(await P.status()).linked; } catch (e) {} }
-  const card = (title, sub, steps) => `
-      <div style="padding:12px; border:0.5px solid var(--border-tertiary); border-radius:12px; margin-bottom:10px;">
-        <div style="font-size:12.5px; font-weight:800;">${title}</div>
-        <div style="font-size:11px; color:var(--text-tertiary); margin:2px 0 8px;">${sub}</div>
-        <ol style="margin:0; padding-left:18px; font-size:11.5px; color:var(--text-secondary); line-height:1.9;">${steps.map(x => `<li>${x}</li>`).join('')}</ol>
-      </div>`;
+  const card = (title, sub, steps) => guideFold(title, sub, guideSteps(steps));
   const btn = (label, fn, main) => `<button onclick="${fn}" style="width:100%; margin-bottom:12px; padding:12px; border:${main ? 'none' : '0.5px solid var(--border-tertiary)'}; background:${main ? 'var(--accent-tab, #6B5B96)' : 'var(--bg-primary)'}; color:${main ? '#fff' : 'var(--text-secondary)'}; border-radius:10px; font-size:12.5px; font-weight:800; cursor:pointer; font-family:inherit;">${label}</button>`;
   modal.innerHTML = `
     <div class="modal">
@@ -22836,44 +22851,43 @@ async function openPayAutoGuide() {
       </div>
       <div style="padding:0 16px 20px;">
       ${P ? `
-        <div style="padding:11px 12px; background:var(--bg-${linked ? 'success' : 'info'}); color:var(--text-${linked ? 'success' : 'info'}); border-radius:10px; margin-bottom:12px; font-size:11.5px; line-height:1.8;">
-          ${linked ? '✅ <b>연결됐어요.</b> 아래에서 쓰는 방법만 한 번씩 켜세요.' : '먼저 이 아이폰을 연결하세요. 그다음 아래에서 쓰는 방법만 한 번씩 켜면 돼요.'}
-        </div>
-        ${btn(linked ? '🔄 다시 연결' : '🔗 이 아이폰 연결하기', 'linkPayToApp()', !linked)}
-        ${card('📱 Apple Pay', '결제하는 순간 자동으로', [
-          '<b>단축어</b> 앱 → <b>자동화</b> → <b>+</b> → <b>거래</b>(지갑)',
-          '카드를 고르고 <b>즉시 실행</b>',
+        ${linked ? `
+        <div style="display:flex; align-items:center; gap:8px; padding:11px 12px; background:var(--bg-success); color:var(--text-success); border-radius:10px; margin-bottom:12px; font-size:12px;">
+          <span style="flex:1;">✅ <b>이 아이폰이 연결됐어요</b></span>
+          <button onclick="linkPayToApp()" style="padding:5px 10px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); color:var(--text-secondary); border-radius:8px; font-size:11px; cursor:pointer; font-family:inherit;">다시 연결</button>
+        </div>` : `
+        <div style="font-size:12px; color:var(--text-secondary); line-height:1.7; margin-bottom:10px;">먼저 연결하고, 아래에서 쓰는 방법만 한 번 켜면 돼요.</div>
+        ${btn('🔗 이 아이폰 연결하기', 'linkPayToApp()', true)}`}
+        ${card('📲 카드·토스 앱 알림', '알림이 오면 자동으로', [
+          '<b>단축어</b> → <b>자동화</b> → <b>+</b> → <b>알림</b> → 카드·토스 앱 고르기',
+          '필터에 <b>메시지에 결제 포함</b> (카드사가 승인이라고 보내면 <b>승인</b>)',
+          '동작에서 <b>MyPlanner → 카드 앱 알림 기록</b>',
+          '<b>실행 전에 묻기</b> 끄기, ⓘ → 개인정보 보호 → <b>잠겨 있을 때 실행 허용</b> 켜기',
+        ])}
+        ${card('🟡 카카오톡 알림', '카드사가 카톡으로 보낼 때', [
+          '위와 똑같이 하나 더 만들고 앱은 <b>카카오톡</b>으로',
+          '필터에 <b>제목에 카드사 이름 포함</b>을 꼭 넣기 (친구 대화가 서버로 안 가게)',
+        ])}
+        ${card('📱 Apple Pay', '결제하면 자동으로', [
+          '<b>단축어</b> → <b>자동화</b> → <b>+</b> → <b>거래</b>(지갑) → 카드 고르고 <b>즉시 실행</b>',
           '동작에서 <b>MyPlanner → Apple Pay 결제 기록</b>',
           '<b>금액</b>·<b>판매자</b> 칸에 <b>단축어 입력</b>을 넣고, 한 번 더 눌러 각각 금액·판매자로 바꾸기',
         ])}
-        ${card('💬 카드 문자', '문자가 오는 순간 자동으로', [
-          '<b>자동화</b> → <b>+</b> → <b>메시지</b> → 메시지에 포함 <b>승인</b> → <b>즉시 실행</b>',
-          '동작에서 <b>MyPlanner → 결제 문자 기록</b>',
-          '<b>내용</b> 칸에 <b>단축어 입력</b>(메시지) 넣기',
+        ${card('💬 카드 문자', '문자가 오면 자동으로', [
+          '<b>단축어</b> → <b>자동화</b> → <b>+</b> → <b>메시지</b> → 메시지에 포함 <b>승인</b> → <b>즉시 실행</b>',
+          '동작에서 <b>MyPlanner → 결제 문자 기록</b>, <b>내용</b> 칸에 <b>단축어 입력</b> 넣기',
         ])}
-        ${card('📲 카드·토스·카카오톡 알림', '알림이 오는 순간 자동으로 (iOS 27 이상)', [
-          '<b>단축어</b> → <b>자동화</b> → <b>+</b> → <b>알림</b> → 카드·토스 앱 고르기',
-          '필터는 <b>메시지에 결제 포함</b>. 카드사가 <b>승인</b>이라고 보내면 승인으로',
-          '동작에서 <b>MyPlanner → 카드 앱 알림 기록</b> (알림 칸은 저절로 채워져요)',
-          '<b>실행 전에 묻기</b>를 끄고, 정보(ⓘ) → 개인정보 보호에서 <b>잠겨 있을 때 실행 허용</b> 켜기',
-          '카카오톡은 따로 하나 더 만들고, 필터에 <b>제목에 카드사 이름 포함</b>도 넣기 (친구 대화가 서버로 안 가게)',
-        ])}
-        ${card('👆 화면으로 기록', '위 방법이 안 되는 알림만. 알림이 뜬 화면을 뒷면 두 번 톡톡으로 읽어요', [
+        ${card('👆 뒷면 톡톡', '위 방법이 안 되는 알림만', [
           '<b>단축어</b> → <b>+</b> → <b>스크린샷 찍기</b>, <b>MyPlanner → 화면에서 결제 기록</b>',
-          '아이폰 <b>설정 → 손쉬운 사용 → 터치 → 뒷면 탭 → 이중 탭</b>에서 그 단축어 고르기',
+          '<b>설정 → 손쉬운 사용 → 터치 → 뒷면 탭 → 이중 탭</b>에서 그 단축어 고르기',
         ])}
-        <div style="padding:10px 12px; background:var(--bg-secondary); border-radius:10px; font-size:11px; color:var(--text-tertiary); line-height:1.8;">
-          · 앱을 안 열어도 바로 가계부에 들어가고, AI 비서도 바로 볼 수 있어요<br>
-          · 같은 결제가 Apple Pay·문자로 두 번 와도 한 번만 적어요<br>
-          · 취소·외화 결제는 앱을 열 때 확인해요<br>
-          · 화면 사진은 폰 밖으로 안 나가고 글자만 보내요<br>
-          · Siri 에게 "MyPlanner 결제 기록"이라고 해도 돼요
+        <div style="margin-top:12px; font-size:11px; color:var(--text-tertiary); line-height:1.8;">
+          여러 개를 켜도 같은 결제는 한 번만 적어요. 취소·외화 결제는 앱을 열 때 확인해요.
         </div>` : `
-        <div style="padding:11px 12px; background:var(--bg-info); color:var(--text-info); border-radius:10px; margin-bottom:12px; font-size:11.5px; line-height:1.8;">
-          ${isNativeApp() ? '지금 설치된 앱은 예전 판이에요. <b>새 아이폰 앱</b>으로 업데이트하면' : '<b>MyPlanner 아이폰 앱</b>을 설치하고 앱에서 이 화면을 열면'} 단축어를 직접 만들지 않고 연결할 수 있어요.
+        <div style="padding:11px 12px; background:var(--bg-info); color:var(--text-info); border-radius:10px; margin-bottom:12px; font-size:12px; line-height:1.7;">
+          ${isNativeApp() ? '<b>새 아이폰 앱</b>으로 업데이트하면' : '<b>MyPlanner 아이폰 앱</b>에서 이 화면을 열면'} 앱 알림·Apple Pay·문자를 자동으로 적을 수 있어요.
         </div>
-        ${btn('💬 앱 없이 — 문자 연동 직접 만들기', 'openSmsSyncGuide()', false)}
-        ${btn('👆 앱 없이 — 뒷면 톡톡 직접 만들기', 'openShotExpenseGuide()', false)}`}
+        ${guideFold('앱 없이 쓰기', '단축어를 직접 만드는 방법', btn('💬 문자 연동', 'openSmsSyncGuide()', false) + btn('👆 뒷면 톡톡', 'openShotExpenseGuide()', false))}`}
       </div>
     </div>`;
   modal.classList.add('show');
@@ -33924,6 +33938,8 @@ async function pushSummaryToServer() {
     try { await fetchMarketIndices(); } catch (e) { /* 없으면 그 줄만 빠진다 */ }
   }
 
+  try { await readyWidgetPrices(); } catch (e) {}
+
   try {
     const res = await fetch(url.replace(/\/+$/, '') + '/push/plan', {
       method: 'POST',
@@ -37405,7 +37421,7 @@ function spendDonut(parent, d, size, maxParts, bare) {
   if (sp) {
     const parts = spendParts(sp, maxParts);
     donut(parent, parts, size, { bare, main: manShort(sp.total), top: size >= 90 ? "이달 지출" : "" });
-    return { parts, sum: sp.total };
+    return { parts, sum: parts.reduce((s, x) => s + x.v, 0) };
   }
   if (L && L.total > 0) {
     const over = L.left < 0;
@@ -38309,7 +38325,7 @@ async function showApp(d, banner, moneyFirst) {
       if (sp) {
         const cmp = sameDayLine(sp);
         plain("모두 " + Math.round(sp.total).toLocaleString() + "원", cmp);
-        for (const x of spendParts(sp, 8)) plain((x.icon || "▫️") + "  " + x.name, man(x.v) + " · " + pct(x.v, sp.total), { h: 42 });
+        for (const x of spendParts(sp, 8)) plain((x.icon || "▫️") + "  " + x.name, man(x.v) + " · " + pct(x.v, sp.cats.reduce((s, c) => s + (Number(c[2]) || 0), 0)), { h: 42 });
       }
       if (A) {
         section("📈 자산");
