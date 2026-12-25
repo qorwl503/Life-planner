@@ -63,3 +63,31 @@ test('인증번호·할인 광고 문자는 지출로 적지 않는다', () => {
   for (const text of ['인증번호 [482910] 결제 35,000원 타인에게 알려주지 마세요', '(이벤트) 지금 결제하면 10,000원 할인 쿠폰 사용하세요', '[Web발신] 결제 시 5,000원 할인'])
     assert.ok(readPay({ via: 'sms', text }).skip, text);
 });
+
+test('앱 알림: 결제만 적는다', () => {
+  const ok = {
+    '토스\n4,500원 결제\n스타벅스 강남점 | 토스뱅크 체크카드': [4500, '스타벅스 강남점'],
+    '5,000원 결제 완료\n이디야커피': [5000, '이디야커피'],
+    '이디야커피에서 4,300원 결제했어요\n43원 적립': [4300, '이디야커피'],
+    '신한 SOL페이\n[신한카드 승인] 홍*동 12,300원(일시불) 12/22 18:20 GS25역삼점 누적 523,100원': [12300, 'GS25역삼점'],
+    '삼성카드\n삼성1234승인 홍*동\n8,900원 일시불\n12/22 12:10 맥도날드\n누적1,234,567원': [8900, '맥도날드'],
+    'KB국민카드\n[KB국민카드] 홍*동님 승인\n23,000원 일시불\n12/22 19:01\n올리브영': [23000, '올리브영'],
+    '카카오페이\n결제 완료\n쿠팡 15,900원': [15900, '쿠팡'],
+    '네이버페이\n네이버페이 결제 12,000원 다이소': [12000, '다이소'],
+    '체크카드 사용 7,000원 김밥천국': [7000, '김밥천국'],
+    '현대카드\n결제가 승인되었습니다\n9,900원\n무신사': [9900, '무신사'],
+  };
+  for (const [text, [amt, store]] of Object.entries(ok)) {
+    const r = readPay({ via: 'noti', text }, NOW);
+    assert.deepEqual(r.items && r.items.map((x) => [x.amount, x.store]), [[amt, store]], text + ' → ' + JSON.stringify(r));
+  }
+  for (const text of ['토스\n5,000원 받을 수 있어요! 지금 확인하세요', '홍길동님이 30,000원을 보냈어요', '홍길동님에게 30,000원을 보냈어요', '친구\n어제 밥값 15,000원 결제했어 보내줘',
+    '토스\n포인트 120원 적립됐어요', '토스뱅크\n입금 30,000원 홍길동', '토스뱅크\n카드대금 출금 523,100원', '현대카드\n이번 달 결제금액 523,100원', '신한카드\n12/27 결제예정 금액 300,000원',
+    '지금 결제하면 5,000원 할인', '네이버페이 결제 이벤트 10,000원', '승인거절 한도초과 50,000원', '인증번호 123456 결제 5,000원', '친구\n오늘 뭐해', '결제 요청 20,000원 홍길동', '최대 30,000원 사용 가능 쿠폰'])
+    assert.ok(readPay({ via: 'noti', text }, NOW).skip, text + ' → ' + JSON.stringify(readPay({ via: 'noti', text }, NOW)));
+  assert.ok(readPay({ via: 'noti', text: '토스\n12,500원 결제 취소\n스타벅스' }, NOW).defer);
+  assert.ok(readPay({ via: 'noti', text: '해외승인 USD 12.30 AMAZON' }, NOW).defer);
+  const it = { date: '2026-12-22', amount: 12500, store: '스타벅스강남', income: false };
+  assert.ok(findSamePay([{ dateKey: '2026-12-22', amt: 12500, type: 'expense', memo: 'STARBUCKS', payVia: 'noti', payAt: NOW - 30000 }], it, 'noti', NOW), '토스와 카드사가 같이 알림');
+  assert.ok(findSamePay([{ dateKey: '2026-12-22', amt: 12500, type: 'expense', memo: 'STARBUCKS', payVia: 'wallet', payAt: NOW - 30000 }], it, 'noti', NOW), 'Apple Pay 뒤 알림');
+});

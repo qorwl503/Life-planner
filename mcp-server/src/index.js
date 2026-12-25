@@ -17,7 +17,7 @@ import DASHBOARD_HTML from './dashboard.html';
 import { readPay, findSamePay, guessCat } from './pay.js';
 import { cleanPayload, planSync, syncedAsset, putState, getState, pairDevice, unpairDevice, isPaired, deviceUid, overlay } from './broker.js';
 
-const VERSION = '2026-12-25.1';
+const VERSION = '2026-12-25.2';
 const enc = (s) => new TextEncoder().encode(s);
 const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';');
 
@@ -1475,7 +1475,7 @@ async function handlePay(request, env) {
   if (!uid || !allowedUids(env).includes(uid)) return json({ handled: false, reason: '허용되지 않은 계정' }, 401);
   if (!rateOk('pay|' + uid)) return json({ handled: false, reason: '너무 자주 보냄' }, 429);
   const p = await request.json().catch(() => null);
-  if (!p || !['sms', 'shot', 'wallet'].includes(p.via)) return json({ handled: false, reason: '형식 오류' }, 400);
+  if (!p || !['sms', 'shot', 'wallet', 'noti'].includes(p.via)) return json({ handled: false, reason: '형식 오류' }, 400);
   const now = Date.now();
   const read = readPay({ via: p.via, text: str(p.text, 4000), amount: str(p.amount, 40), store: str(p.store, 60) }, now);
   if (read.skip) return json({ handled: true, skipped: read.skip, results: [] });

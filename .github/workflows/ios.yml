@@ -73,6 +73,7 @@ jobs:
           APP=$(find build/Build/Products -maxdepth 2 -name 'App.app' -type d | head -1)
           if [ -z "$APP" ]; then echo "App.app 을 찾지 못했습니다"; exit 1; fi
           # 단축어에 나올 동작 목록이 실제로 만들어졌는지 확인 — 없으면 설치해도 동작이 안 보인다
+          grep -rq RecordPaymentNotificationIntent "$APP/Metadata.appintents" || { echo "알림 기록 동작이 앱에 들어가지 않았습니다"; exit 1; }
           grep -rq RecordWalletPaymentIntent "$APP/Metadata.appintents" || { echo "결제 기록 동작이 앱에 들어가지 않았습니다"; exit 1; }
           rm -rf Payload && mkdir Payload
           cp -R "$APP" Payload/

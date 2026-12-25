@@ -1,6 +1,7 @@
 // 💳 결제 알림 → 가계부 바로 기록 (해석·중복 판단만 한다. 저장은 index.js 의 writeChange 가 맡는다)
 //
 // 들어오는 길 (via)
+//   noti 카드·은행·카카오톡 앱 알림 (iOS 27 단축어 '알림' 자동화) — 광고·송금·대화가 섞여 오므로 결제가 확실한 것만 적는다
 //   sms  카드 문자·말로 한 내용   shot  결제 알림이 뜬 화면의 글자   wallet  Apple Pay 결제 (금액·가맹점이 따로 온다)
 //
 // readPay() 의 답
@@ -114,6 +115,22 @@ function readShot(text, now) {
   return { out: out.slice(0, 20), odd };
 }
 
+// 📲 앱 알림: 결제가 확실하지 않으면 적지 않는다 (놓치면 직접 적으면 되지만, 잘못 적히면 찾기 어렵다)
+const PAID = /(?:결제|승인|사용)(?!\s*(?:하(?!였)|할|시\b|시\s|금액|예정|가능|후|혜택|대기|요청|수단|방법|내역|한도|처))/;
+const AD = /받을\s*수|받으세|받아\s*가|받기|드려요|드립니다|드릴게요|이벤트|추첨|응모|최대\s*\d|특가|놓치지|(?<!확인)\s*하세요|해\s*보세요/;
+const CHAT = /[?？]|[ㅋㅎㅠㅜ]{2}|(?:했어|할게|했음|했다|했는데|줘|줄래|하자)(?!요)/;
+const APP_NAME = /^[^\d\n]{0,14}(?:카드|페이|pay|뱅크|은행|토스)\s*\n/i;
+function readNoti(text, now) {
+  if (NOT_PAID.test(text)) return { skip: '승인이 거절된 결제' };
+  if (NOTICE.test(text) || AD.test(text)) return { skip: '결제가 아닌 안내' };
+  if (CHAT.test(text)) return { skip: '대화로 보이는 알림' };
+  if (!PAID.test(text)) return { skip: '결제 알림이 아님' };        // 송금·입금·출금·적립도 여기서 걸러진다
+  if (CANCEL.test(text)) return { defer: '취소·환불' };
+  const one = readOne(text.replace(APP_NAME, '').replace(/[\d,]+\s*(?:원|P|포인트)\s*(?:적립|할인|캐시백)[^\n]*/gi, ' '), now);
+  if (one) return { items: [{ ...one, income: false }] };
+  return /[$€£¥]|USD|EUR|JPY|GBP|CNY/.test(text) ? { defer: '외화 결제' } : { skip: '금액이 없는 알림' };
+}
+
 export function readPay(p, now = Date.now()) {
   if (p.via === 'wallet') {
     const raw = String(p.amount == null ? '' : p.amount).trim();
@@ -123,6 +140,7 @@ export function readPay(p, now = Date.now()) {
     return { items: [{ amount, store: String(p.store || '').trim().slice(0, 40), date: dayKey(kst(now)), income: false }] };
   }
   const text = String(p.text || '').trim();
+  if (p.via === 'noti') return readNoti(text, now);
   if (p.via === 'shot') {
     const { out, odd } = readShot(text, now);
     // 취소가 섞여 있으면 전부 앱에 맡긴다 — 반만 넣으면 나머지를 앱이 또 넣어 겹친다
@@ -151,6 +169,7 @@ export function findSamePay(rows, item, via, now = Date.now()) {
     if (via === 'shot') return e.payVia !== 'shot' || sameStore(e.memo, item.store) || !item.store || !e.memo;
     const gap = Math.abs(now - (Number(e.payAt) || 0));
     if (e.payVia !== via) return gap < 10 * 60000;
+    if (via === 'noti' && gap < 2 * 60000) return true;   // 토스와 카드사가 같은 결제를 따로 알린 것
     return gap < 2 * 60000 && (sameStore(e.memo, item.store) || norm(e.memo) === norm(item.store));
   }) || null;
 }

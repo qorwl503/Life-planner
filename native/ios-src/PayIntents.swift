@@ -2,6 +2,7 @@
 //   install.sh 가 이 내용을 AppDelegate.swift 뒤에 붙인다 (Xcode 프로젝트 파일을 고치지 않으려고).
 //   · Apple Pay 결제 기록 : 자동화 '거래'(지갑) 의 금액·판매자를 넣는다
 //   · 결제 문자 기록      : 자동화 '메시지' 의 내용을 넣는다. Siri 에게 말로 해도 된다
+//   · 카드 앱 알림 기록   : 자동화 '알림'(iOS 27) 의 알림을 넣는다. 광고·송금·대화는 서버가 거른다
 //   · 화면에서 결제 기록  : '스크린샷 찍기' 결과를 넣는다. 글자는 폰 안에서만 읽고 사진은 보내지 않는다
 import AppIntents
 import Foundation
@@ -98,6 +99,22 @@ struct RecordPaymentTextIntent: AppIntent {
     func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
         let message = try await PayLink.send(["text": text])
         return .result(value: message, dialog: "\(message)")
+    }
+}
+
+@available(iOS 16.4, *)
+struct RecordPaymentNotificationIntent: AppIntent {
+    static var title: LocalizedStringResource = "카드 앱 알림 기록"
+    static var description = IntentDescription("카드·토스·카카오톡 결제 알림을 가계부에 기록합니다. 광고와 송금 알림은 적지 않습니다.")
+    static var openAppWhenRun = false
+
+    // 앞 단계(자동화가 받은 알림)를 저절로 연결한다
+    @Parameter(title: "알림", inputConnectionBehavior: .connectToPreviousIntentResult) var text: String
+
+    static var parameterSummary: some ParameterSummary { Summary("\(\.$text)에서 결제 기록") }
+
+    func perform() async throws -> some IntentResult & ReturnsValue<String> {
+        .result(value: try await PayLink.send(["src": "noti", "text": text]))
     }
 }
 
