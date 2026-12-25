@@ -37553,6 +37553,63 @@ function weekCard(parent, d, w) {
 }
 
 // 📆 달력 창 — 위젯 전체가 달력. 중간 크기는 큰 위젯 아래 남는 자리에 딱 맞는다
+// ── 동글동글한 글씨체 (주아체) ──────────────────────
+// 아이폰에 없는 글씨체라 글자 모양을 한 번 받아 두고(약 0.4MB) 직접 그린다. 못 받으면 기본 글씨체
+const FONT_URL = "https://qorwl503.github.io/Life-planner/widget-font.json", FONT_FILE = "myplanner-font-1.json";
+let JUA = null;
+async function loadFont() {
+  try {
+    const fm = FileManager.local(), p = fm.joinPath(fm.libraryDirectory(), FONT_FILE);
+    let s = fm.fileExists(p) ? fm.readString(p) : "", f = null;
+    try { f = JSON.parse(s); } catch (e) {}
+    if (!f || !f.g) {
+      const r = new Request(FONT_URL); r.timeoutInterval = 8;
+      s = await r.loadString(); f = JSON.parse(s);
+      if (!f || !f.g || !f.g["가"]) return;
+      fm.writeString(p, s);
+    }
+    JUA = f;
+    const c = canvas(20, 20); drawJua(c, "가1", C.ink, 0, 15, 10);   // 이 아이폰에서 그려지는지 한 번 해 본다
+  } catch (e) { JUA = null; }
+}
+// 글자마다 나눈다 — 글씨체에 없는 것(이모지 등)은 기본 글씨체로 그린다
+function juaRuns(s) {
+  s = String(s).replace(/…/g, "...");
+  return (s.match(/\p{Extended_Pictographic}[\uFE0F\u{1F3FB}-\u{1F3FF}]*(?:\u200D\p{Extended_Pictographic}[\uFE0F\u{1F3FB}-\u{1F3FF}]*)*|./gu) || [])
+    .map((ch) => { const g = JUA.g[ch]; return { ch, g, w: g ? (g.charCodeAt(0) - 160) / JUA.em : /\p{Extended_Pictographic}/u.test(ch) && ch.charCodeAt(0) > 0x2BFF ? 1.25 : 0.95 }; });
+}
+const juaWidth = (s, fs) => juaRuns(s).reduce((n, r) => n + r.w, 0) * fs;
+// (x, base) = 왼쪽 끝과 글자 밑줄
+function drawJua(c, s, color, x, base, fs) {
+  const k = fs / JUA.em;
+  c.setFillColor(color);
+  for (const { ch, g, w } of juaRuns(s)) {
+    if (!g) { c.setFont(Font.boldRoundedSystemFont(fs * 0.95)); c.setTextColor(color); c.setTextAlignedCenter(); c.drawTextInRect(ch, new Rect(x - 2, base - fs * 0.96, w * fs + 4, fs * 1.3)); }
+    else if (g.length > 1) {
+      const p = new Path();
+      for (const con of g.slice(1).split(" ")) {
+        const pts = [];
+        for (let i = 0; i + 1 < con.length; i += 2) pts.push(new Point(x + (con.charCodeAt(i) - 160) * k, base - (con.charCodeAt(i + 1) - 160) * k));
+        if (pts.length > 2) { pts.push(pts[0]); p.addLines(pts); }
+      }
+      c.addPath(p); c.fillPath();
+    }
+    x += w * fs;
+  }
+}
+// 글 한 줄 — max 를 넘으면 조금 줄이고, 그래도 넘으면 … 으로 자른다
+function cute(parent, s, size, color, max) {
+  s = String(s);
+  if (!JUA) { const t = txt(parent, s, size, color, true); t.minimumScaleFactor = 0.75; return t; }
+  let fs = size * 1.04, w = juaWidth(s, fs);
+  if (max && w > max) { fs = Math.max(fs * 0.82, fs * max / w); w = juaWidth(s, fs); }
+  if (max && w > max) { const a = juaRuns(s).map((r) => r.ch); while (a.length > 1 && juaWidth(a.join("") + "…", fs) > max) a.pop(); s = a.join("").trim() + "…"; w = juaWidth(s, fs); }
+  const W = Math.ceil(w) + 1, H = Math.ceil(size * 1.2), c = canvas(W, H);
+  drawJua(c, s, color, 0, H * 0.5 + fs * 0.36, fs);
+  const im = parent.addImage(c.getImage()); im.imageSize = new Size(W, H);
+  return im;
+}
+
 // ── 🌙 귀여운 디자인 (큰 달력 + 중간 '오늘') — 밝은 화면에서도 늘 어두운 바탕이라 색을 고정한다 ──
 const N = {
   bg: new Color("#15171F"), fg: new Color("#F8F5F0"), sub: new Color("#A3A5B0"), line: new Color("#8E90A0", 0.32), track: new Color("#8E90A0", 0.35),
@@ -37560,7 +37617,7 @@ const N = {
 };
 const won = (s) => /원$/.test(s) ? s : s + " 원";
 // 글자 너비 어림 (한글 0.92, 숫자·영문 0.58, 빈칸 0.3)
-const wide = (s, fs) => [...s].reduce((n, ch) => n + (ch === " " ? 0.3 : ch.charCodeAt(0) < 0x2000 ? 0.58 : 0.92), 0) * fs;
+const wide = (s, fs) => JUA ? juaWidth(s, fs * 1.06) : [...s].reduce((n, ch) => n + (ch === " " ? 0.3 : ch.charCodeAt(0) < 0x2000 ? 0.58 : 0.92), 0) * fs;
 function fitText(s, max, fs, tail) {
   tail = tail || "";
   if (wide(s + tail, fs) <= max) return s + tail;
@@ -37613,8 +37670,8 @@ function squareCard(parent, S, tint, icon, main, sub) {
   k.addSpacer();
   mid((r) => { r.addImage(lineIcon(icon, iw, tint)).imageSize = new Size(iw, iw * 28 / 32); });
   k.addSpacer(2);
-  mid((r) => { txt(r, main, S * 0.215, N.fg, true).minimumScaleFactor = 0.6; });
-  mid((r) => { txt(r, sub, S * 0.16, N.sub, true).minimumScaleFactor = 0.6; });
+  mid((r) => { cute(r, main, S * 0.215, N.fg, S - 10); });
+  mid((r) => { cute(r, sub, S * 0.16, N.sub, S - 15); });
   k.addSpacer();
 }
 
@@ -37630,9 +37687,9 @@ function buildCalendar(d, off) {
   const iw = F.w - 24, S = F.w < 325 ? 54 : 60;
   const head = w.addStack(); head.size = new Size(iw, S); head.centerAlignContent();
   const L = head.addStack(); L.layoutVertically();
-  txt(L, y + "년", 12, N.sub, true);
+  cute(L, y + "년", 12, N.sub);
   const mr = L.addStack(); mr.centerAlignContent();
-  txt(mr, m + "월", F.w < 325 ? 23 : 27, N.fg, true);
+  cute(mr, m + "월", F.w < 325 ? 23 : 27, N.fg);
   [["◀", -1], ["▶", 1]].forEach(([s, step]) => {   // 누르면 그 달부터 큰 달력이 열린다
     const q = new Date(y, m - 1 + step, 1), b = mr.addStack();
     b.setPadding(4, step < 0 ? 7 : 3, 4, 3);
@@ -37652,8 +37709,10 @@ function buildCalendar(d, off) {
 
   const first = t0.getDay(), dim = new Date(y, m, 0).getDate(), weeks = Math.ceil((first + dim) / 7);
   const ih = F.l - 20 - S - 7 - 1, top0 = 17, cw = iw / 7, rh = (ih - top0) / weeks, c = canvas(iw, ih);
-  c.setTextAlignedCenter();
-  const put = (s, col, x, cy, size) => { c.setFont(Font.boldRoundedSystemFont(size)); c.setTextColor(col); c.drawTextInRect(s, new Rect(x, cy - size * 0.6, cw, size * 1.3)); };
+  const put = (s, col, x, cy, size) => {
+    if (JUA) { const fs = size * 1.06; drawJua(c, s, col, x + (cw - juaWidth(s, fs)) / 2, cy + fs * 0.36, fs); return; }
+    c.setTextAlignedCenter(); c.setFont(Font.boldRoundedSystemFont(size)); c.setTextColor(col); c.drawTextInRect(s, new Rect(x, cy - size * 0.6, cw, size * 1.3));
+  };
   DOWS.forEach((x, i) => put(x, i === 0 ? N.red : i === 6 ? N.blue : N.fg, i * cw, 6, 10.5));
   const B = Math.min(20, rh - 16), P = 12.6, fs = cw < 40 ? 7.4 : 8.2, rows = Math.max(1, Math.floor((rh - B - 3) / P));
   for (let day = 1; day <= dim; day++) {
@@ -37687,9 +37746,9 @@ function buildToday(d) {
   const L = body.addStack(); L.layoutVertically(); L.size = new Size(lw, ih);
   const list = todosOf(d), all = list || [], cnt = countOf(d), left = all.filter((t) => !t.done), done = all.filter((t) => t.done), ups = d.upcoming || [];
   const head = L.addStack(); head.centerAlignContent();
-  txt(head, "오늘", 17, N.fg, true);
+  cute(head, "오늘", 17, N.fg);
   head.addSpacer(6);
-  txt(head, d.stale || (cnt.total ? cnt.done + "/" + cnt.total : todayLabel()), d.stale ? 10 : 13, d.stale ? N.sub : N.green, true).minimumScaleFactor = 0.7;
+  cute(head, d.stale || (cnt.total ? cnt.done + "/" + cnt.total : todayLabel()), d.stale ? 10 : 13, d.stale ? N.sub : N.green, lw - 72);
   head.addSpacer();
   const p = head.addText("＋"); p.font = Font.boldSystemFont(17); p.textColor = N.fg; p.url = runUrl("add=1");
   L.addSpacer(4);
@@ -37701,18 +37760,18 @@ function buildToday(d) {
     if (it.id) r.url = runUrl((it.done ? "undo=" : "done=") + encodeURIComponent(it.id));
     r.addImage(checkImage(it.done)).imageSize = new Size(15, 15);
     r.addSpacer(6);
-    txt(r, (it.at ? it.at + " " : "") + it.t, 13, it.done ? N.sub : N.fg, !it.done);
+    cute(r, (it.at ? it.at + " " : "") + it.t, 13, it.done ? N.sub : N.fg, lw - 22);
     r.addSpacer(); L.addSpacer(5);
   };
   if (!list) { txt(L, OPEN_APP, 12, N.sub).lineLimit = 3; room = 0; }
-  else if (!left.length) { txt(L, all.length ? "다 했어요 🎉" : "할 일이 없어요 🌱", 13, N.fg, true); L.addSpacer(5); room--; }
+  else if (!left.length) { cute(L, all.length ? "다 했어요 🎉" : "할 일이 없어요 🌱", 13, N.fg, lw); L.addSpacer(5); room--; }
   left.slice(0, room).forEach(row); room -= Math.min(room, left.length);
   const more = done.slice(0, left.length ? 1 : 2).slice(0, room), next = ups.slice(0, room - more.length);
   if (more.length || next.length) { rule(L, lw, 1); L.addSpacer(5); }
   more.forEach(row);
   next.forEach((u) => {
     const r = L.addStack(); r.centerAlignContent();
-    txt(r, upDay(u), 11, new Color("#B79CFF"), true); r.addSpacer(5); txt(r, clock(u.t), 12, N.fg); r.addSpacer(); L.addSpacer(5);
+    cute(r, upDay(u), 11, new Color("#B79CFF")); r.addSpacer(5); cute(r, clock(u.t), 12, N.fg, lw - 7 - (JUA ? juaWidth(upDay(u), 11.5) : 0)); r.addSpacer(); L.addSpacer(5);
   });
   L.addSpacer();
   body.addSpacer(10); rule(body, 1, ih); body.addSpacer(10);
@@ -37721,15 +37780,15 @@ function buildToday(d) {
   const block = (title, titleR, main, mainR, sub, subColor, right, rightColor, parts) => {
     const k = R.addStack(); k.layoutVertically(); k.url = runUrl("view=money"); k.size = new Size(rw, Math.floor((ih - 9) / 2));
     const t = k.addStack(); t.size = new Size(rw, 0); t.centerAlignContent();
-    txt(t, title, 10.5, N.sub, true); t.addSpacer();
-    if (titleR) txt(t, titleR, 9, N.sub).minimumScaleFactor = 0.7;
+    cute(t, title, 10.5, N.sub, rw * 0.56); t.addSpacer();
+    if (titleR) cute(t, titleR, 9, N.sub, rw * 0.4);
     const g = k.addStack(); g.size = new Size(rw, 0); g.centerAlignContent();
-    txt(g, main, small ? 16 : 19, N.fg, true).minimumScaleFactor = 0.7; g.addSpacer();
-    if (mainR) txt(g, mainR, small ? 10 : 11.5, N.fg, true).minimumScaleFactor = 0.7;
+    cute(g, main, small ? 16 : 19, N.fg, mainR ? rw * 0.58 : rw); g.addSpacer();
+    if (mainR) cute(g, mainR, small ? 10 : 11.5, N.fg, rw * 0.4);
     const r = k.addStack(); r.centerAlignContent();
-    txt(r, sub || " ", 10, subColor, true).minimumScaleFactor = 0.7;
+    cute(r, sub || " ", 10, subColor, rw * 0.5);
     r.addSpacer();
-    if (right) txt(r, right, 10, rightColor, true).minimumScaleFactor = 0.7;
+    if (right) cute(r, right, 10, rightColor, rw * 0.47);
     k.addSpacer(3);
     gauge(k, parts, rw, 6);
     k.addSpacer();
@@ -38295,7 +38354,7 @@ async function setup() {
 
 // ── 시작 ─────────────────────────────────────────────
 async function main() {
-  let d = await load();
+  let [d] = await Promise.all([load(), config.runsInAccessoryWidget ? null : loadFont()]);
   if (config.runsInWidget || config.runsInAccessoryWidget) {
     Script.setWidget(buildWidget(d, config.widgetFamily || "medium", String(args.widgetParameter || "")));
     return;
