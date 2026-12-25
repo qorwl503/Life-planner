@@ -2594,11 +2594,6 @@ function usingDefaultProxy() {
 // ⚠️ 배포 전에 자기 Worker 주소로 바꿔야 한다. 비워두면 알림과 공용 AI 가 꺼진다.
 const DEFAULT_APP_SERVER = '';
 
-function appServerUrl() {
-  const custom = (settings.pushServer || localStorage.getItem('push_server') || '').trim();
-  return (custom || DEFAULT_APP_SERVER).replace(/\/+$/, '');
-}
-
 // ===== ✨ AI 부르는 곳 =====
 // 두 가지 길이 있다.
 //   1) 내 키를 넣었으면 → 구글로 바로.
@@ -3569,7 +3564,54 @@ function dayKey(d) { return dateKey(viewYear, viewMonth, d); }
 // 🎌 공휴일 — 서버가 구글 대한민국 공휴일 달력에서 하루 한 번 받아 둔 것. 이 폰에도 하루 보관.
 //   h:1 = 쉬는 날(빨강), h:0 = 기념일(회색). 대체공휴일·임시공휴일·선거일도 들어온다.
 let HOLIDAYS = (() => { try { return (JSON.parse(localStorage.getItem('mp_holidays') || 'null') || {}).days || {}; } catch (e) { return {}; } })();
-function holidayOf(k) { return HOLIDAYS[k] || null; }
+// 아래 규칙은 위젯 스크립트(widget-script-src)에도 똑같이 들어 있다 — 고치면 둘 다 고친다
+const LUNAR = (() => { try { const f = new Intl.DateTimeFormat("en-u-ca-dangi", { month: "numeric", day: "numeric", timeZone: "UTC" }); return f.format(new Date(Date.UTC(2026, 1, 17))) === "1/1" ? f : null; } catch (e) { return null; } })();
+const HOL_BY_YEAR = {};
+function krHolidays(y) {
+  if (HOL_BY_YEAR[y]) return HOL_BY_YEAR[y];
+  const D = 864e5, out = {}, wd = (t) => new Date(t).getUTCDay(), key = (t) => new Date(t).toISOString().slice(0, 10);
+  const lunar = (md, m, d, len) => { for (let i = 0; LUNAR && i < len; i++) { const t = Date.UTC(y, m - 1, d + i); if (LUNAR.format(new Date(t)) === md) return t; } return null; };
+  const subs = [], day = (t, n) => { (out[key(t)] = out[key(t)] || []).push(n); };
+  // [월, 일, 이름, 대체공휴일이 생긴 해]
+  [[1, 1, "새해첫날", 0], [3, 1, "삼일절", 2022], [5, 1, "노동절", 2026], [5, 5, "어린이날", 2014], [6, 6, "현충일", 0], [7, 17, "제헌절", 2026],
+    [8, 15, "광복절", 2021], [10, 3, "개천절", 2021], [10, 9, "한글날", 2021], [12, 25, "크리스마스", 2023]].forEach(([m, d, n, from]) => {
+    if (n === "노동절" && y < 2026 || n === "제헌절" && y > 2007 && y < 2026 || n === "한글날" && y < 2013) return;
+    const t = Date.UTC(y, m - 1, d);
+    day(t, n);
+    if (from && y >= from) subs.push({ n, ts: [t], sat: true });
+  });
+  const bud = lunar("4/8", 4, 25, 40);
+  if (bud) { day(bud, "부처님오신날"); if (y >= 2023) subs.push({ n: "부처님오신날", ts: [bud], sat: true }); }
+  [["설날", lunar("1/1", 1, 19, 36)], ["추석", lunar("8/15", 9, 5, 36)]].forEach(([n, t]) => {
+    if (!t) return;
+    day(t - D, n + " 연휴"); day(t, n); day(t + D, n + " 연휴");
+    if (y >= 2014) subs.push({ n, ts: [t - D, t, t + D], sat: false });
+  });
+  // 겹치면 다음 평일로 — 설·추석은 일요일, 나머지는 토·일, 또 다른 공휴일과 겹칠 때도
+  const done = {};
+  subs.sort((a, b) => a.ts[0] - b.ts[0]).forEach((s) => {
+    const hit = s.ts.find((t) => wd(t) === 0 || (s.sat && wd(t) === 6) || (out[key(t)].length > 1 && !done[key(t)]));
+    if (!hit) return;
+    if (out[key(hit)].length > 1) done[key(hit)] = true;
+    let t = s.ts[s.ts.length - 1] + D;
+    while (wd(t) === 0 || wd(t) === 6 || out[key(t)]) t += D;
+    day(t, "대체공휴일 (" + s.n + ")");
+  });
+  for (const k of Object.keys(out)) out[k] = holName(out[k].find((n) => /^(설날|추석)$/.test(n)) || out[k][0], 1);
+  return (HOL_BY_YEAR[y] = out);
+}
+const HOL_SHORT = { "새해첫날": "신정", "부처님오신날": "석탄일", "크리스마스": "성탄절", "설날 연휴": "설 연휴", "국회의원선거일": "총선", "대통령 선거": "대선", "지방선거일": "지방선거", "크리스마스 이브": "이브", "국민주권의 날": "국민주권" };
+// n 전체 이름, s 좁은 칸용
+function holName(n, h) {
+  const m = /쉬는 날|대체/.test(n) ? "대체공휴일 (" + n.replace(/쉬는 날|대체공휴일|연휴|[()]/g, "").trim().replace("석가탄신일", "부처님오신날") + ")" : n;
+  return { n: m, s: m.indexOf("대체") === 0 ? "대체휴일" : HOL_SHORT[m] || m, h };
+}
+function holidayOf(k) {
+  const f = HOLIDAYS[k], mine = krHolidays(Number(k.slice(0, 4)))[k];
+  if (f && f.n === "섣달 그믐날") return mine || null;   // 12/31 에 잘못 붙어 오는 이름
+  if (mine && f && /^(설날|추석)( 연휴)?$/.test(f.n)) return mine;   // 받아 온 자료는 중국 음력 날짜일 때가 있다 (2028 설날)
+  return f && (f.h || !mine) ? holName(f.n, f.h) : mine || null;
+}
 async function loadHolidays() {
   if (window._holLoading) return;
   try {
@@ -4727,16 +4769,6 @@ function skipTodoFromCal(todoId, dayK) {
   renderCalendar();
 }
 
-// 캘린더에서 운동 체크 — 운동 탭과 같은 저장소를 쓰므로 양쪽이 자동으로 맞는다
-function toggleWorkoutFromCal(dayK) {
-  if (!workoutLog[dayK]) workoutLog[dayK] = { done: false };
-  workoutLog[dayK].done = !workoutLog[dayK].done;
-  if (workoutLog[dayK].done) haptic();   // 숫자는 지어내지 않는다 — '했음' 표시만
-  saveData();
-  showToast(workoutLog[dayK].done ? '운동 완료 ✓' : '운동 체크 해제');
-  renderCalendar();
-}
-
 function quickAdd(d) {
   modal.innerHTML = `
     <div class="modal">
@@ -5871,6 +5903,15 @@ function renderTodoToolbar() {
           style="flex:1; padding:10px 12px; border:0.5px solid var(--border-tertiary); border-radius:10px; font-size:13px; font-family:inherit; background:var(--bg-primary); box-shadow:var(--shadow-card);" />
         ${q ? `<button onclick="window._todoSearchFocus=false; setTodoSearch('')" style="padding:0 13px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); border-radius:10px; font-size:13px; cursor:pointer; font-family:inherit; color:var(--text-tertiary); box-shadow:var(--shadow-card);">✕</button>` : ''}
       </div>
+      <div style="display:flex; gap:4px; ">
+        ${[['day','하루'],['board','보드'],['week','주간'],['month','월간']].map(([v,label]) => {
+          const on = (window._todoView || 'week') === v;
+          return `<button onclick="setTodoView('${v}')" style="flex:1; padding:8px; border:0.5px solid ${on?'transparent':'var(--border-tertiary)'}; border-radius:9px; background:${on?'var(--text-primary)':'var(--bg-secondary)'}; color:${on?'white':'var(--text-secondary)'}; font-size:12px; font-weight:${on?'700':'500'}; cursor:pointer; font-family:inherit;">${label}</button>`;
+        }).join('')}
+      </div>
+      <details ${window._todoSortOpen ? 'open' : ''} ontoggle="window._todoSortOpen=this.open" style="margin-top:8px;">
+        <summary style="cursor:pointer; list-style:none; font-size:11px; color:var(--text-tertiary); text-align:right;">${{ time: '시간순', priority: '우선순위', recent: '최근' }[sort] || '시간순'}${filter === 'important' ? ' · 중요만' : ''} ▾</summary>
+        <div style="height:7px;"></div>
       <div style="display:flex; gap:5px; flex-wrap:wrap;">
         ${chip(sort === 'time', '🕐 시간순', `setTodoSort('time')`)}
         ${chip(sort === 'priority', '🚩 우선순위', `setTodoSort('priority')`)}
@@ -5878,12 +5919,7 @@ function renderTodoToolbar() {
         ${chip(filter === 'important', '🔴 중요만', `setTodoFilter('${filter === 'important' ? 'all' : 'important'}')`)}
         <button onclick="openTodoReview()" class="chip" style="font-size:11px; padding:6px 11px; margin-left:auto;">📖 돌아보기</button>
       </div>
-      <div style="display:flex; gap:4px; margin-top:8px;">
-        ${[['day','하루'],['board','보드'],['week','주간'],['month','월간']].map(([v,label]) => {
-          const on = (window._todoView || 'week') === v;
-          return `<button onclick="setTodoView('${v}')" style="flex:1; padding:8px; border:0.5px solid ${on?'transparent':'var(--border-tertiary)'}; border-radius:9px; background:${on?'var(--text-primary)':'var(--bg-secondary)'}; color:${on?'white':'var(--text-secondary)'}; font-size:12px; font-weight:${on?'700':'500'}; cursor:pointer; font-family:inherit;">${label}</button>`;
-        }).join('')}
-      </div>
+      </details>
     </div>`;
 }
 
@@ -8587,21 +8623,6 @@ function renderWorkoutPick(dateK) {
       </button>
     </div>`;
 }
-// 종목 없이 '했음' 만 (예전 달력 누르기와 같은 것)
-function toggleWorkoutPlain(dateK) {
-  if (dateK > todayKey()) { showToast('아직 오지 않은 날이에요'); return; }
-  const [y, m, d] = dateK.split('-').map(Number);
-  if (!workoutLog[dateK]) workoutLog[dateK] = { done: false };
-  const log = workoutLog[dateK];
-  log.done = !log.done;
-  log.marked = log.done;
-  if (!log.done && workoutSessions(log).length === 0) { delete log.kcal; delete log.minutes; delete log.dist; delete log.unit; }
-  saveData();
-  showToast(log.done ? `${m}/${d} 운동 ✓` : `${m}/${d} 해제`);
-  if (currentTab === 'workout') renderWorkout();
-  if (currentTab === 'calendar' && typeof renderCalendar === 'function') { try { renderCalendar(); } catch (e) {} }
-  renderWorkoutPick(dateK);
-}
 
 function weeklyDoneBySport() {
   const out = {};
@@ -8810,30 +8831,6 @@ function setWorkoutPlan(sport, n) {
     modal.classList.add('show');
   }
   renderWorkoutPlanBody();
-}
-
-function toggleWorkoutPlanSport(sport) {
-  const cur = Number(workoutPlan()[sport]) || 0;
-  setWorkoutPlan(sport, cur ? 0 : 3);   // 켜면 기본 주 3회
-}
-
-function bumpWorkoutPlan(sport, delta) {
-  if (!settings.workoutPlan) settings.workoutPlan = {};
-  const cur = Number(settings.workoutPlan[sport]) || 0;
-  const next = Math.max(0, Math.min(7, cur + delta));   // 주 7회를 넘을 수 없다
-  if (next === 0) delete settings.workoutPlan[sport];
-  else settings.workoutPlan[sport] = next;
-
-  const el = document.getElementById('wp-' + sport);
-  if (el) el.textContent = String(next);
-  saveData();
-  if (currentTab === 'workout') {
-    // 화면 뒤쪽 카드도 같이 갱신 (모달은 열어둔 채로)
-    const keep = modal.innerHTML;
-    renderWorkout();
-    modal.innerHTML = keep;
-    modal.classList.add('show');
-  }
 }
 
 
@@ -9188,29 +9185,6 @@ const MIND_QUOTES = [
   '고난의 시기에 가장 큰 영광은 한 번도 넘어지지 않는 것이 아니라 넘어질 때마다 일어서는 것이다.\n\u2014 공자',
 ];
 
-// 아무거나 하나. 운동 탭을 열 때마다 새로 뽑되, 화면을 다시 그릴 때마다
-// 휙휙 바뀌면 정신없으니 한 번 뽑은 건 들고 있는다. 🔄 를 누르면 새로 뽑는다.
-function mindQuoteOfDay(dateK) {
-  if (!window._mindQuote) window._mindQuote = pickMindQuote();
-  return window._mindQuote;
-}
-
-function pickMindQuote() {
-  const list = MIND_QUOTES;
-  if (!list || list.length === 0) return '';
-  let next = list[Math.floor(Math.random() * list.length)];
-  // 방금 본 것과 같으면 한 번 더 뽑는다 (연달아 같은 게 나오면 안 바뀐 줄 안다)
-  if (list.length > 1 && next === window._mindQuote) {
-    next = list[Math.floor(Math.random() * list.length)];
-  }
-  return next;
-}
-
-function shuffleMindQuote() {
-  window._mindQuote = pickMindQuote();
-  if (currentTab === 'workout') renderWorkout();
-}
-
 // ── 호흡 ──
 // 들이쉬기 / 참기 / 내쉬기 / 참기 (초)
 const BREATH_MODES = {
@@ -9224,157 +9198,6 @@ const BREATH_MODES = {
   wake:     { label: '활력 호흡', steps: [2, 0, 2, 0], desc: '아침에 · 운동 전 정신 깨울 때' },
 };
 const BREATH_PHASE_LABEL = ['들이쉬기', '참기', '내쉬기', '참기'];
-
-// 한 번 도는 데 걸리는 시간
-function breathCycleSeconds(mode) {
-  const m = BREATH_MODES[mode] || BREATH_MODES.box;
-  return m.steps.reduce((s, v) => s + v, 0);
-}
-
-// 지금이 몇 번째 단계인지 (경과 초 → 단계, 남은 초)
-function breathPhaseAt(mode, elapsed) {
-  const m = BREATH_MODES[mode] || BREATH_MODES.box;
-  const cycle = breathCycleSeconds(mode);
-  let t = elapsed % cycle;
-  for (let i = 0; i < m.steps.length; i++) {
-    if (m.steps[i] <= 0) continue;
-    if (t < m.steps[i]) return { phase: i, left: Math.ceil(m.steps[i] - t), total: m.steps[i] };
-    t -= m.steps[i];
-  }
-  return { phase: 0, left: m.steps[0], total: m.steps[0] };
-}
-
-function openBreathModal(mode) {
-  window._breathMode = mode || window._breathMode || 'box';
-  const m = BREATH_MODES[window._breathMode];
-  const tabs = Object.entries(BREATH_MODES).map(([k, v]) => `
-    <button onclick="openBreathModal('${k}')" style="flex:1; padding:7px; border:none; background:${k === window._breathMode ? 'var(--accent-tab, #3D8168)' : 'transparent'}; color:${k === window._breathMode ? '#fff' : 'var(--text-secondary)'}; font-size:11px; font-weight:${k === window._breathMode ? '800' : '600'}; border-radius:7px; cursor:pointer; font-family:inherit;">${v.label}</button>`).join('');
-
-  modal.innerHTML = `
-    <div class="modal">
-      <div class="modal-handle"></div>
-      <div class="modal-header">
-        <button class="modal-cancel" onclick="stopBreath(); closeModal();">닫기</button>
-        <h2 style="font-size:15px;">🫁 호흡</h2>
-        <span></span>
-      </div>
-      <div style="padding:0 16px 22px;">
-        <div style="display:flex; gap:4px; padding:3px; background:var(--bg-secondary); border-radius:9px; margin-bottom:6px;">${tabs}</div>
-        <div style="font-size:11px; color:var(--text-tertiary); text-align:center; margin-bottom:16px;">${m.desc}</div>
-
-        <div style="display:flex; flex-direction:column; align-items:center; gap:14px;">
-          <div id="breath-ring" style="width:170px; height:170px; border-radius:50%; background:var(--bg-secondary); display:flex; align-items:center; justify-content:center; transition:transform 1s linear;">
-            <div style="text-align:center;">
-              <div id="breath-phase" style="font-size:15px; font-weight:800;">준비</div>
-              <div id="breath-left" style="font-size:30px; font-weight:800; color:var(--accent-tab, #3D8168);">–</div>
-            </div>
-          </div>
-          <div id="breath-count" style="font-size:11.5px; color:var(--text-tertiary);">시작을 누르면 안내가 나와요</div>
-        </div>
-
-        <button id="breath-btn" onclick="toggleBreath()" style="width:100%; margin-top:18px; padding:13px; border:none; background:var(--accent-tab, #3D8168); color:#fff; border-radius:11px; font-size:13px; font-weight:800; cursor:pointer; font-family:inherit;">시작</button>
-        <button onclick="finishBreath()" style="width:100%; margin-top:7px; padding:11px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); color:var(--text-secondary); border-radius:10px; font-size:12px; font-weight:700; cursor:pointer; font-family:inherit;">끝내고 기록하기</button>
-      </div>
-    </div>`;
-  modal.classList.add('show');
-  stopBreath();
-}
-
-function toggleBreath() {
-  if (window._breathTimer) { stopBreath(); return; }
-  window._breathStart = Date.now();
-  const btn = document.getElementById('breath-btn');
-  if (btn) btn.textContent = '잠시 멈춤';
-  tickBreath();
-  window._breathTimer = setInterval(tickBreath, 200);
-}
-
-function stopBreath() {
-  if (window._breathTimer) clearInterval(window._breathTimer);
-  window._breathTimer = null;
-  const btn = document.getElementById('breath-btn');
-  if (btn) btn.textContent = '시작';
-}
-
-function tickBreath() {
-  const elapsed = (Date.now() - (window._breathStart || Date.now())) / 1000;
-  const mode = window._breathMode || 'box';
-  const { phase, left, total } = breathPhaseAt(mode, elapsed);
-
-  const phaseEl = document.getElementById('breath-phase');
-  const leftEl = document.getElementById('breath-left');
-  const ring = document.getElementById('breath-ring');
-  const cnt = document.getElementById('breath-count');
-  if (phaseEl) phaseEl.textContent = BREATH_PHASE_LABEL[phase];
-  if (leftEl) leftEl.textContent = String(left);
-  if (ring) {
-    // 들이쉴 때 커지고 내쉴 때 작아진다. 참는 동안은 그대로.
-    const grow = phase === 0 ? 1.18 : phase === 2 ? 0.85 : (ring.dataset.last || 1);
-    ring.dataset.last = grow;
-    ring.style.transform = `scale(${grow})`;
-    ring.style.transitionDuration = `${total}s`;
-  }
-  if (cnt) {
-    const cycles = Math.floor(elapsed / breathCycleSeconds(mode));
-    const mins = Math.floor(elapsed / 60);
-    cnt.textContent = `${cycles}번 · ${mins}분 ${Math.floor(elapsed % 60)}초`;
-  }
-}
-
-// 호흡한 시간을 명상 기록으로 남긴다
-function finishBreath() {
-  const elapsed = window._breathStart ? (Date.now() - window._breathStart) / 1000 : 0;
-  stopBreath();
-  const minutes = Math.round(elapsed / 60);
-  if (minutes < 1) {
-    closeModal();
-    showToast('1분이 안 돼서 기록은 안 남겼어요');
-    return;
-  }
-  const ok = addWorkoutSession(todayKey(), { sport: '명상', minutes, kcal: 0, dist: 0, unit: '', manual: true });
-  if (ok) saveData();
-  closeModal();
-  showToast(ok ? `🧘 명상 ${minutes}분 기록됨` : '같은 기록이 이미 있어요');
-  if (currentTab === 'workout') renderWorkout();
-}
-
-// 오늘 명상을 몇 분 했는지
-function mindMinutesToday() {
-  const log = (workoutLog || {})[todayKey()];
-  return workoutSessions(log || {})
-    .filter(s => ((sportMeta(s.sport) || {}).key) === '명상')
-    .reduce((sum, s) => sum + (Number(s.minutes) || 0), 0);
-}
-
-function renderMindCard() {
-  const mins = mindMinutesToday();
-  return `
-    <div style="margin-bottom:14px; padding:13px 14px; background:var(--bg-secondary); border-radius:12px;">
-      <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:8px;">
-        <span style="font-size:12.5px; font-weight:800;">🧘 마인드</span>
-        <span style="display:flex; align-items:center; gap:8px;">
-          ${mins > 0 ? `<span style="font-size:11px; color:var(--text-success); font-weight:700;">오늘 ${mins}분</span>` : ''}
-          <button onclick="shuffleMindQuote()" title="다른 문구 보기" style="border:none; background:transparent; color:var(--text-tertiary); font-size:13px; cursor:pointer; font-family:inherit; padding:0;">🔄</button>
-        </span>
-      </div>
-
-      ${(() => {
-        // 출처가 있으면 줄을 나눠 작게 붙인다 (문장과 출처를 줄바꿈으로 이어 둔 꼴)
-        const raw = mindQuoteOfDay(todayKey());
-        const [body, src] = String(raw).split('\n');
-        return `
-        <div style="padding:11px 12px; background:var(--bg-primary); border-radius:10px; font-size:12.5px; line-height:1.75; color:var(--text-secondary); margin-bottom:10px;">
-          ${escapeHTML(body)}
-          ${src ? `<div style="font-size:11px; color:var(--text-tertiary); margin-top:5px;">${escapeHTML(src)}</div>` : ''}
-        </div>`;
-      })()}
-
-      <div style="display:flex; gap:6px;">
-        <button onclick="openBreathModal()" style="flex:1; padding:10px; border:none; background:var(--accent-tab, #3D8168); color:#fff; border-radius:9px; font-size:12px; font-weight:800; cursor:pointer; font-family:inherit;">🫁 호흡하기</button>
-        <button onclick="openYoutubeSearch('3분 명상 가이드')" style="flex:1; padding:10px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); color:var(--text-secondary); border-radius:9px; font-size:12px; font-weight:700; cursor:pointer; font-family:inherit;">▶️ 명상 영상</button>
-      </div>
-    </div>`;
-}
 
 
 // ===== 😴 컨디션 =====
@@ -9864,12 +9687,8 @@ function renderWorkout() {
   // 📸 운동 기록 캡처 (러닝앱 결과 화면)
   html += `
     <input type="file" id="workout-capture-input" accept="image/jpeg,image/png,image/heic,image/webp" multiple style="display:none;" onchange="processWorkoutCapture(this)" />
-    <div style="display:flex; gap:6px; margin-bottom:12px;">
-      <button onclick="document.getElementById('workout-capture-input').click()" style="flex:1; padding:9px 4px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); color:var(--text-info); border-radius:10px; font-size:11.5px; font-weight:700; font-family:inherit; cursor:pointer;">📸 사진 넣기</button>
-      <button onclick="openHealthSyncGuide()" style="flex:1; padding:9px 4px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); color:var(--text-secondary); border-radius:10px; font-size:11.5px; font-weight:700; font-family:inherit; cursor:pointer;">⌚ 워치 연동</button>
-      <button onclick="openSyncLog()" style="flex:1; padding:9px 4px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); color:var(--text-secondary); border-radius:10px; font-size:11.5px; font-weight:700; font-family:inherit; cursor:pointer;">📜 자동 기록${(settings.syncLog || []).length ? ` ${(settings.syncLog || []).length}` : ''}</button>
-    </div>`;
-  html += renderInbodyCard();
+    <button onclick="openHealthSyncGuide()" style="width:100%; margin-bottom:12px; padding:10px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); color:var(--text-secondary); border-radius:10px; font-size:12px; font-weight:700; font-family:inherit; cursor:pointer;">⌚ 운동 자동 기록${healthAutoOn() && isNativeApp() ? ' · 켜짐' : ''}</button>`;
+  if (getInbodyEntries().length) html += renderInbodyCard();
 
   // '오늘 운동했어요?' 카드는 뺐다 (2026-12-16) — 아래 운동 캘린더에서 날짜를 누르면 완료로 표시된다
 
@@ -10084,55 +9903,6 @@ function woYtSearch() {
   const q = document.getElementById('wo-yt-search').value.trim();
   if (!q) { showToast('검색어를 입력해주세요'); return; }
   currentWorkoutYtQuery = q;
-  renderWorkout();
-}
-
-function quickToggleToday() {
-  const k = todayKey();
-  if (!workoutLog[k]) workoutLog[k] = { done: false };
-  workoutLog[k].done = !workoutLog[k].done;
-  if (workoutLog[k].done) haptic();   // 숫자는 지어내지 않는다
-  saveData();
-  showToast(workoutLog[k].done ? '오늘 운동 ✓' : '체크 해제됨');
-  renderWorkout();
-}
-
-function toggleWorkoutDay(d) {
-  const k = woKey(d);
-  // 운동을 미래에 할 수는 없다. 잘못 눌러 앞날에 기록이 박히는 것을 막는다.
-  if (k > todayKey()) { showToast('아직 오지 않은 날이에요'); return; }
-  if (!workoutLog[k]) workoutLog[k] = { done: false };
-  workoutLog[k].done = !workoutLog[k].done;
-  if (workoutLog[k].done) {
-    workoutLog[k].marked = true; // 했음 표시
-    // 숫자를 지어내지 않는다. 예전에는 300kcal·30분을 넣었는데,
-    // 하지도 않은 유산소 기록이 생겨 통계와 주간 계획까지 틀어졌다.
-    // '했다'는 표시만 남기고, 값은 사람이 넣을 때만 들어간다.
-  } else {
-    // 해제 = marked도 제거 (하얗게 표시)
-    workoutLog[k].marked = false;
-    // 실제 기록이 없는 날이면 남은 숫자도 같이 치운다 — 안 그러면
-    // 해제했는데 칼로리·시간만 남아 통계에 계속 잡힌다.
-    if (workoutSessions(workoutLog[k]).length === 0) {
-      delete workoutLog[k].kcal;
-      delete workoutLog[k].minutes;
-      delete workoutLog[k].dist;
-      delete workoutLog[k].unit;
-    }
-  }
-  saveData();
-  showToast(workoutLog[k].done ? `${d}일 운동 ✓` : `${d}일 해제`);
-  renderWorkout();
-}
-
-// 오늘 운동 명시적 O/X 설정
-function setTodayWorkout(done) {
-  const k = todayKey();
-  if (!workoutLog[k]) workoutLog[k] = {};
-  workoutLog[k].done = done;
-  workoutLog[k].marked = true; // 명시적으로 선택했음 (숫자는 지어내지 않는다)
-  saveData();
-  showToast(done ? '오늘 운동 ✓' : '오늘 안 함 ✗');
   renderWorkout();
 }
 
@@ -11856,7 +11626,9 @@ function openHealthSyncGuide() {
             운동이 끝나고 워치에서 <b>크라운 + 옆버튼</b>으로 캡처하면 단축어가 앱으로 보내요. 런데이·나이키런 화면도 읽어요.
             ${pushServerUrl() ? '' : '<br><b>설정 → 알림</b>에서 서버를 연결하면 도착 알림도 와요.'}
           </div>
-          <button onclick="openWatchPhotoSetup()" style="width:100%; margin-top:10px; padding:11px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); color:var(--text-secondary); border-radius:10px; font-size:12px; font-weight:700; cursor:pointer; font-family:inherit;">캡처 단축어 설정</button>`)}
+          <button onclick="openWatchPhotoSetup()" style="width:100%; margin-top:10px; padding:11px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); color:var(--text-secondary); border-radius:10px; font-size:12px; font-weight:700; cursor:pointer; font-family:inherit;">캡처 단축어 설정</button>
+          <button onclick="closeModal(); document.getElementById('workout-capture-input')?.click();" style="width:100%; margin-top:7px; padding:11px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); color:var(--text-secondary); border-radius:10px; font-size:12px; font-weight:700; cursor:pointer; font-family:inherit;">사진 골라서 넣기</button>`)}
+        <button onclick="openSyncLog()" style="width:100%; padding:11px; border:none; background:transparent; color:var(--text-tertiary); font-size:12px; cursor:pointer; font-family:inherit;">지난 자동 기록 보기 ›</button>
         </div>
       </div>
     </div>`;
@@ -12026,11 +11798,6 @@ function deleteWorkoutSession(dateK, idx) {
 //      (썸네일 240px JPEG ≈ 15KB, base64 포함 20KB 수준)
 const PHOTO_COL = 'workoutPhotos';
 window._woPhotos = window._woPhotos || {};   // 화면용 캐시 (날짜 → dataUrl)
-
-function photoDocRef(dateK) {
-  const { doc, db } = window._fb;
-  return doc(db, 'users', currentUser.uid, PHOTO_COL, dateK);
-}
 
 function photosReady() {
   return !!(currentUser && window._fb && window._fb.collection);
@@ -13091,199 +12858,6 @@ function renderMoneyInsightCards(opts) {
   return html;
 }
 
-// 🔧 오늘의 추천 액션 카드 — 자동 추천 + 사용자 수동 편집 (할일 탭 상단)
-function getAutoActions() {
-  const actions = [];
-
-  const now = new Date();
-  const monthKeyForGoal = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-  const livingGoal = (settings.livingGoals && settings.livingGoals[monthKeyForGoal])
-    || settings.defaultLivingGoal || 0;
-  const monthExpenses = (budget.expenses || []).filter(e =>
-    e.dateKey && e.dateKey.startsWith(monthKeyForGoal) && isSpendRow(e)
-  );
-  const monthSpent = monthExpenses.reduce((s, e) => s + (Number(e.amt) || 0), 0);
-  const daysPassed = today;
-  const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
-  const todayK = todayKey();
-
-  // 액션 1: 소비 페이스 초과
-  if (livingGoal > 0 && monthSpent > 0 && daysPassed >= 3) {
-    const dailyPace = monthSpent / daysPassed;
-    const projected = dailyPace * daysInMonth;
-    const alreadyOver = monthSpent >= livingGoal;
-    if (alreadyOver) {
-      // 이미 목표 초과 — 절약 독려 (0원 메시지 방지)
-      actions.push({
-        icon: '🚨',
-        text: `이번 달 목표 초과 — 오늘은 꼭 필요한 지출만 하기`
-      });
-    } else if (projected > livingGoal * 1.1) {
-      const daysLeft = Math.max(0, daysInMonth - daysPassed);
-      const remainingBudget = Math.max(0, livingGoal - monthSpent);
-      const recommendedDaily = daysLeft > 0 ? Math.floor(remainingBudget / daysLeft) : 0;
-      if (recommendedDaily > 0) {
-        actions.push({
-          icon: '💰',
-          text: `오늘 지출 <b>${recommendedDaily.toLocaleString()}원 이하</b>로 유지`
-        });
-      }
-    }
-  }
-
-  // 액션 2: 미룬 할일
-  const overdueTodos = (todos || []).filter(t =>
-    !t.done && t.dateKey && t.dateKey < todayK
-  );
-  if (overdueTodos.length > 0) {
-    actions.push({
-      icon: '📌',
-      text: `미룬 할일 <b>${overdueTodos.length}개</b> 중 가장 급한 것 1개 처리하기`
-    });
-  }
-
-  // 액션 3: 오늘 운동
-  if (typeof workoutLog !== 'undefined') {
-    const todayWorkout = workoutLog[todayK];
-    if (!todayWorkout || !todayWorkout.done) {
-      actions.push({ icon: '💪', text: `오늘 운동 <b>20분 이상</b> 하기` });
-    }
-  }
-
-  // 액션 4: 오늘 가계부 입력 없음
-  const todayExpenses = monthExpenses.filter(e => e.dateKey === todayK);
-  if (todayExpenses.length === 0 && actions.length < 3) {
-    actions.push({ icon: '📝', text: `오늘 지출 가계부에 기록하기` });
-  }
-
-  if (actions.length === 0) {
-    actions.push({ icon: '✨', text: '오늘은 페이스가 좋아요. 이대로 유지!' });
-  }
-
-  return actions.slice(0, 3);
-}
-
-function renderTodayActionsCard() {
-  // 사용자가 직접 설정한 오늘의 액션 (날짜별 저장 — 오늘 것만)
-  const todayK = todayKey();
-  const customByDate = settings.todayActions || {};
-  const custom = customByDate[todayK] || null; // null이면 자동 모드
-
-  const isManual = !!(custom && custom.items && custom.items.length > 0);
-  const items = isManual ? custom.items : getAutoActions();
-
-  return `
-    <div style="padding:14px; background:rgba(107,91,150,0.06); border-radius:12px; margin-bottom:14px; border:0.5px solid rgba(107,91,150,0.25);">
-      <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:8px;">
-        <div style="display:flex; align-items:center; gap:6px;">
-          <span style="font-size:14px;">🎯</span>
-          <span style="font-size:11px; font-weight:700; color:var(--accent-primary, #6B5B96);">오늘 이것만 하면 성공</span>
-          ${isManual ? '' : `<span style="font-size:10px; padding:1px 6px; background:rgba(107,91,150,0.12); color:var(--accent-primary, #6B5B96); border-radius:999px;">자동 추천</span>`}
-        </div>
-        <button onclick="openTodayActionsEdit()" style="border:none; background:transparent; color:var(--accent-primary, #6B5B96); font-size:11px; cursor:pointer; font-family:inherit;">
-          ${isManual ? '✏️ 수정' : '✏️ 직접 정하기'}
-        </button>
-      </div>
-      ${items.map((a, i) => `
-        <div style="display:flex; gap:8px; padding:5px 0; font-size:12px; line-height:1.5;">
-          <span style="font-weight:700; color:var(--text-tertiary); min-width:14px;">${i+1}.</span>
-          <span style="font-size:14px;">${a.icon}</span>
-          <span style="flex:1;">${a.text}</span>
-        </div>
-      `).join('')}
-    </div>`;
-}
-
-// 🔧 오늘의 액션 수동 편집 모달
-function openTodayActionsEdit() {
-  const todayK = todayKey();
-  const customByDate = settings.todayActions || {};
-  const custom = customByDate[todayK];
-  const auto = getAutoActions();
-  // 현재 표시 중인 것을 기본값으로
-  const startItems = (custom && custom.items && custom.items.length > 0)
-    ? custom.items
-    : auto.map(a => ({ icon: a.icon, text: a.text.replace(/<[^>]+>/g, '') })); // <b> 태그 제거
-
-  // 3개 채우기 (빈 자리는 아이콘·텍스트 모두 빈 문자열)
-  while (startItems.length < 3) startItems.push({ icon: '', text: '' });
-
-  modal.innerHTML = `
-    <div class="modal">
-      <div class="modal-handle"></div>
-      <div class="modal-header">
-        <button class="modal-cancel" onclick="closeModal()">취소</button>
-        <h2>🎯 오늘의 액션 3개</h2>
-        <button class="modal-save" onclick="saveTodayActions()">저장</button>
-      </div>
-
-      <div style="padding:10px 12px; background:var(--bg-info); border-radius:8px; margin-bottom:14px; font-size:11px; color:var(--text-info); line-height:1.5;">
-        오늘 집중할 3가지를 직접 정해보세요. 비워두면 그 칸은 사라져요. 모두 비우면 자동 추천으로 돌아가요.
-      </div>
-
-      ${[0,1,2].map(i => `
-        <div class="field">
-          <div class="field-label">액션 ${i+1}</div>
-          <div style="display:flex; gap:6px;">
-            <input type="text" id="ta-icon-${i}" maxlength="2" value="${escapeAttr(startItems[i].icon || '')}" style="width:50px; text-align:center; font-size:18px;" placeholder="🎯" readonly />
-            <input type="text" id="ta-text-${i}" value="${escapeAttr(startItems[i].text || '')}" placeholder="예: 30분 산책하기" style="flex:1;" />
-          </div>
-          <div style="display:flex; flex-wrap:wrap; gap:4px; margin-top:6px;">
-            ${['✅','🎯','🏃','💪','📚','💧','🧘','😴','🥗','💊','✍️','💰','📞','🧹','☀️','🚭','🍵','❤️'].map(emo =>
-              `<button onclick="document.getElementById('ta-icon-${i}').value='${emo}'" style="width:30px; height:30px; border:0.5px solid var(--border-tertiary); background:var(--bg-secondary); border-radius:7px; font-size:14px; cursor:pointer; padding:0; line-height:1;">${emo}</button>`
-            ).join('')}
-          </div>
-        </div>
-      `).join('')}
-
-      <button onclick="resetTodayActions()" style="width:100%; padding:11px; border:0.5px solid var(--border-tertiary); background:transparent; color:var(--text-secondary); border-radius:10px; font-size:12px; cursor:pointer; font-family:inherit; margin-top:6px;">
-        🔄 자동 추천으로 되돌리기
-      </button>
-    </div>`;
-  modal.classList.add('show');
-}
-
-function saveTodayActions() {
-  const todayK = todayKey();
-  const items = [];
-  for (let i = 0; i < 3; i++) {
-    const icon = (document.getElementById(`ta-icon-${i}`)?.value || '').trim() || '✅';
-    const text = (document.getElementById(`ta-text-${i}`)?.value || '').trim();
-    if (text) items.push({ icon, text });
-  }
-
-  if (!settings.todayActions) settings.todayActions = {};
-  if (items.length === 0) {
-    // 전부 비우면 자동 모드로 (저장된 거 삭제)
-    delete settings.todayActions[todayK];
-  } else {
-    settings.todayActions[todayK] = { items, updatedAt: Date.now() };
-  }
-
-  // 옛날 날짜 정리 (30일 넘은 거)
-  const cutoff = new Date();
-  cutoff.setDate(cutoff.getDate() - 30);
-  const cutoffKey = `${cutoff.getFullYear()}-${String(cutoff.getMonth()+1).padStart(2,'0')}-${String(cutoff.getDate()).padStart(2,'0')}`;
-  Object.keys(settings.todayActions).forEach(k => {
-    if (k < cutoffKey) delete settings.todayActions[k];
-  });
-
-  saveData();
-  closeModal();
-  showToast(items.length === 0 ? '자동 추천으로 돌아갔어요' : '오늘의 액션 저장됨');
-  render();
-}
-
-function resetTodayActions() {
-  if (!confirm('자동 추천으로 되돌릴까요? 직접 입력한 내용은 삭제돼요.')) return;
-  const todayK = todayKey();
-  if (settings.todayActions) delete settings.todayActions[todayK];
-  saveData();
-  closeModal();
-  showToast('자동 추천으로 되돌아갔어요');
-  render();
-}
-
 // 🔧 월말 자동 리뷰 — 과거 달 가계부 볼 때 한 달 요약 카드
 function renderMonthlyReview(opts) {
   const { viewMonthExpenses = [], variableSpent = 0, variableBudget = 0, goalLiving = 0,
@@ -13942,8 +13516,6 @@ function renderMoney() {
   header.innerHTML = `
     <h1>가계부</h1>
     <div class="header-actions">
-      <button onclick="openStandaloneCalculator()" aria-label="계산기"><i class="ti ti-calculator"></i></button>
-      <button onclick="editLivingGoal()" aria-label="목표 생활비"><i class="ti ti-target"></i></button>
       <button onclick="openExpenseModal()" aria-label="추가"><i class="ti ti-plus"></i></button>
     </div>
   `;
@@ -14282,7 +13854,7 @@ function renderMoney() {
   html += renderSpendTrend();
 
   // 💰 카테고리별 예산 (정해둔 것만 보여준다)
-  html += renderCatBudgetCard();
+  if (catBudgetRows().length) html += renderCatBudgetCard();
 
   // ★ AI 분석 카드
   html += foldBox('money-ai', '🤖 AI 가계부 코치', renderMoneyAI(variableSpent, projectedTotal));
@@ -18823,13 +18395,6 @@ function quickAmtButtons(targetId, options = {}) {
       <button type="button" onclick="quickAddAmt('${targetId}', 0, true)" style="padding:6px 10px; border:0.5px solid var(--text-danger); background:var(--bg-primary); border-radius:7px; font-size:11px; color:var(--text-danger); cursor:pointer; font-family:inherit; box-shadow:var(--shadow-card);">C</button>
     </div>
   `;
-}
-
-// 독립 계산기 (헤더 버튼용 - 가계부 모달 없이도 사용)
-function openStandaloneCalculator() {
-  window._calcReturnTarget = null; // 적용 대상 없음 (복사용)
-  window._calcCurrentExpr = '';
-  openCalcModal(true);
 }
 
 // ===== 계산기 =====
@@ -25009,9 +24574,6 @@ function renderAsset() {
     <h1>자산</h1>
     <div class="header-actions">
       <button onclick="manualRefreshPrices()" aria-label="새로고침" id="refresh-btn"><i class="ti ti-refresh"></i></button>
-      <button onclick="openTossSyncModal()" aria-label="토스증권 동기화"><i class="ti ti-building-bank"></i></button>
-      <button onclick="openMarketAlertModal()" aria-label="환율·금 목표가 알림"><i class="ti ti-bell"></i></button>
-      <button onclick="openAssetCoachSettings()" aria-label="AI 자산 코치 설정"><i class="ti ti-target"></i></button>
       <button onclick="openAssetAddModal()" aria-label="추가"><i class="ti ti-plus"></i></button>
     </div>
   `;
@@ -25106,7 +24668,7 @@ function renderAsset() {
   // 자산 변화 추이 (월별 스냅샷) — 그 바로 밑에 부채·순자산을 둔다.
   // 추이는 '얼마나 늘었나', 순자산은 '그중 진짜 내 몫은 얼마인가'라 붙어 있어야 읽힌다.
   html += renderAssetTrendCard();
-  html += renderNetWorthCard();
+  if (debtList().length) html += renderNetWorthCard();
 
   // 자산 비중 도넛 차트
   if (total > 0) {
@@ -25186,7 +24748,6 @@ function renderAsset() {
     { id:'analysis', label:'분석' },
     ...(settings.ipoHidden ? [] : [{ id:'ipo', label:'공모주' }]), // 공모주 (숨기기 가능)
     { id:'market',   label:'시장' },
-    { id:'youtube',  label:'유튜브' },
   ];
   // 인덱스 스티커형 탭 — 탭마다 고유 색을 줘서 지금 어디인지 한눈에 보이게.
   // 위쪽 모서리만 크게 둥글려 색인 탭(인덱스지) 느낌을 낸다.
@@ -25233,9 +24794,7 @@ function renderAsset() {
             <button onclick="toggleAssetEditMode()" style="border:none; background:var(--bg-secondary); color:var(--text-secondary); padding:5px 12px; border-radius:999px; font-size:11px; font-weight:600; cursor:pointer; font-family:inherit;">완료</button>
           ` : `
             <button onclick="toggleAssetEditMode()" style="border:none; background:var(--bg-secondary); color:var(--text-secondary); padding:5px 10px; border-radius:999px; font-size:11px; cursor:pointer; font-family:inherit;">✏️ 편집</button>
-            <button onclick="manualRefreshAssetPrices()" style="border:none; background:var(--bg-secondary); color:var(--text-secondary); padding:5px 10px; border-radius:999px; font-size:11px; cursor:pointer; font-family:inherit;" title="시세 갱신">🔄 시세</button>
             <button onclick="startAssetRefreshCapture()" style="border:none; background:rgba(107,91,150,0.12); color:#6B5B96; padding:5px 10px; border-radius:999px; font-size:11px; font-weight:700; cursor:pointer; font-family:inherit;" title="증권 앱 잔고 캡처를 골라 한 번에 갱신">📸 캡처 갱신</button>
-            <button onclick="openAssetAddModal()" style="border:none; background:var(--bg-info); color:var(--text-info); padding:5px 12px; border-radius:999px; font-size:11px; font-weight:600; cursor:pointer; font-family:inherit;">+ 추가</button>
           `}
         </div>
       </div>`;
@@ -25406,8 +24965,6 @@ function renderAsset() {
     if (window._analysisSubview === 'macro') setTimeout(() => renderMacroScenario(), 40);
   } else if (assetTab === 'market') {
     html += renderAssetMarket(total, byType);
-  } else if (assetTab === 'youtube') {
-    html += renderAssetYoutube();
   }
 
   screen.innerHTML = html;
@@ -25440,11 +24997,6 @@ function renderAsset() {
         if (assetTab === 'holdings' && currentTab === 'asset') renderAsset();   // 그 사이 다른 탭으로 갔으면 덮어쓰지 않는다
       });
     }
-  }
-
-  // 유튜브 탭이면 영상 자동 로드
-  if (assetTab === 'youtube') {
-    setTimeout(() => loadVideosInto('yt-results', currentAssetYtQuery, 10, currentAssetYtOrder), 50);
   }
 }
 
@@ -26175,12 +25727,6 @@ function openExt(url) {
   window.open(safe, '_blank', 'noopener,noreferrer');
 }
 
-function openYoutubeSearch(q) {
-  openExt(`https://www.youtube.com/results?search_query=${encodeURIComponent(q)}`);
-}
-function openYoutubeChannel(name) {
-  openExt(`https://www.youtube.com/results?search_query=${encodeURIComponent(name)}&sp=EgIQAg%253D%253D`);
-}
 function openNews(q) {
   openExt(`https://search.naver.com/search.naver?where=news&query=${encodeURIComponent(q)}`);
 }
@@ -27174,59 +26720,6 @@ async function fetchStockFundamentals(symbol) {
   return (c ? c.data : null); // 다 실패하면 오래된 캐시라도
 }
 
-function fundamentalComment(d) {
-  if (!d) return '';
-  const parts = [];
-  const eps = Number(d.eps), pe = Number(d.pe ?? d.forwardPE);
-  const roeRaw = Number(d.roe), roePct = roeRaw > 1 ? roeRaw : roeRaw * 100;
-  if (Number.isFinite(eps)) parts.push(eps > 0 ? '이익을 내는 기업이에요.' : 'EPS가 마이너스라 이익 체력은 약한 편이에요.');
-  if (Number.isFinite(pe) && pe > 0) {
-    if (pe < 15) parts.push('PER은 낮은 편이라 가격 부담이 상대적으로 작아 보여요.');
-    else if (pe < 30) parts.push('PER은 중간 정도로, 성장성과 함께 봐야 해요.');
-    else parts.push('PER이 높은 편이라 기대가 이미 반영됐을 수 있어요.');
-  }
-  if (Number.isFinite(roePct)) {
-    if (roePct >= 20) parts.push('ROE가 높아 자본 효율이 좋아요.');
-    else if (roePct >= 10) parts.push('ROE는 양호한 편이에요.');
-    else if (roePct >= 5) parts.push('ROE는 보통 수준이에요.');
-    else parts.push('ROE가 낮아 수익성은 아쉬운 편이에요.');
-  }
-  return parts.join(' ');
-}
-
-function renderStockDiagnosisCard(d) {
-  if (!d) {
-    return `<div style="padding:14px; background:var(--bg-secondary); border-radius:12px; font-size:11px; color:var(--text-tertiary); line-height:1.6;">📊 종목 진단 데이터를 불러오지 못했어요. (해외 종목만 지원 · 잠시 후 다시 시도)</div>`;
-  }
-  const pe = d.pe ?? d.forwardPE;
-  const roeRaw = Number(d.roe);
-  const roePct = Number.isFinite(roeRaw) ? (roeRaw > 1 ? roeRaw : roeRaw * 100) : null;
-  const cell = (label, val) => `<div style="flex:1; text-align:center; padding:8px 4px; background:var(--bg-secondary); border-radius:8px;"><div style="font-size:10px; color:var(--text-tertiary);">${label}</div><div style="font-size:14px; font-weight:800; margin-top:2px;">${val}</div></div>`;
-  return `
-    <div style="padding:14px; background:var(--bg-secondary); border-radius:12px; margin-top:12px;">
-      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
-        <span style="font-size:12px; font-weight:700;">📊 종목 진단</span>
-        <span style="font-size:11px; color:var(--text-tertiary);">${escapeHTML(d.symbol)}</span>
-      </div>
-      <div style="display:flex; gap:6px;">
-        ${cell('EPS', d.eps != null ? d.eps.toFixed(2) : '-')}
-        ${cell('PER', pe != null ? pe.toFixed(1) + '배' : '-')}
-        ${cell('ROE', roePct != null ? roePct.toFixed(1) + '%' : '-')}
-      </div>
-      ${d.forwardPE != null ? `<div style="font-size:11px; color:var(--text-tertiary); margin-top:6px;">예상 PER ${d.forwardPE.toFixed(1)}배${d.forwardEps != null ? ` · 예상 EPS ${d.forwardEps.toFixed(2)}` : ''}</div>` : ''}
-      <div style="font-size:11px; color:var(--text-secondary); line-height:1.55; margin-top:8px;">${escapeHTML(fundamentalComment(d))}</div>
-      <div style="font-size:10px; color:var(--text-tertiary); margin-top:8px;">출처: Yahoo Finance (비공식) · 참고용, 투자 전 확인 필요</div>
-    </div>`;
-}
-
-async function loadStockDiagnosis(symbol) {
-  const box = document.getElementById('stock-diagnosis-box');
-  if (!box || !symbol) return;
-  box.innerHTML = `<div style="padding:14px; background:var(--bg-secondary); border-radius:12px; display:flex; align-items:center; gap:10px;"><div class="spinner" style="width:16px; height:16px;"></div><span style="font-size:11px; color:var(--text-secondary);">EPS · PER · ROE 불러오는 중...</span></div>`;
-  const data = await fetchStockFundamentals(symbol);
-  box.innerHTML = renderStockDiagnosisCard(data);
-}
-
 // ====== 📊 시장 국면 분석기 (FRED 기반, Worker 경유) ======
 // 4분면: 성장(고/저) × 물가(고/저). 참고용 — 투자 조언 아님.
 // 4분면 매트릭스 그리드 (책 그림처럼). currentKey = 현재 국면.
@@ -27853,15 +27346,6 @@ function getHistAvgPriceOn(ticker, dateStr) {
     if (pick(key) != null) return pick(key);
   }
   return null;
-}
-
-// 🔧 자동매수 전용 — '정확히 그 날짜'의 데이터만 반환 (역추적 안 함)
-//    수요일 매수일인데 야후에 아직 수요일 데이터가 없으면 null 반환 → 회차 보류
-function getHistAvgPriceExact(ticker, dateStr) {
-  const cached = ticker ? histPriceCache[ticker] : null;
-  const ohlc = cached?.ohlc;
-  if (!ohlc || !ohlc[dateStr]) return null;
-  return ohlc[dateStr].avg != null ? ohlc[dateStr].avg : null;
 }
 
 // 🔧 자동매수 주수 추정용 — 그 날짜의 '체결 추정가'를 반환.
@@ -31419,84 +30903,6 @@ function refreshNews() {
 let currentAssetYtQuery = ''; // 사용자가 직접 검색 또는 채널 선택
 let currentAssetYtOrder = 'relevance'; // 정렬 (relevance/date/viewCount)
 
-function renderAssetYoutube() {
-  const channels = userChannels.asset;
-
-  let html = `
-    <div style="display:flex; gap:6px; margin-bottom:12px;">
-      <input type="text" id="yt-search" placeholder="유튜브에서 검색" value="${escapeAttr(currentAssetYtQuery)}" style="flex:1; padding:11px 12px; border:0.5px solid var(--border-tertiary); border-radius:var(--radius-md); font-size:13px; background:var(--bg-primary); color:var(--text-primary); font-family:inherit; -webkit-appearance:none;" onkeypress="if(event.key==='Enter') ytSearchFromInput()" />
-      <button onclick="ytSearchFromInput()" style="padding:11px 16px; border:none; border-radius:var(--radius-md); background:var(--text-danger); color:white; font-size:13px; font-weight:500; cursor:pointer; font-family:inherit;">
-        <i class="ti ti-search" style="font-size:14px;"></i>
-      </button>
-    </div>
-
-    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
-      <div style="font-size:13px; font-weight:600;">내 경제 채널 ${channels.length}개</div>
-      <button onclick="openAddChannelModal('asset')" style="border:none; background:var(--text-info); color:white; padding:6px 12px; border-radius:999px; font-size:11px; font-weight:500; cursor:pointer; font-family:inherit;">+ 채널 추가</button>
-    </div>
-  `;
-
-  if (channels.length === 0) {
-    html += `<div class="empty-state" style="padding:30px 20px;">
-      <i class="ti ti-brand-youtube"></i>
-      등록된 채널이 없어요<br>
-      <span style="font-size:11px; opacity:0.82;">+ 채널 추가로 등록하세요</span>
-    </div>`;
-  } else {
-    html += `<div style="display:grid; grid-template-columns: repeat(3, 1fr); gap:8px; margin-bottom:18px;">`;
-    channels.forEach(c => {
-      html += `
-        <div style="position:relative;">
-          <button onclick="setAssetYtQuery(${jsString(c.q)})" style="width:100%; display:flex; flex-direction:column; align-items:center; gap:6px; padding:12px 4px; border:0.5px solid ${currentAssetYtQuery === c.q ? 'var(--text-info)' : 'var(--border-tertiary)'}; border-radius:var(--radius-md); background:${currentAssetYtQuery === c.q ? 'var(--bg-info)' : 'white'}; cursor:pointer; font-family:inherit;">
-            <div style="width:48px; height:48px; border-radius:50%; background:${currentAssetYtQuery === c.q ? 'var(--text-info)' : 'var(--bg-secondary)'}; display:flex; align-items:center; justify-content:center; font-size:16px; font-weight:600; color:${currentAssetYtQuery === c.q ? 'white' : 'var(--text-secondary)'};">
-              ${escapeHTML((c.name || "?")[0])}
-            </div>
-            <span style="font-size:11px; color:var(--text-primary); text-align:center; line-height:1.3; word-break:break-all;">${escapeHTML(c.name)}</span>
-          </button>
-          <button onclick="deleteChannel('asset', ${c.id})" style="position:absolute; top:-4px; right:-4px; width:20px; height:20px; border-radius:50%; background:var(--text-danger); color:white; border:2px solid white; cursor:pointer; display:flex; align-items:center; justify-content:center; font-family:inherit; padding:0;" aria-label="삭제">
-            <i class="ti ti-x" style="font-size:11px;"></i>
-          </button>
-        </div>
-      `;
-    });
-    html += `</div>`;
-  }
-
-  html += `
-    <div style="display:flex; justify-content:space-between; align-items:center; margin: 16px 0 8px;">
-      <div style="font-size:13px; font-weight:600;">${currentAssetYtQuery ? `"${currentAssetYtQuery}" 검색 결과` : '검색 결과'}</div>
-    </div>
-    ${currentAssetYtQuery ? `
-    <div style="display:flex; gap:6px; margin-bottom:10px; overflow-x:auto;">
-      <button onclick="setAssetYtOrder('relevance')" style="padding:6px 12px; border:0.5px solid ${currentAssetYtOrder === 'relevance' ? 'var(--text-info)' : 'var(--border-tertiary)'}; border-radius:999px; background:${currentAssetYtOrder === 'relevance' ? 'var(--bg-info)' : 'white'}; color:${currentAssetYtOrder === 'relevance' ? 'var(--text-info)' : 'var(--text-secondary)'}; font-size:11px; cursor:pointer; font-family:inherit; white-space:nowrap;">⚡ 관련성순</button>
-      <button onclick="setAssetYtOrder('date')" style="padding:6px 12px; border:0.5px solid ${currentAssetYtOrder === 'date' ? 'var(--text-info)' : 'var(--border-tertiary)'}; border-radius:999px; background:${currentAssetYtOrder === 'date' ? 'var(--bg-info)' : 'white'}; color:${currentAssetYtOrder === 'date' ? 'var(--text-info)' : 'var(--text-secondary)'}; font-size:11px; cursor:pointer; font-family:inherit; white-space:nowrap;">🆕 최신순</button>
-      <button onclick="setAssetYtOrder('viewCount')" style="padding:6px 12px; border:0.5px solid ${currentAssetYtOrder === 'viewCount' ? 'var(--text-info)' : 'var(--border-tertiary)'}; border-radius:999px; background:${currentAssetYtOrder === 'viewCount' ? 'var(--bg-info)' : 'white'}; color:${currentAssetYtOrder === 'viewCount' ? 'var(--text-info)' : 'var(--text-secondary)'}; font-size:11px; cursor:pointer; font-family:inherit; white-space:nowrap;">🔥 조회수순</button>
-    </div>` : ''}
-    <div id="yt-results">
-      ${currentAssetYtQuery ? videoSkeleton(3) : ''}
-    </div>
-  `;
-
-  return html;
-}
-
-function setAssetYtOrder(order) {
-  currentAssetYtOrder = order;
-  renderAsset();
-}
-
-function setAssetYtQuery(q) {
-  currentAssetYtQuery = q;
-  renderAsset();
-}
-
-function ytSearchFromInput() {
-  const q = document.getElementById('yt-search').value.trim();
-  if (!q) { showToast('검색어를 입력해주세요'); return; }
-  currentAssetYtQuery = q;
-  renderAsset();
-}
-
 // ====== 채널 추가/삭제 ======
 function openAddChannelModal(type) {
   const title = type === 'asset' ? '경제 채널 추가' : '운동 채널 추가';
@@ -32410,51 +31816,6 @@ function getAllocationBuckets() {
     b[classifyAssetBucket(a)] += assetKrwValue(a);
   });
   return b;
-}
-
-// 🔧 상세 자산군 분류 — 자산배분 탭 '현재 구성'을 잘게 쪼개 보여주기 위한 라벨
-// classifyAssetBucket(5버킷)보다 세분화: 주식/ETF/펀드/채권/금/현금을 각각 구분
-function detailAssetGroup(a) {
-  const type = a.type || '';
-  const name = (a.name || '').toLowerCase();
-  const bucket = classifyAssetBucket(a); // 미국/국내 판별은 기존 로직 재사용
-
-  if (type === '채권') return { key: 'bondDirect', label: '채권 (직접)', color: '#9B7BC9' };
-  if (type === '금') return { key: 'gold', label: '금', color: '#E2A04A' };
-  if (type === '달러') return { key: 'dollar', label: '달러/외화', color: '#6BB6C9' };
-  if (type === '예적금') return { key: 'savings', label: '예적금', color: '#7BC97B' };
-  if (type === '청약') return { key: 'subscription', label: '청약', color: '#5BA85B' };
-  if (type === '현금') return { key: 'cash', label: '현금', color: '#A0D8A0' };
-  if (type === '퇴직금') return { key: 'retirement', label: '퇴직금', color: '#5C7A99' };
-  if (type === '부동산') return { key: 'realestate', label: '부동산', color: '#C99B7B' };
-
-  // 주식/ETF/펀드 — bucket으로 채권형·금형 먼저 거르고, 나머지는 타입+지역
-  if (bucket === 'bonds') return { key: 'bondFund', label: '채권형 ETF·펀드', color: '#9B7BC9' };
-  if (bucket === 'gold') return { key: 'goldFund', label: '금 ETF·펀드', color: '#E2A04A' };
-
-  const isUs = bucket === 'stockUs';
-  if (type === 'ETF') return isUs
-    ? { key: 'etfUs', label: '미국 ETF', color: '#5D7CE0' }
-    : { key: 'etfKr', label: '국내 ETF', color: '#4A90E2' };
-  if (type === '펀드') return isUs
-    ? { key: 'fundUs', label: '해외 펀드', color: '#7B8FE0' }
-    : { key: 'fundKr', label: '국내 펀드', color: '#6BA0E2' };
-  // 개별 주식
-  return isUs
-    ? { key: 'stockUs', label: '미국 주식', color: '#5D7CE0' }
-    : { key: 'stockKr', label: '국내 주식', color: '#4A90E2' };
-}
-
-// 현재 자산을 상세 자산군별 합계로
-function getDetailGroups() {
-  const map = {};
-  (assets || []).forEach(a => {
-    const g = detailAssetGroup(a);
-    if (!map[g.key]) map[g.key] = { ...g, value: 0, count: 0 };
-    map[g.key].value += assetKrwValue(a);
-    map[g.key].count += 1;
-  });
-  return Object.values(map).sort((x, y) => y.value - x.value);
 }
 
 // ★ 자산 플랜 탭
@@ -34194,17 +33555,8 @@ function openSettingsModal() {
       <details id="set-grp-tools" style="margin:10px 0 8px; border:0.5px solid var(--border-tertiary); border-radius:var(--radius-md); background:var(--bg-secondary);">
         <summary style="list-style:none; cursor:pointer; padding:13px 14px; display:flex; align-items:center; gap:10px;"><span style="flex:1;"><span style="font-size:13px; font-weight:700;">🧰 자산·가계부 도구</span><br><span style="font-size:11px; color:var(--text-tertiary);">토스 잔고 맞추기 · 빠진 투자 지출 찾기</span></span><i class="ti ti-chevron-down" style="color:var(--text-tertiary);"></i></summary>
         <div style="padding:0 10px 4px;">
-      <!-- 🟦 토스증권 동기화 -->
-      <button onclick="closeModal(); openTossSyncModal();" style="width:100%; padding:14px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); border-radius:var(--radius-md); cursor:pointer; font-family:inherit; text-align:left; margin-bottom:10px;">
-        <div style="display:flex; align-items:center; gap:10px;">
-          <span style="font-size:20px;">🟦</span>
-          <div style="flex:1;">
-            <div style="font-size:13px; font-weight:600;">토스증권 기준으로 동기화</div>
-            <div style="font-size:11px; color:var(--text-tertiary); margin-top:1px;">토스 실제 잔고로 수량·평단 맞추기 (조회 전용)</div>
-          </div>
-          <i class="ti ti-refresh" style="color:var(--text-tertiary);"></i>
-        </div>
-      </button>
+      ${[['🎯', '투자 성향·목표 비중', 'openAssetCoachSettings()'], ['💳', '대출·카드값', 'openDebtModal()'], ['🍚', '분류별 예산', 'openCatBudgetModal()'], ['📊', '인바디 기록', 'openInbodyModal()'], ['🟦', '토스증권 연동', 'openTossSyncModal()']].map(([e, t, fn]) => `
+      <button onclick="closeModal(); setTimeout(() => ${fn}, 150);" style="width:100%; padding:12px 14px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); border-radius:var(--radius-md); cursor:pointer; font-family:inherit; text-align:left; margin-bottom:7px; font-size:13px; font-weight:600; color:var(--text-primary);">${e} &nbsp;${t}</button>`).join('')}
       ${settings.ipoHidden ? `
       <!-- 🔍 가계부 누락 점검 -->
       <button onclick="closeModal(); setTimeout(()=>openReconcileModal(12), 150);" style="width:100%; padding:14px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); border-radius:var(--radius-md); cursor:pointer; font-family:inherit; text-align:left; margin-bottom:10px;">
