@@ -40,7 +40,7 @@
 // CORS 헤더를 만들 때 쓰려고 이번 요청의 env 를 잠깐 들고 있는다.
 // ALLOWED_ORIGIN 은 배포마다 고정된 값이라, 요청이 겹쳐도 결과가 달라지지 않는다.
 // 배포가 실제로 반영됐는지 주소창에서 확인하려고 둔다. 코드를 고칠 때마다 올린다.
-const WORKER_VERSION = '2026-12-25.12';
+const WORKER_VERSION = '2026-12-25.13';
 const ROUTE_LIST = ['/push/subscribe', '/push/unsubscribe', '/push/test', '/push/send',
   '/push/plan', '/push/status', '/relay/workout', '/relay/expense', '/relay/ping', '/widget', '/version', '/keys/status', '/keys/issue', '/keys/revoke', '/account/delete', '/widget/todo', '/holidays', '/backup/now', '/backup/list', '/backup/get', '/backup/restore', '/backup/status'];
 
@@ -1203,6 +1203,30 @@ async function sameSecret(a, b) {
   return d === 0 && !!a;
 }
 
+// 🔄 위젯 내용을 저장소의 지금 자료로 바꾼다 (비서 서버가 앱과 같은 코드로 계산).
+//   못 받거나 5초를 넘기면 앱이 마지막으로 보낸 것을 그대로 쓴다. 자산 시세만 못 받았으면 자산만 앱 값.
+async function livePlan(env, uid, key, plan, date) {
+  if (!env.MCP) return plan;
+  try {
+    const ask = env.MCP.fetch('https://mcp/widget/live', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ uid, key }) })
+      .then((r) => (r.ok ? r.json() : null)).catch(() => null);
+    const d = await Promise.race([ask, new Promise((r) => setTimeout(() => r(null), 5000))]);
+    const w = d && cleanWidgetData(d.widget);
+    if (!w || w.date !== date) return plan;
+    const app = (plan.widgetDays || []).find((x) => x && x.date === date) || plan.widget || {}, old = app.asset || (plan.widget && plan.widget.asset) || null;
+    const total = Number(d.asset && d.asset.total);
+    let asset = old;
+    if (total > 0 && Array.isArray(d.asset.mix) && old) {
+      const net = total - (Number(old.debt) || 0);   // 부채와 지난달 기준은 앱이 보낸 것을 쓴다
+      asset = cleanWidgetData({ asset: { ...old, total, net, diff: old.diff == null ? null : old.diff + (net - old.net),
+        hist: (old.hist || []).length ? old.hist.slice(0, -1).concat(net) : [net], mix: d.asset.mix } }).asset;
+    }
+    return { ...plan, widgetDays: [], widget: { ...w, far: (plan.widget && plan.widget.far) || {}, asset }, live: true,
+      agenda: d.agenda && typeof d.agenda === 'object' ? d.agenda : plan.agenda,
+      pendingOps: (plan.pendingOps || []).filter((o) => o && Number(o.at) > (Number(d.drained) || 0)) };   // 앱이 이미 넣은 것은 두 번 보이지 않게
+  } catch (e) { return plan; }
+}
+
 // 📱 홈 화면·잠금화면 위젯이 읽는 곳 (Scriptable 앱의 스크립트가 부른다).
 //   앱이 올려둔 '오늘 정리' 와 시간 일정을 짧게 내준다.
 //   웹 앱은 iOS 위젯을 직접 못 만들어서, 위젯 앱이 이 주소를 읽어 그린다.
@@ -1221,6 +1245,8 @@ async function handleWidget(env, url) {
   if (!plan.widgetKey || !(await sameSecret(plan.widgetKey, key))) return json({ error: '열쇠가 맞지 않아요. 앱에서 위젯 스크립트를 다시 복사해주세요' }, 403);
 
   const now = kstNow();
+  const [live, hol] = await Promise.all([livePlan(env, uid, key, plan, now.date), getHolidays(env)]);
+  plan = live;
   const forToday = (plan.days || []).find(d => d && d.builtFor === now.date);
   const body = forToday ? forToday.body
     : (String(plan.builtFor || '') === now.date ? plan.body : '');
@@ -1231,7 +1257,7 @@ async function handleWidget(env, url) {
   const today = ((plan.agenda || {})[now.date] || []).filter(a => a && a.at && a.title);
   const upcoming = today.filter(a => String(a.at) >= hhmm).sort((a, b) => String(a.at).localeCompare(String(b.at)));
 
-  const saved = Number(plan.savedAt) || 0;
+  const saved = plan.live ? Date.now() : Number(plan.savedAt) || 0;   // 지금 자료로 만들었으면 '지금'
   const t = new Date(saved + 9 * 60 * 60 * 1000);
   const updated = saved ? `${t.getUTCMonth() + 1}/${t.getUTCDate()} ${String(t.getUTCHours()).padStart(2, '0')}:${String(t.getUTCMinutes()).padStart(2, '0')}` : '';
 
@@ -1243,7 +1269,7 @@ async function handleWidget(env, url) {
     agenda: today.slice(0, 8),
     updated,
     ...widgetView(plan, now.date),
-    hol: await getHolidays(env),
+    hol,
   });
 }
 
@@ -1461,7 +1487,8 @@ async function handleWidgetTodo(request, env, url) {
 
   plan.pendingOps = (plan.pendingOps || []).filter(o => !(o.id === id && o.op !== 'add')).concat([{ op, id, date, text, time, at, emoji, endDate }]).slice(-60);
   await env.PUSH_KV.put(planKey(uid), JSON.stringify(plan));
-  return json({ ok: true, id, date, ...widgetView(plan, today) });
+  const { asset, ...view } = widgetView(await livePlan(env, uid, key, plan, today), today);   // 자산은 빼고 준다 — 시세를 못 받았을 때 위젯의 금액을 옛 것으로 덮지 않게
+  return json({ ok: true, id, date, ...view });
 }
 
 async function handlePlan(request, env) {

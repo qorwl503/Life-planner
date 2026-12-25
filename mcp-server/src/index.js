@@ -16,13 +16,15 @@ import { OAuthProvider, AuthorizationError, CimdFetchError } from '@cloudflare/w
 import DASHBOARD_HTML from './dashboard.html';
 import { readPay, findSamePay, guessCat } from './pay.js';
 import { cleanPayload, planSync, syncedAsset, putState, getState, pairDevice, unpairDevice, isPaired, deviceUid, overlay } from './broker.js';
+import { widgetAsset } from './widget-asset.js';
+import { widgetCore } from './widget-core.js';
 import { liveValues, usdKrw } from './quotes.js';
 import { readTrade, matchAsset, applyTrade } from './trade.js';
 import { learnAutoBuy } from './autobuy.js';
 import { todoSport, sportsOf, todoToFinish, dayAfterTodo } from './workout-link.js';
 import { step, SIGNAL_SPORTS, already, kstDate, sessionsOf, isUnknown, fillKind, planAdd } from './workout-signal.js';
 
-const VERSION = '2026-12-25.12';
+const VERSION = '2026-12-25.13';
 const enc = (s) => new TextEncoder().encode(s);
 const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';');
 
@@ -1557,6 +1559,24 @@ async function payUid(env, tok, purpose = 'expense') {
   try { rec = JSON.parse((await env.PUSH_KV.get('rt:' + h)) || 'null'); } catch (e) {}
   return rec && rec.uid && rec.purpose === purpose ? String(rec.uid) : '';
 }
+// 📱 위젯에 줄 지금 내용 (할 일·달력·운동·지출·목표는 앱과 같은 계산, 자산은 지금 시세). 앱을 안 열어도 비서가 바꾼 것이 바로 보인다.
+//   알림 서버가 부르지만 주소는 누구나 칠 수 있으므로 위젯 열쇠를 여기서도 확인한다
+async function handleWidgetLive(request, env) {
+  if (request.method !== 'POST' || request.headers.get('Origin')) return json({ error: 'not allowed' }, 405);
+  const p = await request.json().catch(() => null), uid = String((p && p.uid) || ''), key = String((p && p.key) || '');
+  if (!allowedUids(env).includes(uid) || !key || !env.PUSH_KV) return json({ error: '허용되지 않은 계정' }, 401);
+  if (!rateOk('wa|' + uid)) return json({ error: '너무 자주 보냄' }, 429);
+  const plan = JSON.parse((await env.PUSH_KV.get('plan:' + uid)) || 'null');
+  const h = async (s) => b64url(new Uint8Array(await crypto.subtle.digest('SHA-256', enc(s))));
+  if (!plan || !plan.widgetKey || (await h(String(plan.widgetKey))) !== (await h(key))) return json({ error: '열쇠가 맞지 않음' }, 401);
+  const token = await userIdToken(env, uid, 'assistant');
+  await assertEnabled(env, token, uid);
+  const [doc, asset] = await Promise.all([
+    fsGet(env, token, uid, ['todos', 'budget', 'workoutLog', 'settings']),
+    assetTool(env, { token, uid }, 'get_assets', {}).then((r) => widgetAsset(r, DEPOSIT_TYPES)).catch(() => null)]);
+  return json({ ...widgetCore(doc.data, Date.now()), asset, drained: Number(doc.data.settings && doc.data.settings.todoInboxDrainedAt) || 0 });
+}
+
 // 📈 체결 알림 → 자산의 매수 기록. 증권사에 주문을 보내는 일은 없다
 async function recordTrade(env, uid, tr) {
   if (tr.sell) return { state: 'sell' };
@@ -1673,6 +1693,9 @@ const AuthUi = {
     }
     if (url.pathname === '/pay/ingest') {
       try { return await handlePay(request, env); } catch (e) { return json({ handled: false, reason: str((e && e.message) || '저장 실패', 120) }, 503); }
+    }
+    if (url.pathname === '/widget/live') {
+      try { return await handleWidgetLive(request, env); } catch (e) { return json({ error: '계산 실패' }, 503); }
     }
     if (url.pathname === '/workout/signal') {
       try { return await handleWorkoutSignal(request, env); } catch (e) { return json({ error: '저장 실패' }, 503); }
