@@ -58,3 +58,8 @@ test('분류', () => {
   const m = { 스타벅스강남점: '카페·간식', 쿠팡이츠: '배달', 쿠팡: '쇼핑·의류', 이마트24: '식비', 이마트성수: '마트·생필품', '모르는 곳': '기타', 'CU 역삼': '식비', 롯데하이마트: '쇼핑·의류', 'STARBUCKS KOREA': '카페·간식', 'OLIVE YOUNG': '마트·생필품' };
   for (const [k, v] of Object.entries(m)) assert.equal(guessCat(k), v, k);
 });
+
+test('인증번호·할인 광고 문자는 지출로 적지 않는다', () => {
+  for (const text of ['인증번호 [482910] 결제 35,000원 타인에게 알려주지 마세요', '(이벤트) 지금 결제하면 10,000원 할인 쿠폰 사용하세요', '[Web발신] 결제 시 5,000원 할인'])
+    assert.ok(readPay({ via: 'sms', text }).skip, text);
+});
