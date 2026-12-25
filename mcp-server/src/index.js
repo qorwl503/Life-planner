@@ -16,6 +16,7 @@ import { OAuthProvider, AuthorizationError, CimdFetchError } from '@cloudflare/w
 import DASHBOARD_HTML from './dashboard.html';
 import { readPay, findSamePay, guessCat } from './pay.js';
 import { cleanPayload, planSync, syncedAsset, putState, getState, pairDevice, unpairDevice, isPaired, deviceUid, overlay } from './broker.js';
+import { liveValues } from './quotes.js';
 
 const VERSION = '2026-12-25.3';
 const enc = (s) => new TextEncoder().encode(s);
@@ -426,21 +427,12 @@ const ASSET_TYPES = ['국내주식', '미국주식', '국내ETF', '해외ETF', '
 const INVEST_CATS = ['투자', '저축', '주식', '국내주식', '미국주식', 'ETF', '국내ETF', '해외ETF', '펀드', '채권', '금', '달러', '예적금', '청약', '현금', '부동산'];
 const isStock = (t) => STOCK_TYPES.includes(t);
 const hasLots = (x) => Array.isArray(x.lots) && x.lots.length > 0;
-// 앱이 시세로 계산해 남긴 금액(settings.assetLive). 7일이 넘으면 쓰지 않는다. 그 뒤 수량이 바뀌었으면 비율대로
-function liveValue(x, live) {
-  const l = live && live.v && live.v[String(x.id)];
-  if (!l || !(Number(l.krw) > 0) || !(Date.now() - Number(live.at) < 7 * 86400000)) return 0;
-  const was = Number(l.qty) || 0, now = Number(x.qty) || 0;
-  return was > 0 && now !== was ? Number(l.krw) * now / was : Number(l.krw);
-}
 const kstWhen = (at) => { const t = new Date(Number(at) + 9 * 3600e3).toISOString(); return t.slice(5, 10).replace('-', '/') + ' ' + t.slice(11, 16); };
-function assetBrief(x, live) {
+function assetBrief(x) {
   const dep = DEPOSIT_TYPES.includes(x.type), stk = isStock(x.type);
   const qty = Number(x.qty) || (stk ? 0 : 1), price = Number(x.price) || 0;
   let value = 0, src = '';
-  const lv = dep ? 0 : liveValue(x, live);
   if (dep) { value = qty * price; src = '잔액'; }
-  else if (lv > 0) { value = lv; src = '앱 시세 ' + kstWhen(live.at); }
   else if (x.brokerSnapshot && Number(x.brokerSnapshot.krwValue) > 0) { value = Number(x.brokerSnapshot.krwValue); src = '증권사 동기화 값'; }
   else if (x.ocrSnapshot && Number(x.ocrSnapshot.evalAmount) > 0) { value = Number(x.ocrSnapshot.evalAmount); src = '캡처 평가금액'; }
   else if (Number(x.evalAmount) > 0) { value = Number(x.evalAmount); src = '평가금액'; }
@@ -462,18 +454,28 @@ function numIn(v, lo, hi) { const n = Number(v); return Number.isFinite(n) && n 
 async function assetTool(env, ctx, name, a) {
   const { token, uid } = ctx;
   if (name === 'get_assets') {
-    const { data } = await fsGet(env, token, uid, ['assets', fpath('settings', 'assetSnapshots'), fpath('settings', 'assetLive'), fpath('settings', 'debts')]);
-    const live = (data.settings && data.settings.assetLive) || null;
-    const list = overlay((Array.isArray(data.assets) ? data.assets : []).filter((x) => x && x.id != null).map((x) => assetBrief(x, live)), data.assets, await getState(env, uid));
+    const { data } = await fsGet(env, token, uid, ['assets', fpath('settings', 'assetSnapshots')]);
+    const list = overlay((Array.isArray(data.assets) ? data.assets : []).filter((x) => x && x.id != null).map((x) => assetBrief(x)), data.assets, await getState(env, uid));
     const snaps = (data.settings && data.settings.assetSnapshots) || {};
     const last = Object.keys(snaps).sort().pop();
     const sn = last ? snaps[last] : null;
-    const total = list.reduce((n, x) => n + (x.recorded_value || 0), 0);
-    const debt = ((data.settings && data.settings.debts) || []).reduce((n, d) => n + (Number(d && d.amt) || 0), 0);
-    const priced = list.some((x) => /^(앱 시세|토스 잔고)/.test(x.value_source || '')), old = list.filter((x) => /캡처|평가금액|시세 아님/.test(x.value_source || '')).length;
-    return { count: list.length, total_value: total, debt, net_worth: total - debt, prices_as_of: priced && live ? kstWhen(live.at) : undefined, old_value_count: old || undefined, assets: list.slice(0, 80),
+    // 앱이 계산한 종목별 금액. 잔액형(현금 등)은 스냅샷 뒤에 잔액을 고쳤으면 옛 금액이라 넣지 않는다
+    const by = (sn && sn.byAsset) || {};
+    for (const x of list) { const v = Number(by[x.id]); if (by[x.id] != null && v >= 0 && !(DEPOSIT_TYPES.includes(x.type) && v !== x.recorded_value)) x.app_value = v; }
+    // 지금 금액: 실시간 시세 → 앱이 저장한 금액 → 옛 기록 금액 순서
+    const now = await liveValues(data.assets, by).catch(() => ({}));
+    let live = 0, stale = 0;
+    for (const x of list) {
+      const dep = DEPOSIT_TYPES.includes(x.type), l = now[x.id];
+      if (dep) { x.current_value = x.recorded_value || 0; x.value_basis = '잔액'; }
+      else if (l) { x.current_value = l.value; x.value_basis = '실시간 시세'; live++; }
+      else if (x.app_value != null) { x.current_value = x.app_value; x.value_basis = '앱 저장 금액'; stale++; }
+      else { x.current_value = x.recorded_value || 0; x.value_basis = '옛 기록 금액'; stale++; }
+    }
+    const current_total = list.reduce((n, x) => n + x.current_value, 0);
+    return { current_total, prices_as_of: live ? kstWhen(Date.now()) : undefined, not_live_count: stale || undefined, count: list.length, assets: list.slice(0, 80),
       last_snapshot: sn ? { month: last, total: sn.total, debt: sn.debt, net: sn.net, by_type: sn.byType, saved: sn.date } : undefined,
-      note: '금액은 원. 총자산은 total_value 를 그대로 쓰고 수량×평단으로 다시 계산하지 말 것. 앱을 마지막으로 열었을 때(prices_as_of)의 시세 기준이며, old_value_count 는 옛 금액으로 남은 종목 수. 증권사 실제 매수·매도는 하지 않음' };
+      note: '금액은 원. 총자산은 current_total, 종목별 금액은 current_value 를 그대로 쓸 것(조회 시점 시세로 계산됨, 거래소에 따라 최대 20분 지연). 수량×평단으로 추정하지 말 것. app_value 는 앱이 마지막으로 저장한 금액, recorded_value 는 옛 기록. 증권사 실제 매수·매도는 하지 않음' };
   }
 
   if (name === 'add_asset') {
@@ -722,7 +724,7 @@ const TOOLS_READ = [
     inputSchema: { type: 'object', properties: { from: { type: 'string' }, to: { type: 'string' } } } },
   { name: 'get_sleep', description: '수면 시간 기록 조회 (기간 최대 31일, 없으면 최근 7일).',
     inputSchema: { type: 'object', properties: { from: { type: 'string' }, to: { type: 'string' } } } },
-  { name: 'get_assets', description: '자산 목록 조회 (주식·예적금·현금·부동산 등). 총자산은 total_value(앱 화면과 같은 계산)를 쓴다. 금액은 앱을 마지막으로 열었을 때의 시세 기준. 이 연결은 앱 안의 기록만 다루고, 증권사 실제 매수·매도·주문은 할 수 없다.',
+  { name: 'get_assets', description: '자산 목록 조회 (주식·예적금·현금·부동산 등). 총자산은 current_total, 종목별 현재 금액은 current_value 를 쓴다(조회할 때 시세로 계산). 이 연결은 앱 안의 기록만 다루고, 증권사 실제 매수·매도·주문은 할 수 없다.',
     inputSchema: { type: 'object', properties: {} } },
   { name: 'get_goals', description: '목표 조회. period: YYYY-MM(월), YYYY-H1/H2(반기), YYYY(연). 없으면 이번 달·반기·연도 전부.',
     inputSchema: { type: 'object', properties: { period: { type: 'string' } } } },
@@ -887,7 +889,7 @@ async function dashboardData(env, ctx, a) {
     callTool(env, ctx, 'get_month_spending', { month, include_items: true, item_limit: 200 }), callTool(env, ctx, 'get_assets', {}),
     callTool(env, ctx, 'get_workouts', rng), callTool(env, ctx, 'get_sleep', rng), callTool(env, ctx, 'get_goals', {})]);
   return { today, date, month, tab: UI_TABS.includes(a.tab) ? a.tab : 'home', at: Date.now(), stage: env.STAGE === 'prod' ? undefined : env.STAGE, week_from: weekFrom, todos,
-    money, assets: assets.assets, asset_as_of: assets.prices_as_of, asset_old: assets.old_value_count, asset_debt: assets.debt,
+    money, assets: assets.assets, asset_as_of: assets.prices_as_of, asset_old: assets.not_live_count, asset_debt: (assets.last_snapshot && assets.last_snapshot.debt) || 0,
     workouts: work.days, sleep: sleep.days, goals: goals.goals,
     lists: { todo: TODO_CATS, exp: EXP_CATS, asset: ASSET_TYPES, stock: STOCK_TYPES, alarm: Object.entries(ALARM_MIN).map(([k, v]) => [k, ALARM_LABEL[v]]) } };
 }
@@ -898,7 +900,7 @@ function dashboardResult(env, d) {
   const text = [`MyPlanner 현황 (${d.today})`,
     `· 오늘 할 일 ${T.length}개 중 ${T.filter((t) => !t.done).length}개 남음` + (T.length ? ': ' + T.slice(0, 12).map((t) => (t.done ? '✓' : '') + (t.time ? t.time + ' ' : '') + t.title).join(', ') : ''),
     `· ${d.month} 지출 ${won(d.money.net_spent)} (${d.money.count}건, 입금을 뺀 금액)` + (d.money.by_category.length ? ' — ' + d.money.by_category.slice(0, 3).map((c) => c.category + ' ' + won(c.amount)).join(', ') : ''),
-    `· 총자산 ${won(d.assets.reduce((s, x) => s + (x.recorded_value || 0), 0))} (${d.assets.length}개, ${d.asset_as_of ? '앱 시세 ' + d.asset_as_of + ' 기준' : '앱에 저장된 옛 금액'})`,
+    `· 총자산 ${won(d.assets.reduce((s, x) => s + (x.current_value || 0), 0))} (${d.assets.length}개, ${d.asset_as_of ? d.asset_as_of + ' 시세 기준' : '앱에 저장된 금액'})`,
     `· ${d.month} 운동 ${d.workouts.length}일`,
     `(화면을 지원하는 비서에는 앱 화면이 대화창에 함께 떠 있다. 그 경우 내용을 다시 나열하지 말 것. 화면이 안 보이면 위 요약을 전하고 앱 주소를 알려 줄 것: ${app})`].join('\n');
   return { content: [{ type: 'text', text }], structuredContent: d };

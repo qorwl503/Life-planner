@@ -6,7 +6,7 @@ const code = fs.readFileSync(path.join(srcDir, 'index.js'), 'utf8')
   .replace(/^import .*workers-oauth-provider';$/m, 'class OAuthProvider { constructor(){} } class AuthorizationError extends Error {} class CimdFetchError extends Error {}')
   .replace(/^import DASHBOARD_HTML.*$/m, 'const DASHBOARD_HTML = "";')
   .replace('async function userIdToken(', 'async function userIdToken() { return "T"; }\nasync function _unused(') + '\nexport { handleRpc, toFs, fromFs };\n';
-const tmp = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mpui-')), 'server.mjs'); fs.writeFileSync(tmp, code); for (const f of ['pay.js', 'broker.js']) fs.copyFileSync(path.join(srcDir, f), path.join(path.dirname(tmp), f));
+const tmp = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mpui-')), 'server.mjs'); fs.writeFileSync(tmp, code); for (const f of ['pay.js', 'broker.js', 'quotes.js']) fs.copyFileSync(path.join(srcDir, f), path.join(path.dirname(tmp), f));
 const { handleRpc, toFs, fromFs } = await import(pathToFileURL(tmp).href);
 const day = (n) => new Date(Date.now() + 9 * 3600e3 + n * 86400e3).toISOString().slice(0, 10), T = day(0), M = T.slice(0, 7);
 let deny = false, ver = 1; const changes = {};
@@ -18,7 +18,7 @@ const DB = { dataVersion: 1, todos: [
   budget: { fixed: [], expenses: Array.from({ length: 40 }, (_, i) => ({ id: 100 + i, dateKey: M + '-' + String(1 + i % Number(T.slice(8))).padStart(2, '0'), amt: 3000 + i * 1700, cat: ['식비', '카페·간식', '교통', '쇼핑·의류'][i % 4], memo: i % 3 ? '가게 ' + i : '', type: i === 5 ? 'income' : 'expense' })) },
   assets: [{ id: 11, name: '예시 현금', type: '현금', qty: 1, price: 5000000 }, { id: 12, name: '예시 미국 ETF', type: '해외ETF', ticker: 'AAA', qty: 12.5, price: 90000, priceCurrency: 'KRW', lots: [{ qty: 12.5, price: 90000 }], ocrSnapshot: { evalAmount: 1300000 } }, { id: 13, name: '예시 적금', type: '예적금', qty: 1, price: 300000, rate: 2.5 }],
   workoutLog: { [T]: { done: true, minutes: 50, sessions: [{ sport: '수영', minutes: 50, dist: 1, unit: 'km', kcal: 400 }] }, [day(-2)]: { done: true, sessions: [] } },
-  settings: { condition: { [T]: { sleep: 6.5 } }, monthlyGoals: { [M]: [{ id: 21, text: '책 3권 읽기', target: 3, cur: 1, done: false }] }, assetLive: { at: Date.now() - 6e5, total: 6700000, debt: 0, v: { 12: { krw: 1700000, qty: 12.5 } } }, assetSnapshots: { [M]: { total: 6600000, net: 6600000, debt: 0, date: T + 'T00:00:00Z' } } } };
+  settings: { condition: { [T]: { sleep: 6.5 } }, monthlyGoals: { [M]: [{ id: 21, text: '책 3권 읽기', target: 3, cur: 1, done: false }] }, assetSnapshots: { [M]: { total: 6600000, net: 6600000, debt: 0, date: T + 'T00:00:00Z' } } } };
 const seg = (p) => (p.match(/`[^`]*`|[^.]+/g) || []).map((x) => x.replace(/`/g, ''));
 const get = (o, p) => seg(p).reduce((x, k) => (x == null ? undefined : x[k]), o);
 const set = (o, p, v) => { const s = seg(p), l = s.pop(); for (const k of s) o = o[k] = o[k] || {}; if (v === undefined) delete o[l]; else o[l] = v; };

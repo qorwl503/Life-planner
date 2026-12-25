@@ -10216,21 +10216,6 @@ function lastGoodWidgetAsset() {
     return x && x.uid === ((currentUser && currentUser.uid) || '') && Date.now() - x.at < 7 * 86400000 ? x.asset : null;
   } catch (e) { return null; }
 }
-// 🤖 AI 비서가 앱과 같은 금액을 보도록, 시세로 계산한 금액을 남긴다 (비서 서버는 시세를 모른다)
-//   시세를 하나라도 못 받았으면 남기지 않는다. 10분에 한 번, 종목·수량·부채가 바뀌면 바로.
-function saveAssetLive() {
-  if (!(assets || []).length || missingPrices().length) return;
-  const v = {};
-  assets.forEach(a => { if (a && a.id != null && !DEPOSIT_TYPES.includes(a.type)) v[String(a.id)] = { krw: Math.round(assetKrwValue(a)), qty: Number(a.qty) || 0 }; });
-  const { total, debt } = netWorth();
-  const next = { at: Date.now(), total: Math.round(total), debt: Math.round(debt), v };
-  const old = settings.assetLive;
-  const shape = (x) => JSON.stringify([x.debt, Object.keys(x.v || {}).sort().map(k => [k, x.v[k].qty])]);
-  if (old && next.at - Number(old.at) < 10 * 60000 && shape(old) === shape(next)) return;
-  settings.assetLive = next;
-  saveData();
-}
-
 // 위젯에 보내기 전에 시세를 받아 둔다 (5분 안에 받았으면 그대로, 오래 걸리면 12초까지만 기다린다)
 async function readyWidgetPrices() {
   if (!settings.widgetUsed) return;
@@ -24613,22 +24598,6 @@ function renderAsset() {
   const byType = {};
   // 🔧 구버전 타입(주식/ETF)을 신버전으로 정규화해 도넛에서 같은 색 조각이 중복으로 뜨는 것 방지.
   //    티커로 국내/해외 구분 가능하면 반영, 아니면 대표 타입으로.
-  const normalizeType = (a) => {
-    const t = a.type;
-    if (t === '주식') {
-      const tk = (a.ticker || '').toUpperCase().replace(/\.(KS|KQ)$/, '').trim();
-      if (/^\d{6}$/.test(tk)) return '국내주식';
-      if (/^[A-Z]+$/.test(tk)) return '미국주식';
-      return '미국주식'; // 구분 불가 시 대표
-    }
-    if (t === 'ETF') {
-      const tk = (a.ticker || '').toUpperCase().replace(/\.(KS|KQ)$/, '').trim();
-      if (/^\d{6}$/.test(tk)) return '국내ETF';
-      if (/^[A-Z]+$/.test(tk)) return '해외ETF';
-      return '해외ETF';
-    }
-    return t;
-  };
   assets.forEach(a => {
     const t = normalizeType(a);
     byType[t] = (byType[t] || 0) + assetKrwValue(a);
@@ -25165,6 +25134,23 @@ async function loadMarketIndices() {
   container.innerHTML = h;
 }
 
+function normalizeType(a) {
+  const t = a.type;
+  if (t === '주식') {
+    const tk = (a.ticker || '').toUpperCase().replace(/\.(KS|KQ)$/, '').trim();
+    if (/^\d{6}$/.test(tk)) return '국내주식';
+    if (/^[A-Z]+$/.test(tk)) return '미국주식';
+    return '미국주식'; // 구분 불가 시 대표
+  }
+  if (t === 'ETF') {
+    const tk = (a.ticker || '').toUpperCase().replace(/\.(KS|KQ)$/, '').trim();
+    if (/^\d{6}$/.test(tk)) return '국내ETF';
+    if (/^[A-Z]+$/.test(tk)) return '해외ETF';
+    return '해외ETF';
+  }
+  return t;
+}
+
 // 자산 스냅샷 - 매달 첫 자산 페이지 방문시 저장
 function saveAssetSnapshot(total, byType) {
   if (!total || total <= 0) return;
@@ -25180,6 +25166,8 @@ function saveAssetSnapshot(total, byType) {
     debt: Math.round(debtNow),
     net: Math.round(total - debtNow),
     byType: Object.fromEntries(Object.entries(byType).map(([k,v]) => [k, Math.round(v)])),
+    // 종목별 평가금액 — AI 비서(get_assets 의 app_value)가 앱과 같은 금액을 보게 한다
+    byAsset: Object.fromEntries((assets || []).filter(a => a && a.id != null).map(a => [String(a.id), Math.round(assetKrwValue(a))])),
     count: (assets || []).length,
     date: now.toISOString(),
     savedAt: Date.now(),
@@ -25187,14 +25175,17 @@ function saveAssetSnapshot(total, byType) {
 
   // 직전 스냅샷과 거의 같으면 저장 생략 (자산 탭 왔다갔다 할 때마다 저장되는 것 방지)
   const prev = settings.assetSnapshots[key];
+  // 시세를 다 못 받은 순간의 금액(옛 캡처 값)이 제대로 계산해 둔 금액을 덮지 않게 한다. 7일 넘게 못 받으면 그냥 저장
+  if (prev && prev.byAsset && missingPrices().length && Date.now() - Number(prev.savedAt || 0) < 7 * 86400000) return;
   if (prev) {
+    const sameByAsset = JSON.stringify(Object.entries(prev.byAsset || {}).sort()) === JSON.stringify(Object.entries(next.byAsset).sort());
     const sameTotal = Math.abs(Number(prev.total || 0) - next.total) < 1000;
     const sameCount = Number(prev.count || 0) === next.count;
     const sameByType = JSON.stringify(prev.byType || {}) === JSON.stringify(next.byType || {});
     const sameDebt = Math.abs(Number(prev.debt || 0) - next.debt) < 1000;
-    if (sameTotal && sameCount && sameByType && sameDebt) return;
+    if (sameTotal && sameCount && sameByType && sameDebt && sameByAsset) return;
     // 📡 방금 다른 기기에서 받은 요약이면 10분은 그대로 둔다 — 기기마다 시세가 조금 달라 서로 끝없이 덮어쓰는 것 방지
-    if (sameCount && LIVE.at && Date.now() - LIVE.at < 10 * 60000 && Date.now() - Number(prev.savedAt || 0) < 10 * 60000) return;
+    if (prev.byAsset && sameCount && LIVE.at && Date.now() - LIVE.at < 10 * 60000 && Date.now() - Number(prev.savedAt || 0) < 10 * 60000) return;
   }
 
   settings.assetSnapshots[key] = next;
@@ -27618,7 +27609,12 @@ async function refreshAllAssetPrices() {
   });
   await Promise.all(promises);
   console.log('📈 시세 갱신 완료');
-  try { saveAssetLive(); } catch (e) { console.warn('현재 금액 저장 실패:', e); }
+  // 🤖 자산 화면을 안 열어도 AI 비서가 볼 금액을 새로 남긴다
+  try {
+    const byType = {};
+    assets.forEach(a => { const t = normalizeType(a); byType[t] = (byType[t] || 0) + assetKrwValue(a); });
+    saveAssetSnapshot(Object.values(byType).reduce((s, v) => s + v, 0), byType);
+  } catch (e) { console.warn('자산 스냅샷 저장 실패:', e); }
   try { checkPriceAlerts(); } catch (e) { console.warn('목표가 알림 확인 실패:', e); } // 🔔 목표가 도달 검사
 }
 
