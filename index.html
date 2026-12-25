@@ -22406,6 +22406,7 @@ async function openPayAutoGuide() {
   let linked = false;
   if (P) { try { linked = !!(await P.status()).linked; } catch (e) {} }
   const card = (title, sub, steps) => guideFold(title, sub, guideSteps(steps));
+  const addr = P ? '' : await ensurePayAddress();   // 앱 없이도 단축어가 바로 보낼 주소
   const btn = (label, fn, main) => `<button onclick="${fn}" style="width:100%; margin-bottom:12px; padding:12px; border:${main ? 'none' : '0.5px solid var(--border-tertiary)'}; background:${main ? 'var(--accent-tab, #6B5B96)' : 'var(--bg-primary)'}; color:${main ? '#fff' : 'var(--text-secondary)'}; border-radius:10px; font-size:12.5px; font-weight:800; cursor:pointer; font-family:inherit;">${label}</button>`;
   modal.innerHTML = `
     <div class="modal">
@@ -22450,10 +22451,26 @@ async function openPayAutoGuide() {
         <div style="margin-top:12px; font-size:11px; color:var(--text-tertiary); line-height:1.8;">
           여러 개를 켜도 같은 결제는 한 번만 적어요. 취소·외화 결제는 앱을 열 때 확인해요.
         </div>` : `
-        <div style="padding:11px 12px; background:var(--bg-info); color:var(--text-info); border-radius:10px; margin-bottom:12px; font-size:12px; line-height:1.7;">
-          ${isNativeApp() ? '<b>새 아이폰 앱</b>으로 업데이트하면' : '<b>MyPlanner 아이폰 앱</b>에서 이 화면을 열면'} 앱 알림·Apple Pay·문자를 자동으로 적을 수 있어요.
-        </div>
-        ${guideFold('앱 없이 쓰기', '단축어를 직접 만드는 방법', btn('💬 문자 연동', 'openSmsSyncGuide()', false) + btn('👆 뒷면 톡톡', 'openShotExpenseGuide()', false))}`}
+        ${addr ? `
+        <div style="font-size:12px; color:var(--text-secondary); line-height:1.7; margin-bottom:10px;">앱 설치 없이 아이폰 <b>단축어</b>만으로 돼요. 먼저 주소를 복사하고, 아래 순서대로 한 번만 만드세요.</div>
+        ${btn('📋 주소 복사', `navigator.clipboard?.writeText(${escapeHTML(JSON.stringify(addr + '&src=noti'))}).then(()=>showToast('📋 복사했어요')).catch(()=>showToast('복사 실패'))`, true)}
+        ${guideFold('📲 카드·토스 앱 알림', '알림이 오면 자동으로', guideSteps([
+          '<b>단축어</b> → <b>자동화</b> → <b>+</b> → <b>알림</b> → 카드·토스 앱 고르기',
+          '필터에 <b>메시지에 결제 포함</b> (카드사가 승인이라고 보내면 <b>승인</b>)',
+          '동작에서 <b>URL의 콘텐츠 가져오기</b>를 넣고 복사한 주소 붙여넣기',
+          '그 동작을 펼쳐 <b>방법 POST</b>, <b>본문 JSON</b> → 텍스트 추가: 키 <code>text</code>, 값 <b>단축어 입력</b>',
+          '<b>실행 전에 묻기</b> 끄기, ⓘ → 개인정보 보호 → <b>잠겨 있을 때 실행 허용</b> 켜기',
+        ]), true)}
+        ${card('🟡 카카오톡 알림', '카드사가 카톡으로 보낼 때', [
+          '위와 똑같이 하나 더 만들고 앱은 <b>카카오톡</b>으로',
+          '필터에 <b>제목에 카드사 이름 포함</b>을 꼭 넣기 (친구 대화가 서버로 안 가게)',
+        ])}
+        <div style="margin:12px 0; font-size:11px; color:var(--text-tertiary); line-height:1.8;">
+          결제만 적고 광고·송금·입금 알림은 적지 않아요. 같은 결제는 한 번만 들어가요.<br>
+          🔒 복사한 주소는 비밀번호처럼 다뤄 주세요. 남에게 보였다면 <a href="#" onclick="event.preventDefault(); issueRelayAddress('expense', openPayAutoGuide)" style="color:var(--text-info);">주소 새로 받기</a> (옛 주소는 끊겨요)
+        </div>` : `
+        <div style="padding:11px 12px; background:var(--bg-warning); color:var(--text-warning); border-radius:10px; margin-bottom:12px; font-size:12px; line-height:1.7;">서버에 연결이 안 돼서 주소를 못 만들었어요. 잠시 뒤 다시 열어 주세요.</div>`}
+        ${guideFold('다른 방법', '카드 문자 · 뒷면 톡톡', btn('💬 카드 문자', 'openSmsSyncGuide()', false) + btn('👆 뒷면 톡톡', 'openShotExpenseGuide()', false))}`}
       </div>
     </div>`;
   modal.classList.add('show');
@@ -22534,9 +22551,8 @@ async function openSmsSyncGuide() {
       </div>
 
       <div style="padding:11px 12px; background:var(--bg-warning); border-radius:10px; margin-bottom:14px; font-size:11px; color:var(--text-warning); line-height:1.7;">
-        <b>카카오톡 알림은 못 잡아요.</b> 아이폰은 단축어가 <b>문자(SMS)</b> 만 읽을 수 있고
-        카톡·앱 푸시에는 접근이 안 돼요. 카톡으로만 오는 알림은 내용을 복사해
-        가계부의 <b>📋 텍스트 붙여넣기</b>를 쓰시면 똑같이 인식합니다.
+        이 화면은 <b>문자(SMS)</b>용이에요. 카드 앱·토스·카카오톡 알림은
+        <b>가계부 → ⚡ 결제 자동 기록</b>에서 연결하세요.
       </div>
 
       <div style="font-size:12px; font-weight:700; margin:0 0 8px;">설정 (한 번만)</div>

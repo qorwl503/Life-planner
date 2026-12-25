@@ -40,7 +40,7 @@
 // CORS 헤더를 만들 때 쓰려고 이번 요청의 env 를 잠깐 들고 있는다.
 // ALLOWED_ORIGIN 은 배포마다 고정된 값이라, 요청이 겹쳐도 결과가 달라지지 않는다.
 // 배포가 실제로 반영됐는지 주소창에서 확인하려고 둔다. 코드를 고칠 때마다 올린다.
-const WORKER_VERSION = '2026-12-25.4';
+const WORKER_VERSION = '2026-12-25.5';
 const ROUTE_LIST = ['/push/subscribe', '/push/unsubscribe', '/push/test', '/push/send',
   '/push/plan', '/push/status', '/relay/workout', '/relay/expense', '/relay/ping', '/widget', '/version', '/keys/status', '/keys/issue', '/keys/revoke', '/account/delete', '/widget/todo', '/holidays', '/backup/now', '/backup/list', '/backup/get', '/backup/restore', '/backup/status'];
 
@@ -844,7 +844,7 @@ async function handleRelayExpense(request, env, url) {
   // ⚡ 결제 알림 캡처(src=shot) — 화면 글자 전체라 문자보다 길다. 앱이 결제 줄만 골라낸다.
   const src = String((url && url.searchParams.get('src')) || (parsed && typeof parsed.src === 'string' && parsed.src) || '') === 'shot' ? 'shot' : '';
   // 📲 앱 알림(src=noti) — 광고·대화가 섞여 오므로 비서 서버가 더 엄격하게 거른다
-  const noti = !!(parsed && parsed.src === 'noti');
+  const noti = !!(parsed && parsed.src === 'noti') || !!(url && url.searchParams.get('src') === 'noti');
   text = String(text || '').trim().slice(0, src ? 4000 : 2000);
   if (!text) return json({ error: src ? '화면에서 글자를 못 읽었어요' : '문자 내용이 비어 있어요' }, 400);
 
