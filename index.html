@@ -37322,7 +37322,51 @@ function smallWidget(d, mode) {
 const DOWS = ["일", "월", "화", "수", "목", "금", "토"];
 const todayLabel = () => { const n = new Date(); return (n.getMonth() + 1) + "/" + n.getDate() + " " + DOWS[n.getDay()]; };
 
+// 중간 크기 할 일 창 — 큰 위젯 아래 남는 자리에 딱 맞는다
+// 왼쪽 할 일, 오른쪽은 할 일이 넘치면 이어서, 아니면 다가오는 일정
+function mediumTodo(d) {
+  const w = newWidget(""), iw = F.w - 24, ih = F.s - 24;
+  w.setPadding(12, 12, 12, 12);
+  const list = todosOf(d), all = list || [], cnt = countOf(d), ups = d.upcoming || [], dds = (d.ddays || []).slice(0, F.w < 325 ? 1 : 2);
+  const head = w.addStack();
+  head.size = new Size(iw, 22);
+  head.centerAlignContent();
+  txt(head, "할 일", 16, T.todo.ac, true);
+  head.addSpacer(6);
+  txt(head, d.stale || (cnt.total ? cnt.done + "/" + cnt.total : todayLabel()), 12, d.stale ? soft : C.mint, true);
+  head.addSpacer();
+  dds.forEach((x) => { txt(head, x.e + " " + clip(x.t, 5) + " " + ddLabel(x), 11, ddSoon(x) ? C.red : C.pink, true); head.addSpacer(8); });
+  plusButton(head, 20);
+  w.addSpacer(6);
+  const bh = ih - 28, pitch = 20.6, room = Math.max(1, Math.floor((bh + 5) / pitch));
+  if (!list || (!all.length && !ups.length)) {
+    const t = txt(w, list ? "오늘 할 일이 없어요" : OPEN_APP, 13, soft);
+    t.lineLimit = 2;
+    w.addSpacer();
+    return w;
+  }
+  const over = all.length > room, two = over || ups.length > 0, cw = two ? Math.floor((iw - 12) / 2) : iw;
+  const body = w.addStack();
+  const L = body.addStack(); L.layoutVertically(); L.size = new Size(cw, bh);
+  if (all.length) todoRows(L, all, room, 13, 1, 5); else txt(L, "오늘 할 일이 없어요", 13, soft);
+  L.addSpacer();
+  if (!two) return w;
+  body.addSpacer(12);
+  const R = body.addStack(); R.layoutVertically(); R.size = new Size(cw, bh);
+  if (over) {
+    const rest = all.slice(room), fit = rest.length > room ? room - 1 : room;
+    todoRows(R, rest, fit, 13, 1, 5);
+    if (rest.length > fit) { R.addSpacer(5); txt(R, "외 " + (rest.length - fit) + "개 더", 11, soft, true); }
+  } else {
+    txt(R, "다가오는 일정", 11, C.purple, true);
+    upRows(R, ups.slice(0, Math.max(1, Math.floor((bh - 14) / 20))), 12, 5);
+  }
+  R.addSpacer();
+  return w;
+}
+
 function mediumWidget(d, mode) {
+  if (mode === "todo") return mediumTodo(d);
   const w = newWidget(mode === "money" || mode === "asset" ? "view=money" : "");
   const iw = F.w - 24, ih = F.s - 24;
   w.setPadding(12, 12, 12, 12);
@@ -37461,23 +37505,27 @@ function workoutMonth(parent, d, w, h) {
 
 // 한눈에 화면의 한 달 달력 (가로 전체) — 초록 동그라미 = 운동한 날, 파란 동그라미 = 오늘(운동했으면 초록 테두리), 보라 글자 = 일정
 // 칸이 작아 그림으로 그린다. 누르면 넘겨보는 달력
-function monthCard(parent, d, w, h) {
-  const now = new Date(), y = now.getFullYear(), m = now.getMonth() + 1, mk = y + "-" + pad2(m);
+// o.off = 몇 달 뒤, o.full = 위젯 전체가 달력 (바탕 없이, ＋ 버튼 있음)
+function monthCard(parent, d, w, h, o) {
+  const off = (o && o.off) || 0, full = !!(o && o.full);
+  const now = new Date(), t0 = new Date(now.getFullYear(), now.getMonth() + off, 1), y = t0.getFullYear(), m = t0.getMonth() + 1, mk = y + "-" + pad2(m);
   const arr = (d.months && d.months[mk]) || (d.mon === mk ? d.month : []) || [], days = {};
   for (const x of arr) days[x.d] = x;
-  const wo = d.workout, didToday = !!(wo && wo.done && !d.stale);
-  const k = card(parent, w, h, T.home);
-  k.setPadding(6, 7, 4, 7);
+  const wo = off ? null : d.workout, didToday = !!(wo && wo.done && !d.stale), woN = wo ? wo.mDone : arr.filter((x) => x.wo).length;
+  const k = full ? parent.addStack() : card(parent, w, h, T.home);
+  if (full) { k.layoutVertically(); k.size = new Size(w, h); }
+  k.setPadding(full ? 0 : 6, full ? 0 : 7, full ? 0 : 4, full ? 0 : 7);
   k.url = runUrl("view=month&m=" + mk);
   const evs = arr.filter((x) => x.n).length, hr = k.addStack();
   hr.centerAlignContent();
-  txt(hr, m + "월", 13, T.home.ac, true);
+  txt(hr, m + "월", full ? 15 : 13, T.home.ac, true);
   hr.addSpacer();
   if (evs) { txt(hr, "일정 " + evs + "일", 10, C.purple, true); hr.addSpacer(8); }
-  if (wo) txt(hr, "● 운동 " + wo.mDone + "일", 10, C.mint, true);
+  if (wo || woN) txt(hr, "● 운동 " + woN + "일", 10, C.mint, true);
+  if (full) { hr.addSpacer(10); plusButton(hr, 16); }
   k.addSpacer(2);
   const first = new Date(y, m - 1, 1).getDay(), dim = new Date(y, m, 0).getDate(), weeks = Math.ceil((first + dim) / 7);
-  const iw = w - 14, ih = h - 10 - 16 - 2, cw = iw / 7, rh = (ih - 11) / weeks, c = canvas(iw, ih);
+  const iw = w - (full ? 0 : 14), ih = h - (full ? 0 : 10) - (full ? 19 : 16) - 2, cw = iw / 7, rh = (ih - 11) / weeks, c = canvas(iw, ih);
   const num = new Color("#85858B"), red = new Color("#E5533F"), blue = new Color("#4F8FDC"), purple = new Color("#8D74DC");
   c.setTextAlignedCenter();
   const put = (s, col, x, cy, size, bold) => {
@@ -37486,19 +37534,19 @@ function monthCard(parent, d, w, h) {
     c.drawTextInRect(s, new Rect(x, cy - size * 0.6, cw, size * 1.3));
   };
   DOWS.forEach((x, i) => put(x, i === 0 ? red : i === 6 ? blue : num, i * cw, 5, 9, true));
-  const names = rh >= 24, s = Math.min(17, rh - (names ? 9 : 4)), most = Math.max(3, Math.floor(cw / 8.2));   // 이름을 넣을 높이가 안 되면 점만
+  const names = rh >= 21.5, s = Math.min(18, rh - (names ? 8.6 : 4)), most = Math.max(3, Math.floor(cw / 8.2));   // 이름을 넣을 높이가 안 되면 점만
   for (let day = 1; day <= dim; day++) {
     const n = first + day - 1, col = n % 7, x = col * cw, cy = 11 + Math.floor(n / 7) * rh + s / 2 + 0.5;
-    const v = days[day] || {}, today = day === now.getDate(), did = !!v.wo || (today && didToday), hd = holOf(d, y, m, day);
+    const v = days[day] || {}, today = !off && day === now.getDate(), did = !!v.wo || (today && didToday), hd = holOf(d, y, m, day);
     const box = new Rect(x + (cw - s) / 2, cy - s / 2, s, s);
     if (today || did) { c.setFillColor(today ? blue : C.gMint); c.fillEllipse(box); }
     if (today && did) { c.setStrokeColor(C.gMint); c.setLineWidth(2); c.strokeEllipse(box); }
-    put(String(day), today || did ? Color.white() : v.dd ? new Color("#DD6399") : col === 0 || (hd && hd.h) ? red : col === 6 ? blue : num, x, cy, s < 14 ? 10 : 12, true);
+    put(String(day), today || did ? Color.white() : v.dd ? new Color("#DD6399") : col === 0 || (hd && hd.h) ? red : col === 6 ? blue : num, x, cy, s < 12.5 ? 10 : s < 15 ? 11 : 12, true);
     if (!v.n && !v.dd) continue;
     const t = ((v.t || [])[0] || "").replace(/(^|\s)\d{1,2}:\d{2}\s+/, "$1").replace(/^[^0-9A-Za-z가-힣]+/, "");
     if (names && t) {
       const more = v.n > 1 ? "+" + (v.n - 1) : "";
-      put(clip(t, more ? most - 1 : most) + more, purple, x, cy + s / 2 + 4.4, 7.5, true);
+      put(clip(t, more ? most - 1 : most) + more, purple, x, cy + s / 2 + 4.2, 7.5, true);
     } else {
       const dots = Math.min(3, v.n || 0);
       c.setFillColor(purple);
@@ -37674,6 +37722,14 @@ function weekCard(parent, d, w) {
     bot.addSpacer();
   });
   return k;
+}
+
+// 📆 달력 창 — 위젯 전체가 달력. 중간 크기는 큰 위젯 아래 남는 자리에 딱 맞는다
+function buildMonthWide(d, off, fam) {
+  const w = newWidget("");
+  w.setPadding(9, 10, 6, 10);
+  monthCard(w, d, F.w - 20, (fam === "medium" ? F.s : F.l) - 15, { off, full: true });
+  return w;
 }
 
 // 📆 월 달력 (큰 위젯) — 날짜마다 일정 점(보라)·운동(초록 밑줄)·D-day 이모지, 오늘은 파란 동그라미
@@ -37876,6 +37932,8 @@ function buildWidget(d, fam, param) {
   if (mode === "month") {
     // '달력 다음달' / '달력 +1' / '달력 +2' → 그 달을 보여준다
     const off = /다음\s*달/.test(param) ? 1 : (Number((String(param).match(/\+\s*(\d)/) || [])[1]) || 0);
+    const wide = /크게|넓게/.test(param);
+    if (wide && fam === "medium") return buildMonthWide(d, off, fam);
     return fam === "medium" ? buildMonthMedium(d, off) : buildMonth(d, off);
   }
   return fam === "medium" ? mediumWidget(d, mode) : largeWidget(d, mode);
