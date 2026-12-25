@@ -17,9 +17,10 @@ import DASHBOARD_HTML from './dashboard.html';
 import { readPay, findSamePay, guessCat } from './pay.js';
 import { cleanPayload, planSync, syncedAsset, putState, getState, pairDevice, unpairDevice, isPaired, deviceUid, overlay } from './broker.js';
 import { liveValues } from './quotes.js';
+import { todoSport, sportsOf, todoToFinish, dayAfterTodo } from './workout-link.js';
 import { step, SIGNAL_SPORTS, already, kstDate, sessionsOf, isUnknown, fillKind, planAdd } from './workout-signal.js';
 
-const VERSION = '2026-12-25.7';
+const VERSION = '2026-12-25.8';
 const enc = (s) => new TextEncoder().encode(s);
 const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';');
 
@@ -216,6 +217,7 @@ async function approvalReason(env, ctx, tool, args) {
     return `${over.toLocaleString('ko-KR')}원 이상 가계부 삭제`;
   }
   if (tool === 'broker_sync') return '';   // 이미 앱에서 승인한 종목만, 한 번에 몇 개까지만 (broker.js planSync)
+  if (tool === 'link') return '';          // 방금 반영된 기록의 짝을 표시하는 것뿐
   if (tool === 'propose_life_changes') return '인생 계획은 항상 직접 확인';
   const burst = Number(cfg.burstMax) || BURST_MAX_DEFAULT;
   const n = await recentChangeCount(env, ctx.token, ctx.uid, Date.now() - 5 * 60 * 1000);
@@ -916,6 +918,49 @@ function dashboardResult(env, d) {
   return { content: [{ type: 'text', text }], structuredContent: d };
 }
 
+// 🔗 운동을 기록하면 그날 운동 할 일을, 운동 할 일을 완료하면 그날 운동을 함께 표시한다. 실패해도 원래 기록은 그대로 둔다 (앱을 열 때 앱이 다시 잇는다)
+async function linkWorkout(env, ctx, date) {
+  const paths = ['todos', fpath('workoutLog', date), fpath('settings', 'planTicks', date)], names = [];
+  if (date > kstToday()) return names;
+  for (let k = 0; k < 4; k++) {
+    let title = '';
+    const r = await writeChange(env, ctx, 'link', { date }, paths, (d) => {
+      const todos = d.todos || [], i = todoToFinish(todos, date, d.workoutLog && d.workoutLog[date], d.settings && d.settings.planTicks && d.settings.planTicks[date], repeatsOn);
+      if (i < 0) return { noop: true, summary: '' };
+      const before = todos[i], t = JSON.parse(JSON.stringify(before)); title = t.title;
+      if (t.repeat && t.repeat.type) (t.doneDates = t.doneDates || {})[date] = Date.now(); else { t.done = true; t.completedAt = Date.now(); }
+      const next = todos.slice(); next[i] = t;
+      return { fields: { todos: next }, mask: ['todos'], summary: `운동을 해서 할 일도 완료: ${t.title}`, target: { kind: 'todo', id: String(t.id) }, before, after: t };
+    });
+    if (!r || !r.ok) break;
+    names.push(title);
+  }
+  return names;
+}
+async function linkTodo(env, ctx, id, dateIn) {
+  const { data } = await fsGet(env, ctx.token, ctx.uid, ['todos']);
+  const t = (data.todos || []).find((x) => String(x.id) === String(id)), sport = todoSport(t);
+  if (!sport) return '';
+  const rep = !!(t.repeat && t.repeat.type), date = rep ? dateArg(dateIn) : t.dateKey, on = rep ? !!(t.doneDates && t.doneDates[date]) : !!t.done;
+  if (!DATE_RE.test(String(date || '')) || date > kstToday()) return '';
+  const path = fpath('workoutLog', date);
+  const r = await writeChange(env, ctx, 'link', { date }, [path, fpath('settings', 'planTicks', date)], (d) => {
+    const old = (d.workoutLog && d.workoutLog[date]) || null;
+    const day = dayAfterTodo(old, d.settings && d.settings.planTicks && d.settings.planTicks[date], sport, on);
+    if (!day) return { noop: true, summary: '' };
+    return { fields: { workoutLog: { [date]: day } }, mask: [path], summary: `할 일을 ${on ? '완료해서 운동도 표시' : '취소해서 운동 표시도 지움'}: ${date} ${sport === '기타' ? '운동' : sport}`, target: { kind: 'workout', date }, before: old, after: day };
+  });
+  return r && r.ok ? `${date} ${sport === '기타' ? '운동' : sport} ${on ? '표시함' : '표시 지움'}` : '';
+}
+async function callLinked(env, ctx, name, a) {
+  const r = await callTool(env, ctx, name, a);
+  try {
+    if (r && r.ok && name === 'add_workout') { const n = await linkWorkout(env, ctx, dateArg(a && a.date)); if (n.length) r.result = { ...r.result, todos_done: n }; }
+    if (r && r.ok && name === 'complete_todo') { const w = await linkTodo(env, ctx, str(a.todo_id, 40), a.date); if (w) r.result = { ...r.result, workout: w }; }
+  } catch (e) {}
+  return r;
+}
+
 async function callTool(env, ctx, name, a) {
   const { uid, token } = ctx;
   a = a && typeof a === 'object' ? a : {};
@@ -958,9 +1003,11 @@ async function callTool(env, ctx, name, a) {
   if (name === 'get_workouts') {
     const r = rangeArgs(a, 7);
     const days = datesBetween(r.from, r.to);
-    const { data } = await fsGet(env, token, uid, days.map((d) => fpath('workoutLog', d)));
-    const log = data.workoutLog || {};
-    return { from: r.from, to: r.to, days: days.filter((d) => log[d] && (log[d].done || log[d].minutes)).map((d) => ({ date: d,
+    const { data } = await fsGet(env, token, uid, [...days.map((d) => fpath('workoutLog', d)), fpath('settings', 'planTicks')]);
+    const log = data.workoutLog || {}, ticks = (data.settings && data.settings.planTicks) || {};
+    const only = (d) => [...sportsOf({ checked: log[d] && log[d].checked }, ticks[d])];   // 시간 없이 '했음'만 체크한 종목
+    for (const d of days) if (!log[d] && only(d).length) log[d] = { done: true };
+    return { from: r.from, to: r.to, days: days.filter((d) => log[d] && (log[d].done || log[d].minutes || only(d).length)).map((d) => ({ date: d, checked: only(d).length ? only(d) : undefined,
       minutes: Number(log[d].minutes) || 0, kcal: Number(log[d].kcal) || 0, note: str(log[d].note, 80),
       sessions: (log[d].sessions || []).map((s, index) => ({ index, sport: s.sport, minutes: s.minutes, kcal: s.kcal, distance: s.dist, unit: s.unit, ...(s.via === 'signal' && Number(s.at) > 0 ? { ended_at: new Date(Number(s.at) + 9 * 3600000).toISOString().slice(11, 16) } : {}), ...(isUnknown(s) ? { kind_unknown: true, hint: '워치가 시간만 적은 운동. 사용자에게 무슨 운동이었는지(걷기·러닝·자전거·등산이면 km도) 묻고, 답하면 add_workout 을 같은 date·minutes 와 그 종목으로 부르면 새로 넣지 않고 이 기록이 채워진다' } : {}) })) })) };
   }
@@ -1241,7 +1288,7 @@ async function handleRpc(env, props, msg) {
       if (!rateOk(props.uid)) throw new Error('요청이 너무 많아요. 1분 뒤 다시 해 주세요');
       const token = await userIdToken(env, props.uid, props.profile);
       const cfg = await assertEnabled(env, token, props.uid);
-      const r = await callTool(env, { uid: props.uid, profile: props.profile, app: props.app || null, token, cfg }, name, params && params.arguments);
+      const r = await callLinked(env, { uid: props.uid, profile: props.profile, app: props.app || null, token, cfg }, name, params && params.arguments);
       if (r && r.ui) return reply(r.ui);
       if (r && (r.ok || r.error || r.duplicate || r.similar || r.noop || r.pending)) return reply(toolText(r));
       return reply({ content: [{ type: 'text', text: JSON.stringify(r) }] });
@@ -1567,6 +1614,7 @@ async function handleWorkoutSignal(request, env) {
       log.done = true;
       return { fields: { workoutLog: { [date]: log } }, mask: [path], summary: `운동 자동 기록: ${date} ${sport} ${minutes}분`, target: { kind: 'workout', date }, before: old, after: log };
     });
+    if (r && r.ok) await linkWorkout(env, ctx, date).catch(() => {});
   } catch (e) { r = { error: str(e && e.message, 120) }; }
   // 저장이 안 됐어도 닫는다 — 열어 두면 다음 시작이 종료로 읽힌다. 못 적은 것은 알림으로 알린다
   await env.PUSH_KV.put(key, JSON.stringify(st.state), { expirationTtl: 90 * 86400 });

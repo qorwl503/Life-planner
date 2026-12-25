@@ -2141,7 +2141,11 @@ function aiUndoPlan(c) {
   if (t.kind === 'workout') {
     const cur = workoutLog[t.date];
     if (cur === undefined && after !== null) return { gone: true };
-    return { changed: !aiSame(cur, after), run: () => { if (before === null) delete workoutLog[t.date]; else workoutLog[t.date] = before; } };
+    return { changed: !aiSame(cur, after), run: () => {
+      if (before === null) delete workoutLog[t.date]; else workoutLog[t.date] = before;
+      const tk = settings.planTicks && settings.planTicks[t.date];
+      if (tk && after) for (const s of Object.keys(after.checked || {})) if (!(before && before.checked && before.checked[s])) delete tk[s];
+    } };
   }
   if (t.kind === 'sleep') {
     if (!settings.condition || typeof settings.condition !== 'object') settings.condition = {};
@@ -2990,6 +2994,7 @@ function applyData(data) {
       }
     });
   }
+  try { absorbChecked(); } catch (e) { console.warn('운동 체크 옮기기 실패:', e); }
 }
 
 // 옛날 todo (date가 숫자) → dateKey (YYYY-MM-DD)로 마이그레이션
@@ -7331,6 +7336,14 @@ function linkTodoToWorkout(t, dateK, on) {
   if (log && log.marked && !workoutSessions(log).length && !dayTickSports(dateK).length) { log.done = false; log.marked = false; changed = true; }
   return changed;
 }
+// 비서 서버는 보안 규칙상 settings.planTicks 를 못 고쳐 workoutLog[날짜].checked 에 남긴다 → 받을 때 옮긴다
+function absorbChecked() {
+  for (const [d, log] of Object.entries(workoutLog || {})) {
+    if (!log || !log.checked) continue;
+    for (const s of Object.keys(log.checked)) if (log.checked[s]) planTicks(d)[s] = true;
+    delete log.checked;
+  }
+}
 // 비서·워치 신호가 서버에서 바꾼 것도 이어 준다 (같은 변경은 한 번만)
 function linkFromServer(changes) {
   const seen = window._linkSeen = window._linkSeen || new Set();
@@ -7344,6 +7357,8 @@ function linkFromServer(changes) {
       const was = (c.before && c.before.doneDates) || {};
       if (t && !t.repeat && t.done && c.after.done && !(c.before && c.before.done)) changed = linkTodoToWorkout(t, t.dateKey, true) || changed;
       for (const d of Object.keys(c.after.doneDates || {})) if (!was[d] && t && todoDoneOn(t, d)) changed = linkTodoToWorkout(t, d, true) || changed;
+      for (const d of Object.keys(was)) if (!(c.after.doneDates || {})[d] && t && !todoDoneOn(t, d)) changed = linkTodoToWorkout(t, d, false) || changed;
+      if (t && !t.repeat && !t.done && !c.after.done && c.before && c.before.done) changed = linkTodoToWorkout(t, t.dateKey, false) || changed;
     }
   }
   if (changed) { saveData(); try { render(); } catch (e) {} }
