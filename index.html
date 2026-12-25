@@ -37557,7 +37557,6 @@ function weekCard(parent, d, w) {
 const N = {
   bg: new Color("#15171F"), fg: new Color("#F8F5F0"), sub: new Color("#A3A5B0"), line: new Color("#8E90A0", 0.32), track: new Color("#8E90A0", 0.35),
   green: new Color("#2FBF83"), red: new Color("#FF6A5C"), blue: new Color("#559DF5"), purple: new Color("#8A66E8"), pink: new Color("#EE5A98"),
-  dday: new Color("#7A2F4F"), work: new Color("#1C6A4B"),
 };
 const won = (s) => /원$/.test(s) ? s : s + " 원";
 // 글자 너비 어림 (한글 0.92, 숫자·영문 0.58, 빈칸 0.3)
@@ -37580,15 +37579,42 @@ function gauge(parent, parts, w, h) {
   parent.addImage(c.getImage()).imageSize = new Size(w, h);
 }
 function rule(parent, w, h) { const s = parent.addStack(); s.size = new Size(w, h); s.backgroundColor = N.line; }
-// 정사각형 카드 — 이모지 + 큰 글자 + 작은 글자
-function squareCard(parent, S, bg, emoji, main, sub, url) {
-  const k = parent.addStack();
-  k.layoutVertically(); k.size = new Size(S, S); k.backgroundColor = bg; k.cornerRadius = 17; k.url = url;
-  const mid = (s, size, color, bold) => { const r = k.addStack(); r.size = new Size(S, 0); r.addSpacer(); txt(r, s, size, color, bold).minimumScaleFactor = 0.6; r.addSpacer(); };
+// 선으로 그린 아이콘 (32×28 칸 기준) — swim 수영, cake 케이크, heart 하트
+function lineIcon(kind, w, color) {
+  const h = w * 28 / 32, k = w / 32, c = canvas(w, h), LW = 2.5;
+  c.setStrokeColor(color); c.setFillColor(color); c.setLineWidth(LW * k);
+  const dot = (x, y, r) => c.fillEllipse(new Rect((x - r) * k, (y - r) * k, 2 * r * k, 2 * r * k));
+  const line = (pts) => {   // 꺾이는 곳과 끝을 둥글게
+    const p = new Path(); p.addLines(pts.map(([x, y]) => new Point(x * k, y * k))); c.addPath(p); c.strokePath();
+    pts.forEach(([x, y]) => dot(x, y, LW / 2));
+  };
+  const curve = (f, a, b) => { const pts = []; for (let i = 0; i <= 28; i++) pts.push(f(a + (b - a) * i / 28)); line(pts); };
+  const wave = (y, x0, x1, amp, turns) => curve((t) => [x0 + (x1 - x0) * t, y - amp * Math.sin(t * Math.PI * 2 * turns)], 0, 1);
+  if (kind === "swim") {
+    c.strokeEllipse(new Rect(21.5 * k, 6 * k, 6.4 * k, 6.4 * k));
+    line([[8, 7.2], [14.6, 4.6], [20.4, 14.4]]);
+    line([[16.4, 9], [6.5, 14.6]]);
+    wave(19, 3, 29, 1.7, 2); wave(24.6, 3, 29, 1.7, 2);
+  } else if (kind === "cake") {
+    [9.5, 16, 22.5].forEach((x) => { line([[x, 8.2], [x, 12.4]]); dot(x, 4, 1.7); });
+    line([[5, 25.5], [5, 15.2], [6.8, 13], [25.2, 13], [27, 15.2], [27, 25.5], [5, 25.5]]);
+    wave(18.8, 5, 27, -1.8, 2);
+  } else {
+    curve((t) => [16 + 11.2 * Math.pow(Math.sin(t), 3), 13.2 - (9.4 * Math.cos(t) - 3.8 * Math.cos(2 * t) - 1.4 * Math.cos(3 * t) - 0.7 * Math.cos(4 * t))], 0, Math.PI * 2);
+  }
+  return c.getImage();
+}
+// 정사각형 카드 — 선 그림 + 큰 글자 + 작은 글자
+function squareCard(parent, S, tint, icon, main, sub) {
+  const k = parent.addStack(), iw = Math.round(S * 0.42);
+  k.layoutVertically(); k.size = new Size(S, S); k.cornerRadius = 17; k.borderColor = tint; k.borderWidth = 2;   // 안은 비우고 테두리만 색
+  k.url = runUrl("");
+  const mid = (fill) => { const r = k.addStack(); r.size = new Size(S, 0); r.addSpacer(); fill(r); r.addSpacer(); };
   k.addSpacer();
-  mid(emoji, S * 0.32, N.fg);
-  mid(main, S * 0.23, Color.white(), true);
-  mid(sub, S * 0.155, new Color("#FFFFFF", 0.85), true);
+  mid((r) => { r.addImage(lineIcon(icon, iw, tint)).imageSize = new Size(iw, iw * 28 / 32); });
+  k.addSpacer(2);
+  mid((r) => { txt(r, main, S * 0.215, N.fg, true).minimumScaleFactor = 0.6; });
+  mid((r) => { txt(r, sub, S * 0.16, N.sub, true).minimumScaleFactor = 0.6; });
   k.addSpacer();
 }
 
@@ -37615,10 +37641,10 @@ function buildCalendar(d, off) {
   });
   head.addSpacer();
   const dd = (d.ddays || [])[0];
-  if (dd) { squareCard(head, S, N.dday, dd.e || "🎀", ddLabel(dd), clip(dd.t, 6), runUrl("")); head.addSpacer(7); }
+  if (dd) { squareCard(head, S, N.pink, /생일|태어|탄생|돌잔치/.test(dd.t) ? "cake" : "heart", ddLabel(dd), clip(dd.t, 6)); head.addSpacer(7); }
   if (wo || woN) {
     const goal = wo && wo.wTarget;
-    squareCard(head, S, N.work, goal && wo.wDid >= wo.wTarget ? "🏆" : didToday ? "💪" : "🐣", "운동 " + woN + "일", goal ? "이번 주 " + wo.wDid + "/" + wo.wTarget : m + "월", runUrl(""));
+    squareCard(head, S, N.green, "swim", "운동 " + woN + "일", goal ? "이번 주 " + wo.wDid + "/" + wo.wTarget : m + "월");
     head.addSpacer(9);
   }
   const p = head.addText("＋"); p.font = Font.boldSystemFont(20); p.textColor = N.fg; p.url = runUrl("add=1");
@@ -37692,10 +37718,14 @@ function buildToday(d) {
   body.addSpacer(10); rule(body, 1, ih); body.addSpacer(10);
 
   const R = body.addStack(); R.layoutVertically(); R.size = new Size(rw, ih);
-  const block = (title, main, sub, subColor, right, rightColor, parts) => {
+  const block = (title, titleR, main, mainR, sub, subColor, right, rightColor, parts) => {
     const k = R.addStack(); k.layoutVertically(); k.url = runUrl("view=money"); k.size = new Size(rw, Math.floor((ih - 9) / 2));
-    txt(k, title, 10.5, N.sub, true);
-    txt(k, main, small ? 16 : 19, N.fg, true).minimumScaleFactor = 0.7;
+    const t = k.addStack(); t.size = new Size(rw, 0); t.centerAlignContent();
+    txt(t, title, 10.5, N.sub, true); t.addSpacer();
+    if (titleR) txt(t, titleR, 9, N.sub).minimumScaleFactor = 0.7;
+    const g = k.addStack(); g.size = new Size(rw, 0); g.centerAlignContent();
+    txt(g, main, small ? 16 : 19, N.fg, true).minimumScaleFactor = 0.7; g.addSpacer();
+    if (mainR) txt(g, mainR, small ? 10 : 11.5, N.fg, true).minimumScaleFactor = 0.7;
     const r = k.addStack(); r.centerAlignContent();
     txt(r, sub || " ", 10, subColor, true).minimumScaleFactor = 0.7;
     r.addSpacer();
@@ -37704,16 +37734,22 @@ function buildToday(d) {
     gauge(k, parts, rw, 6);
     k.addSpacer();
   };
-  const sp = spendOf(d), V = d.living, over = V && V.total > 0 && V.left < 0, topCat = sp && sp.cats.slice().sort((a, b) => b[2] - a[2])[0];
-  block("이달 지출", won(man(sp ? sp.total : V ? V.spent : d.spent || 0)), V && V.total > 0 ? won(man(V.left)) + (over ? " 초과" : " 남음") : "", over ? N.red : N.green,
-    topCat ? clip(shortCat(topCat[0]), 4) + " " + man(topCat[2]) : "", N.sub, V && V.total > 0 ? [[over ? 1 : V.spent / V.total, over ? N.red : N.green]] : []);
+  // 목표가 있으면 목표와 같은 기준(생활비)으로: 쓴 돈 − 목표 = 초과. 고정비까지 합친 지출은 오른쪽 위에 작게
+  const sp = spendOf(d), V = d.living && d.living.total > 0 ? d.living : null, over = V && V.left < 0;
+  if (V) block("이달 생활비", sp && Math.abs(sp.total - V.spent) >= 10000 ? "전체 " + man(sp.total) : "", won(man(V.spent)), "목표 " + man(V.total),
+    won(man(V.left)) + (over ? " 초과" : " 남음"), over ? N.red : N.green, Math.round(V.spent / V.total * 100) + "%", over ? N.red : N.green,
+    over ? [[V.total / V.spent, N.green], [1 - V.total / V.spent, N.red]] : [[V.spent / V.total, N.green]]);   // 초록 = 목표까지, 빨강 = 넘은 만큼
+  else {
+    const top = sp && sp.cats.slice().sort((a, b) => b[2] - a[2])[0];
+    block("이달 지출", "", won(man(sp ? sp.total : d.spent || 0)), "", top ? "많이 쓴 곳" : "", N.sub, top ? clip(shortCat(top[0]), 4) + " " + man(top[2]) : "", N.fg, []);
+  }
   rule(R, rw, 1); R.addSpacer(6);
   const A = d.asset, mix = mixOf(d), hue = ["#2FBF83", "#559DF5", "#8A66E8", "#F0A03C", "#EE5A98"], sum = mix ? mix.reduce((s, x) => s + x[1], 0) : 0;
   const sorted = mix ? mix.slice().sort((a, b) => b[1] - a[1]) : [], big = sorted.slice(0, 4);
   const parts = big.map((x, i) => [x[1] / sum, new Color(hue[i])]);
   if (sorted.length > 4) parts.push([1 - big.reduce((s, x) => s + x[1], 0) / sum, new Color("#8E90A0")]);
   const moved = A && A.diff != null && Math.abs(A.diff) >= 10000;
-  block(A && A.debt > 0 ? "순자산" : "총자산", A ? won(signed(A.net, manShort)) : "–", moved ? (A.diff > 0 ? "↗ " : "↘ ") + won(manShort(A.diff)) : A ? "지난달과 비슷" : "", moved ? (A.diff > 0 ? N.green : N.red) : N.sub,
+  block(A && A.debt > 0 ? "순자산" : "총자산", "", A ? won(signed(A.net, manShort)) : "–", "", moved ? (A.diff > 0 ? "↗ " : "↘ ") + won(manShort(A.diff)) : A ? "지난달과 비슷" : "", moved ? (A.diff > 0 ? N.green : N.red) : N.sub,
     big.length ? clip(big[0][0], 5) + " " + pct(big[0][1], sum) : "", N.green, parts);
   return w;
 }
