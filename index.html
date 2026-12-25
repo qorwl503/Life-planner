@@ -9688,7 +9688,7 @@ function renderWorkout() {
   html += `
     <input type="file" id="workout-capture-input" accept="image/jpeg,image/png,image/heic,image/webp" multiple style="display:none;" onchange="processWorkoutCapture(this)" />
     <button onclick="openHealthSyncGuide()" style="width:100%; margin-bottom:12px; padding:10px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); color:var(--text-secondary); border-radius:10px; font-size:12px; font-weight:700; font-family:inherit; cursor:pointer;">⌚ 운동 자동 기록${healthAutoOn() && isNativeApp() ? ' · 켜짐' : ''}</button>`;
-  if (getInbodyEntries().length) html += renderInbodyCard();
+  html += renderInbodyCard();
 
   // '오늘 운동했어요?' 카드는 뺐다 (2026-12-16) — 아래 운동 캘린더에서 날짜를 누르면 완료로 표시된다
 
@@ -13516,6 +13516,7 @@ function renderMoney() {
   header.innerHTML = `
     <h1>가계부</h1>
     <div class="header-actions">
+      <button onclick="openStandaloneCalculator()" aria-label="계산기"><i class="ti ti-calculator"></i></button>
       <button onclick="openExpenseModal()" aria-label="추가"><i class="ti ti-plus"></i></button>
     </div>
   `;
@@ -13854,7 +13855,7 @@ function renderMoney() {
   html += renderSpendTrend();
 
   // 💰 카테고리별 예산 (정해둔 것만 보여준다)
-  if (catBudgetRows().length) html += renderCatBudgetCard();
+  html += renderCatBudgetCard();
 
   // ★ AI 분석 카드
   html += foldBox('money-ai', '🤖 AI 가계부 코치', renderMoneyAI(variableSpent, projectedTotal));
@@ -24668,7 +24669,7 @@ function renderAsset() {
   // 자산 변화 추이 (월별 스냅샷) — 그 바로 밑에 부채·순자산을 둔다.
   // 추이는 '얼마나 늘었나', 순자산은 '그중 진짜 내 몫은 얼마인가'라 붙어 있어야 읽힌다.
   html += renderAssetTrendCard();
-  if (debtList().length) html += renderNetWorthCard();
+  html += renderNetWorthCard();
 
   // 자산 비중 도넛 차트
   if (total > 0) {
@@ -24736,7 +24737,8 @@ function renderAsset() {
   }
 
   // ★ AI 코칭 카드
-  html += foldBox('asset-ai', '🤖 AI 자산 코치 · 미래 시뮬레이션', renderAICoaching(total, byType));
+  html += foldBox('asset-ai', '🤖 AI 자산 코치 · 미래 시뮬레이션', renderAICoaching(total, byType)
+    + `<button onclick="openAssetCoachSettings()" style="width:100%; margin-top:8px; padding:10px; border:0.5px solid var(--border-tertiary); background:var(--bg-secondary); color:var(--text-secondary); border-radius:10px; font-size:12px; font-weight:600; cursor:pointer; font-family:inherit;">🎯 투자 성향·목표 비중</button>`);
 
   // 🎯 재무 목표는 '목표' 탭으로 옮겼다 (2026-12-11). 여기에는 바로가기 한 줄만
   if ((settings.financialGoals || []).length) html += `<button onclick="openLifePlan('goals')" style="width:100%; display:flex; align-items:center; gap:8px; padding:11px 14px; margin-bottom:12px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); border-radius:12px; font-family:inherit; font-size:12.5px; cursor:pointer; text-align:left; min-height:44px;"><span style="flex:1;">🎯 재무 목표 ${(settings.financialGoals || []).length}개 · 목표 탭에서 보기</span><i class="ti ti-chevron-right" style="color:var(--text-tertiary);"></i></button>`;
@@ -24748,6 +24750,7 @@ function renderAsset() {
     { id:'analysis', label:'분석' },
     ...(settings.ipoHidden ? [] : [{ id:'ipo', label:'공모주' }]), // 공모주 (숨기기 가능)
     { id:'market',   label:'시장' },
+    { id:'youtube',  label:'유튜브' },
   ];
   // 인덱스 스티커형 탭 — 탭마다 고유 색을 줘서 지금 어디인지 한눈에 보이게.
   // 위쪽 모서리만 크게 둥글려 색인 탭(인덱스지) 느낌을 낸다.
@@ -24795,6 +24798,7 @@ function renderAsset() {
           ` : `
             <button onclick="toggleAssetEditMode()" style="border:none; background:var(--bg-secondary); color:var(--text-secondary); padding:5px 10px; border-radius:999px; font-size:11px; cursor:pointer; font-family:inherit;">✏️ 편집</button>
             <button onclick="startAssetRefreshCapture()" style="border:none; background:rgba(107,91,150,0.12); color:#6B5B96; padding:5px 10px; border-radius:999px; font-size:11px; font-weight:700; cursor:pointer; font-family:inherit;" title="증권 앱 잔고 캡처를 골라 한 번에 갱신">📸 캡처 갱신</button>
+            <button onclick="openTossSyncModal()" style="border:none; background:var(--bg-info); color:var(--text-info); padding:5px 10px; border-radius:999px; font-size:11px; font-weight:700; cursor:pointer; font-family:inherit;">🟦 토스 연동</button>
           `}
         </div>
       </div>`;
@@ -24965,6 +24969,8 @@ function renderAsset() {
     if (window._analysisSubview === 'macro') setTimeout(() => renderMacroScenario(), 40);
   } else if (assetTab === 'market') {
     html += renderAssetMarket(total, byType);
+  } else if (assetTab === 'youtube') {
+    html += renderAssetYoutube();
   }
 
   screen.innerHTML = html;
@@ -24997,6 +25003,11 @@ function renderAsset() {
         if (assetTab === 'holdings' && currentTab === 'asset') renderAsset();   // 그 사이 다른 탭으로 갔으면 덮어쓰지 않는다
       });
     }
+  }
+
+  // 유튜브 탭이면 영상 자동 로드
+  if (assetTab === 'youtube') {
+    setTimeout(() => loadVideosInto('yt-results', currentAssetYtQuery, 10, currentAssetYtOrder), 50);
   }
 }
 
@@ -30652,6 +30663,90 @@ async function loadFearGreedGauge() {
   }
 }
 
+function openStandaloneCalculator() {
+  window._calcReturnTarget = null; // 적용 대상 없음 (복사용)
+  window._calcCurrentExpr = '';
+  openCalcModal(true);
+}
+
+function renderAssetYoutube() {
+  const channels = userChannels.asset;
+
+  let html = `
+    <div style="display:flex; gap:6px; margin-bottom:12px;">
+      <input type="text" id="yt-search" placeholder="유튜브에서 검색" value="${escapeAttr(currentAssetYtQuery)}" style="flex:1; padding:11px 12px; border:0.5px solid var(--border-tertiary); border-radius:var(--radius-md); font-size:13px; background:var(--bg-primary); color:var(--text-primary); font-family:inherit; -webkit-appearance:none;" onkeypress="if(event.key==='Enter') ytSearchFromInput()" />
+      <button onclick="ytSearchFromInput()" style="padding:11px 16px; border:none; border-radius:var(--radius-md); background:var(--text-danger); color:white; font-size:13px; font-weight:500; cursor:pointer; font-family:inherit;">
+        <i class="ti ti-search" style="font-size:14px;"></i>
+      </button>
+    </div>
+
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+      <div style="font-size:13px; font-weight:600;">내 경제 채널 ${channels.length}개</div>
+      <button onclick="openAddChannelModal('asset')" style="border:none; background:var(--text-info); color:white; padding:6px 12px; border-radius:999px; font-size:11px; font-weight:500; cursor:pointer; font-family:inherit;">+ 채널 추가</button>
+    </div>
+  `;
+
+  if (channels.length === 0) {
+    html += `<div class="empty-state" style="padding:30px 20px;">
+      <i class="ti ti-brand-youtube"></i>
+      등록된 채널이 없어요<br>
+      <span style="font-size:11px; opacity:0.82;">+ 채널 추가로 등록하세요</span>
+    </div>`;
+  } else {
+    html += `<div style="display:grid; grid-template-columns: repeat(3, 1fr); gap:8px; margin-bottom:18px;">`;
+    channels.forEach(c => {
+      html += `
+        <div style="position:relative;">
+          <button onclick="setAssetYtQuery(${jsString(c.q)})" style="width:100%; display:flex; flex-direction:column; align-items:center; gap:6px; padding:12px 4px; border:0.5px solid ${currentAssetYtQuery === c.q ? 'var(--text-info)' : 'var(--border-tertiary)'}; border-radius:var(--radius-md); background:${currentAssetYtQuery === c.q ? 'var(--bg-info)' : 'white'}; cursor:pointer; font-family:inherit;">
+            <div style="width:48px; height:48px; border-radius:50%; background:${currentAssetYtQuery === c.q ? 'var(--text-info)' : 'var(--bg-secondary)'}; display:flex; align-items:center; justify-content:center; font-size:16px; font-weight:600; color:${currentAssetYtQuery === c.q ? 'white' : 'var(--text-secondary)'};">
+              ${escapeHTML((c.name || "?")[0])}
+            </div>
+            <span style="font-size:11px; color:var(--text-primary); text-align:center; line-height:1.3; word-break:break-all;">${escapeHTML(c.name)}</span>
+          </button>
+          <button onclick="deleteChannel('asset', ${c.id})" style="position:absolute; top:-4px; right:-4px; width:20px; height:20px; border-radius:50%; background:var(--text-danger); color:white; border:2px solid white; cursor:pointer; display:flex; align-items:center; justify-content:center; font-family:inherit; padding:0;" aria-label="삭제">
+            <i class="ti ti-x" style="font-size:11px;"></i>
+          </button>
+        </div>
+      `;
+    });
+    html += `</div>`;
+  }
+
+  html += `
+    <div style="display:flex; justify-content:space-between; align-items:center; margin: 16px 0 8px;">
+      <div style="font-size:13px; font-weight:600;">${currentAssetYtQuery ? `"${currentAssetYtQuery}" 검색 결과` : '검색 결과'}</div>
+    </div>
+    ${currentAssetYtQuery ? `
+    <div style="display:flex; gap:6px; margin-bottom:10px; overflow-x:auto;">
+      <button onclick="setAssetYtOrder('relevance')" style="padding:6px 12px; border:0.5px solid ${currentAssetYtOrder === 'relevance' ? 'var(--text-info)' : 'var(--border-tertiary)'}; border-radius:999px; background:${currentAssetYtOrder === 'relevance' ? 'var(--bg-info)' : 'white'}; color:${currentAssetYtOrder === 'relevance' ? 'var(--text-info)' : 'var(--text-secondary)'}; font-size:11px; cursor:pointer; font-family:inherit; white-space:nowrap;">⚡ 관련성순</button>
+      <button onclick="setAssetYtOrder('date')" style="padding:6px 12px; border:0.5px solid ${currentAssetYtOrder === 'date' ? 'var(--text-info)' : 'var(--border-tertiary)'}; border-radius:999px; background:${currentAssetYtOrder === 'date' ? 'var(--bg-info)' : 'white'}; color:${currentAssetYtOrder === 'date' ? 'var(--text-info)' : 'var(--text-secondary)'}; font-size:11px; cursor:pointer; font-family:inherit; white-space:nowrap;">🆕 최신순</button>
+      <button onclick="setAssetYtOrder('viewCount')" style="padding:6px 12px; border:0.5px solid ${currentAssetYtOrder === 'viewCount' ? 'var(--text-info)' : 'var(--border-tertiary)'}; border-radius:999px; background:${currentAssetYtOrder === 'viewCount' ? 'var(--bg-info)' : 'white'}; color:${currentAssetYtOrder === 'viewCount' ? 'var(--text-info)' : 'var(--text-secondary)'}; font-size:11px; cursor:pointer; font-family:inherit; white-space:nowrap;">🔥 조회수순</button>
+    </div>` : ''}
+    <div id="yt-results">
+      ${currentAssetYtQuery ? videoSkeleton(3) : ''}
+    </div>
+  `;
+
+  return html;
+}
+
+function ytSearchFromInput() {
+  const q = document.getElementById('yt-search').value.trim();
+  if (!q) { showToast('검색어를 입력해주세요'); return; }
+  currentAssetYtQuery = q;
+  renderAsset();
+}
+
+function setAssetYtQuery(q) {
+  currentAssetYtQuery = q;
+  renderAsset();
+}
+
+function setAssetYtOrder(order) {
+  currentAssetYtOrder = order;
+  renderAsset();
+}
+
 function renderAssetMarket(total, byType) {
   let html = '';
 
@@ -33552,12 +33647,10 @@ function openSettingsModal() {
 
         </div>
       </details>
-      <details id="set-grp-tools" style="margin:10px 0 8px; border:0.5px solid var(--border-tertiary); border-radius:var(--radius-md); background:var(--bg-secondary);">
-        <summary style="list-style:none; cursor:pointer; padding:13px 14px; display:flex; align-items:center; gap:10px;"><span style="flex:1;"><span style="font-size:13px; font-weight:700;">🧰 자산·가계부 도구</span><br><span style="font-size:11px; color:var(--text-tertiary);">토스 잔고 맞추기 · 빠진 투자 지출 찾기</span></span><i class="ti ti-chevron-down" style="color:var(--text-tertiary);"></i></summary>
-        <div style="padding:0 10px 4px;">
-      ${[['🎯', '투자 성향·목표 비중', 'openAssetCoachSettings()'], ['💳', '대출·카드값', 'openDebtModal()'], ['🍚', '분류별 예산', 'openCatBudgetModal()'], ['📊', '인바디 기록', 'openInbodyModal()'], ['🟦', '토스증권 연동', 'openTossSyncModal()']].map(([e, t, fn]) => `
-      <button onclick="closeModal(); setTimeout(() => ${fn}, 150);" style="width:100%; padding:12px 14px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); border-radius:var(--radius-md); cursor:pointer; font-family:inherit; text-align:left; margin-bottom:7px; font-size:13px; font-weight:600; color:var(--text-primary);">${e} &nbsp;${t}</button>`).join('')}
       ${settings.ipoHidden ? `
+      <details id="set-grp-tools" style="margin:10px 0 8px; border:0.5px solid var(--border-tertiary); border-radius:var(--radius-md); background:var(--bg-secondary);">
+        <summary style="list-style:none; cursor:pointer; padding:13px 14px; display:flex; align-items:center; gap:10px;"><span style="flex:1;"><span style="font-size:13px; font-weight:700;">🧰 자산·가계부 도구</span><br><span style="font-size:11px; color:var(--text-tertiary);">빠진 투자 지출 찾기 · 공모주 탭 켜기</span></span><i class="ti ti-chevron-down" style="color:var(--text-tertiary);"></i></summary>
+        <div style="padding:0 10px 4px;">
       <!-- 🔍 가계부 누락 점검 -->
       <button onclick="closeModal(); setTimeout(()=>openReconcileModal(12), 150);" style="width:100%; padding:14px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); border-radius:var(--radius-md); cursor:pointer; font-family:inherit; text-align:left; margin-bottom:10px;">
         <div style="display:flex; align-items:center; gap:10px;">
@@ -33581,10 +33674,10 @@ function openSettingsModal() {
           <i class="ti ti-eye" style="color:var(--text-tertiary);"></i>
         </div>
       </button>
-      ` : ''}
 
         </div>
       </details>
+      ` : ''}
       <details id="set-grp-adv" style="margin:10px 0 8px; border:0.5px solid var(--border-tertiary); border-radius:var(--radius-md); background:var(--bg-secondary);">
         <summary style="list-style:none; cursor:pointer; padding:13px 14px; display:flex; align-items:center; gap:10px;"><span style="flex:1;"><span style="font-size:13px; font-weight:700;">⚙️ 고급</span><br><span style="font-size:11px; color:var(--text-tertiary);">데이터 점검 · 저장 공간 · 서버 설정 · 진단 정보</span></span><i class="ti ti-chevron-down" style="color:var(--text-tertiary);"></i></summary>
         <div style="padding:0 10px 4px;">
