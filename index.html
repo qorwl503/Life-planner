@@ -11107,30 +11107,6 @@ async function ensureUploadKey(force = false) {
   return key;
 }
 
-// 앱에는 열쇠가 있는데 Firestore 의 등록부(uploadKeys)에 그 열쇠가 없는 경우가 있다.
-// 처음 발급할 때 저장이 조용히 실패했거나, 등록부만 지워진 경우다.
-// 그러면 단축어가 보낸 것이 규칙에 걸려 전부 거부된다 — '열쇠가 등록돼 있지 않아요'.
-// 이 함수는 지금 쓰는 열쇠를 그대로 다시 등록한다. 주소·본문을 다시 복사할 필요가 없다.
-async function repairUploadKey() {
-  if (!photosReady()) { showToast('먼저 로그인해주세요'); return; }
-  const key = settings.uploadKey || '';
-  if (!key) { showToast('열쇠가 없어요. 아래 <열쇠 새로 만들기>를 눌러주세요'); return; }
-
-  const { doc, setDoc, db } = window._fb;
-  showToast('등록하는 중…');
-  try {
-    await setDoc(doc(db, 'uploadKeys', key), { uid: currentUser.uid, at: Date.now() });
-  } catch (e) {
-    // 규칙은 create 만 허용한다 — 이미 있는데 내 것이 아니면 여기서 막힌다
-    const code = String(e && (e.code || e.message) || e);
-    alert('열쇠 등록에 실패했어요\n\n' + code
-      + '\n\n이미 다른 계정으로 등록된 열쇠일 수 있어요. 아래 <열쇠 새로 만들기>를 눌러주세요.');
-    return;
-  }
-  showToast('✅ 열쇠를 다시 등록했어요');
-  openWatchPhotoSetup();
-}
-
 // 🔐 단축어 전용 주소 — 워치용·카드용을 따로 받는다.
 //   예전 주소(uid + 만능 열쇠)는 하나가 새면 전부 바꿔야 했다.
 //   전용 주소는 용도별로 따로라서, 새로 받으면 그 용도의 옛 주소만 끊긴다.
@@ -11252,164 +11228,62 @@ async function testWatchUpload() {
   }
 }
 
+// 운동 전용 주소가 아직 없으면 알아서 받아 둔다. 서버에 이미 있으면 건드리지 않는다 (새로 받으면 쓰던 단축어가 끊긴다)
+async function ensureWorkoutAddress() {
+  const relay = pushServerUrl(), ready = await checkRelayReady();
+  if (!relay || !ready || relayToken('workout')) return;
+  const call = async (path, body) => fetch(relay.replace(/\/+$/, '') + path, { method: 'POST', headers: await pushAuthHeaders(), body: JSON.stringify(body) }).then(r => r.json());
+  try {
+    const st = await call('/keys/status', {});
+    if (!st || !st.purposes || st.purposes.workout) return;
+    const d = await call('/keys/issue', { purpose: 'workout' });
+    if (d && d.token) { settings.relayTokens = Object.assign({}, settings.relayTokens || {}, { workout: d.token }); saveData(); }
+  } catch (e) { console.warn('운동 전송 주소 확인 실패:', e); }
+}
+
 async function openWatchPhotoSetup(regenerate = false) {
   const key = await ensureUploadKey(regenerate);
   if (!key) return;
-  await checkRelayReady();
+  await ensureWorkoutAddress();
   const r = watchUploadRecipe(key);
 
   const copyBtn = (label, text) =>
     `<button onclick="navigator.clipboard?.writeText(${jsString(text)}).then(()=>showToast('📋 복사했어요')).catch(()=>showToast('복사 실패'))" style="width:100%; margin-top:7px; padding:10px; border:none; background:var(--accent-tab, #6B5B96); color:white; border-radius:10px; font-size:12px; font-weight:700; cursor:pointer; font-family:inherit;">${label}</button>`;
 
-  // 열쇠는 화면에 그대로 띄우지 않는다. 캡처를 남에게 보여줘도 새지 않도록.
-  const maskKey = (text) => {
-    let out = text.split(key).join('●'.repeat(12));
-    const tok = relayToken('workout');
-    return tok ? out.split(tok).join('●'.repeat(12)) : out;
-  };
-
-  const box = (text) =>
-    `<pre style="white-space:pre-wrap; word-break:break-all; font-size:9.5px; line-height:1.6; padding:10px; background:var(--bg-secondary); border-radius:10px; font-family:ui-monospace,monospace; margin:0;">${escapeHTML(text)}</pre>`;
-
+  const easy = r.viaServer && relayToken('workout');
   modal.innerHTML = `
     <div class="modal">
       <div class="modal-handle"></div>
       <div class="modal-header">
         <button class="modal-cancel" onclick="openHealthSyncGuide()">뒤로</button>
-        <h2 style="font-size:15px;">⌚ 워치 캡처 자동 연동</h2>
+        <h2 style="font-size:15px;">⌚ 워치 캡처 자동 기록</h2>
         <button class="modal-cancel" onclick="closeModal()">닫기</button>
       </div>
       <div style="padding:0 16px 20px;">
-
-        <div style="padding:11px 12px; background:var(--bg-secondary); border-radius:10px; font-size:11.5px; color:var(--text-secondary); line-height:1.8; margin-bottom:10px;">
-          운동 끝나고 워치에서 <b>크라운 + 옆버튼</b>을 눌러 화면을 캡처하면,
-          단축어가 그 사진을 앱으로 보내줍니다. 앱은 사진을 읽어 종목·시간·칼로리·거리를 기록해요.<br>
-          <span style="color:var(--text-tertiary);">설정은 한 번만 하면 됩니다.</span>
-        </div>
-
-        ${r.viaServer ? `
-        <div style="padding:11px 12px; background:var(--bg-success); border-radius:10px; font-size:11.5px; color:var(--text-success); line-height:1.8; margin-bottom:14px;">
-          <b>🔔 알림 서버를 거쳐 갑니다.</b><br>
-          앱이 꺼져 있어도 <b>도착하는 순간 알림</b>이 옵니다.<br>
-          <span style="opacity:0.85;">전에 만든 단축어가 있다면 마지막 동작의 주소를 아래 것으로 <b>바꿔야</b> 알림이 옵니다.</span>
-        </div>` : `
-        <div style="padding:11px 12px; background:var(--bg-danger); border-radius:10px; font-size:11.5px; color:var(--text-danger); line-height:1.8; margin-bottom:14px;">
-          <b>알림 서버 주소가 없어 알림은 안 옵니다.</b><br>
-          기록은 들어오지만 <b>앱을 열어야</b> 확인됩니다.<br>
-          <span style="opacity:0.85;">설정 → 알림 에서 서버 주소를 넣으면, 도착하는 순간 알림이 오게 바뀝니다.</span>
-        </div>`}
-        ${r.viaServer ? relayAddressBlock('workout', 'openWatchPhotoSetup') : ''}
-
-        <div style="display:flex; gap:6px; margin-bottom:8px;">
-          <button onclick="testWatchUpload()" style="flex:1; padding:12px; border:none; background:var(--accent-tab, #6B5B96); color:#fff; border-radius:10px; font-size:12.5px; font-weight:800; cursor:pointer; font-family:inherit;">🧪 연동 점검</button>
-          <button onclick="repairUploadKey()" style="flex:1; padding:12px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); color:var(--text-secondary); border-radius:10px; font-size:12.5px; font-weight:800; cursor:pointer; font-family:inherit;">🔑 열쇠 다시 등록</button>
-        </div>
-        <div style="font-size:10.5px; color:var(--text-tertiary); text-align:center; margin-bottom:14px; line-height:1.7;">
-          <b>열쇠가 등록돼 있지 않아요</b> 가 뜨면 → <b>🔑 열쇠 다시 등록</b><br>
-          그다음 <b>🧪 연동 점검</b> 으로 확인하세요. 통과하면 남은 건 단축어뿐입니다.
-        </div>
-
-        <div style="font-size:12px; font-weight:800; margin:0 0 6px;">단축어 만들기</div>
-        <div style="font-size:11px; color:var(--text-secondary); line-height:1.9;">
-          단축어 앱 → <b>단축어</b> 탭 → <b>+</b> → 이름 <b>운동전송</b><br>
-          동작을 <b>순서대로 추가</b>하면 됩니다. 끌어옮길 일 없어요.<br><br>
-          <b>①</b> 대기 — <b>10초</b><br>
-          <b>②</b> 최근 사진 가져오기 — <b>2장</b><br>
-          <b>③</b> <span style="color:var(--text-danger); font-weight:700;">이미지 변환 — JPEG</span> (입력: ②)<br>
-          <b>④</b> 목록에서 항목 가져오기 — <b>첫 번째 항목</b> (입력: ③)<br>
-          <b>⑤</b> Base64로 인코딩 (입력: <b>④</b>)<br>
-          <b>⑥</b> 목록에서 항목 가져오기 — <b>마지막 항목</b> (입력: ③)<br>
-          <b>⑦</b> Base64로 인코딩 (입력: <b>⑥</b>)<br>
-          <b>⑧</b> 텍스트 — photo 자리에 <b>⑤</b>, photo2 자리에 <b>⑦</b><br>
-          <b>⑨</b> URL의 콘텐츠 가져오기 — <b>POST</b>, 본문 <b>파일</b> → ⑧의 텍스트
-        </div>
-
-        <div style="margin-top:10px; padding:11px 12px; background:var(--bg-danger); border-radius:10px; font-size:11px; color:var(--text-danger); line-height:1.8;">
-          <b>순서가 핵심입니다.</b><br>
-          Base64 인코딩을 <b>사진 2장에 한꺼번에</b> 걸면 결과가 목록이 아니라 텍스트 하나가 됩니다.
-          그러면 <b>목록에서 항목 가져오기</b>가 빈 값을 내고, 사진이 <b>0KB·회색</b>으로 들어갑니다.<br>
-          <span style="opacity:0.85;">사진을 <b>먼저 하나씩 꺼낸 뒤</b> 각각 인코딩해야 합니다.</span>
-        </div>
-
-        <div style="margin-top:10px; padding:11px 12px; background:var(--bg-danger); border-radius:10px; font-size:11px; color:var(--text-danger); line-height:1.8;">
-          <b>③ 이미지 변환(JPEG)이 핵심입니다.</b><br>
-          워치 캡처는 <b>PNG</b> 라서 한 장에 1MB 를 넘깁니다.
-          Firestore 는 한 항목에 1MB 까지만 담기 때문에 그대로 보내면 통째로 거부됩니다.<br>
-          <span style="opacity:0.85;">
-            JPEG 로 바꾸면 <b>800KB → 80KB</b> 로 줄고 글자는 그대로 읽힙니다.
-            워치 캡처는 원래 400px 정도라 <b>크기 조절은 필요 없습니다</b> — 오히려 늘어납니다.
-          </span>
-        </div>
-
-        <div style="font-size:12px; font-weight:800; margin:14px 0 6px;">언제 보낼지 정하기</div>
-        <div style="font-size:11px; color:var(--text-secondary); line-height:1.9;">
-          자동화 탭 → <b>+</b> → <b>특정 시간</b> → 시각 고르기 →
-          동작은 <b>단축어 실행 → 운동전송</b> 하나만.
-          <b>실행 전에 묻기</b>는 반드시 끄세요.<br>
-          운동하는 시간대에 맞춰 <b>3~5개</b> 만들어 두면 됩니다. 예: 07:00 / 12:00 / 18:00 / 22:00
-        </div>
-
-        <div style="margin-top:10px; padding:11px 12px; background:var(--bg-secondary); border-radius:10px; font-size:11px; color:var(--text-tertiary); line-height:1.8;">
-          <b>같은 캡처가 여러 번 와도 괜찮습니다.</b>
-          앱이 이미 읽은 사진을 기억해서 <b>한 번만 기록</b>합니다.
-          그래서 자주 보낼수록 놓치는 운동이 줄어듭니다.<br>
-          <span style="opacity:0.85;">
-            <b>운동 종료</b> 트리거를 쓰면 끝나는 즉시 옵니다. 다만 그 트리거는 iOS 쪽에서
-            조용히 멈추는 일이 잦고, 멈춰도 목록에는 멀쩡히 보입니다.
-            <b>특정 시간</b> 쪽이 훨씬 안정적입니다.
-          </span>
-        </div>
-
-        <div style="margin-top:10px; padding:10px 11px; background:var(--bg-secondary); border-radius:10px; font-size:11px; color:var(--text-tertiary); line-height:1.8;">
-          ⑧의 회색 변수 두 개는 <b>서로 다른 것</b>이어야 합니다 — 앞은 ⑤, 뒤는 ⑦.
-          둘 다 같은 걸 가리키면 같은 사진이 두 번 들어갑니다.
-          한 장만 찍은 날은 ④와 ⑥이 같은 사진이 되는데, 앱이 알아서 한 번만 읽습니다.
-        </div>
-
-        <div style="font-size:11.5px; font-weight:700; margin:14px 0 4px;">⑧의 주소</div>
-        ${box(r.url.replace(currentUser.uid, currentUser.uid.slice(0,4) + '●●●●●●●●'))}
+        ${easy ? `
+        <div style="font-size:12px; color:var(--text-secondary); line-height:1.7; margin-bottom:10px;">워치에서 <b>크라운 + 옆버튼</b>으로 운동 결과를 캡처해 두면 단축어가 보내고, 앱이 읽어서 적어요.</div>
         ${copyBtn('📋 주소 복사', r.url)}
-
-        ${r.viaServer ? `
-        <div style="margin-top:14px; padding:11px 12px; background:var(--bg-success); border-radius:10px; font-size:11.5px; color:var(--text-success); line-height:1.8;">
-          <b>주소만 다시 넣으면 됩니다.</b><br>
-          열쇠가 주소에 같이 들어 있어서, 아래 본문은 <b>이미 넣어둔 것 그대로 두셔도</b> 돼요.
-        </div>` : ''}
-
-        <div style="font-size:11.5px; font-weight:700; margin:16px 0 4px;">⑦의 텍스트 — 순서대로 넣으세요</div>
-        <div style="font-size:11px; color:var(--text-secondary); line-height:1.9; margin-bottom:6px;">
-          <b>1</b> 아래 <b>앞부분</b> 붙여넣기<br>
-          <b>2</b> <b>⑤ 첫 번째 항목</b> 변수 끼우기<br>
-          <b>3</b> 아래 <b>중간</b> 붙여넣기<br>
-          <b>4</b> <b>⑥ 마지막 항목</b> 변수 끼우기<br>
-          <b>5</b> 아래 <b>뒷부분</b> 붙여넣기
+        <div style="height:12px;"></div>
+        ${guideFold('1. 단축어 만들기', '동작 3개', guideSteps([
+          '<b>단축어</b> → <b>+</b> → 이름 <b>운동 보내기</b>',
+          '동작 <b>최근 사진 가져오기</b> (1장)',
+          '동작 <b>이미지 변환</b> (JPEG)',
+          '동작 <b>URL의 콘텐츠 가져오기</b> → 복사한 주소 붙여넣기 → 펼쳐서 <b>방법 POST</b>, <b>본문 파일</b>, 파일 칸에 <b>변환된 이미지</b>',
+        ]), true)}
+        ${guideFold('2. 저절로 보내기', '하루 몇 번 자동 실행', guideSteps([
+          '<b>단축어</b> → <b>자동화</b> → <b>+</b> → <b>특정 시간</b> → 운동 끝나는 시간쯤',
+          '<b>운동 보내기</b> 고르고 <b>실행 전에 묻기</b> 끄기',
+          '이 시간에는 <b>마지막 사진 1장</b>이 전송돼요. 다른 사진이 갈까 걱정되면 이 단계는 빼고, 캡처한 뒤 단축어를 직접 누르세요.',
+        ]))}
+        <div style="margin:12px 0; font-size:11px; color:var(--text-tertiary); line-height:1.8;">
+          같은 캡처는 여러 번 가도 한 번만 적어요. 예전에 만든 단축어도 그대로 돼요.<br>
+          처음이면 아이폰 <b>Watch 앱 → 일반 → 스크린샷 활성화</b>를 켜 주세요.<br>
+          🔒 복사한 주소는 비밀번호처럼 다뤄 주세요.
         </div>
-
-        ${box(maskKey(r.bodyHead))}
-        ${copyBtn('📋 앞부분 복사', r.bodyHead)}
-
-        ${box(r.bodyMid)}
-        ${copyBtn('📋 중간 복사', r.bodyMid)}
-
-        ${box(r.bodyTail)}
-        ${copyBtn('📋 뒷부분 복사', r.bodyTail)}
-
-        <div style="font-size:11px; color:var(--text-tertiary); line-height:1.7; margin-top:8px;">
-          🔒 <b>●●●</b> 부분은 일부러 가려놨어요. <b>복사 버튼을 쓰면 진짜 값이 복사</b>됩니다.
-          이 화면을 캡처해서 남에게 보여줘도 안전해요.
-          <span style="color:var(--text-warning);">단, 단축어의 텍스트 칸에는 진짜 값이 들어가니 그 화면은 캡처하지 마세요.</span>
-        </div>
-
-        <div style="margin-top:18px; padding:11px 12px; background:var(--bg-secondary); border-radius:10px; font-size:11px; color:var(--text-secondary); line-height:1.8;">
-          <b>먼저 켜두세요</b> — 아이폰 <b>Watch 앱 → 일반 → 스크린샷 활성화</b><br>
-          <b>확인</b> — 운동 하나 끝내고 캡처한 뒤, 운동 탭의 <b>📜 자동으로 들어온 기록 보기</b>에서 뭐가 들어왔는지 볼 수 있어요.
-        </div>
-
-        <div style="margin-top:12px; padding:11px 12px; background:var(--bg-secondary); border-radius:10px; font-size:11px; color:var(--text-tertiary); line-height:1.8;">
-          이 열쇠로는 <b>내 수신함에 사진을 넣는 것만</b> 됩니다. 데이터를 읽거나 지울 수는 없어요.
-          그래도 새어 나간 것 같으면 아래에서 다시 발급하세요. 예전 열쇠는 바로 못 쓰게 됩니다.
-        </div>
-        <button onclick="if(confirm('열쇠를 다시 만들면 지금 단축어는 작동하지 않아요. 새 본문을 다시 붙여넣어야 합니다. 계속할까요?')) openWatchPhotoSetup(true)" style="width:100%; margin-top:8px; padding:10px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); color:var(--text-secondary); border-radius:10px; font-size:11.5px; font-weight:700; cursor:pointer; font-family:inherit;">🔄 전송 열쇠 다시 발급</button>
+        <button onclick="testWatchUpload()" style="width:100%; padding:11px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); color:var(--text-secondary); border-radius:10px; font-size:12px; font-weight:700; cursor:pointer; font-family:inherit;">🧪 연결 점검</button>
+        ${guideFold('주소 바꾸기', '주소가 남에게 보였을 때', relayAddressBlock('workout', 'openWatchPhotoSetup'))}` : `
+        <div style="padding:11px 12px; background:var(--bg-warning); color:var(--text-warning); border-radius:10px; margin-bottom:12px; font-size:12px; line-height:1.7;">아직 전용 주소가 없어요. 아래에서 한 번 받아 주세요.</div>
+        ${r.viaServer ? relayAddressBlock('workout', 'openWatchPhotoSetup') : '<div style="font-size:12px; color:var(--text-secondary);"><b>설정 → 알림</b>에서 서버를 먼저 연결해 주세요.</div>'}`}
       </div>
     </div>`;
   modal.classList.add('show');
@@ -11621,7 +11495,7 @@ function openHealthSyncGuide() {
           <b>MyPlanner 아이폰 앱</b>에서 이 화면을 열면 워치 운동을 캡처 없이 자동으로 넣을 수 있어요.
         </div>`}
         <div style="margin-top:12px;">
-        ${guideFold('📸 캡처로 넣기', '건강 앱 연결이 안 될 때', `
+        ${guideFold('📸 캡처로 넣기', '워치 캡처 · 런데이 · 나이키런', `
           <div style="font-size:11.5px; color:var(--text-secondary); line-height:1.8;">
             운동이 끝나고 워치에서 <b>크라운 + 옆버튼</b>으로 캡처하면 단축어가 앱으로 보내요. 런데이·나이키런 화면도 읽어요.
             ${pushServerUrl() ? '' : '<br><b>설정 → 알림</b>에서 서버를 연결하면 도착 알림도 와요.'}
@@ -22458,7 +22332,7 @@ async function openPayAutoGuide() {
           '<b>단축어</b> → <b>자동화</b> → <b>+</b> → <b>알림</b> → 카드·토스 앱 고르기',
           '필터에 <b>메시지에 결제 포함</b> (카드사가 승인이라고 보내면 <b>승인</b>)',
           '동작에서 <b>URL의 콘텐츠 가져오기</b>를 넣고 복사한 주소 붙여넣기',
-          '그 동작을 펼쳐 <b>방법 POST</b>, <b>본문 JSON</b> → 텍스트 추가: 키 <code>text</code>, 값 <b>단축어 입력</b>',
+          '그 동작을 펼쳐 <b>방법</b>은 <b>POST</b>, <b>본문</b>은 <b>파일</b>, 파일 칸에는 <b>단축어 입력</b>',
           '<b>실행 전에 묻기</b> 끄기, ⓘ → 개인정보 보호 → <b>잠겨 있을 때 실행 허용</b> 켜기',
         ]), true)}
         ${card('🟡 카카오톡 알림', '카드사가 카톡으로 보낼 때', [

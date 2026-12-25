@@ -839,7 +839,7 @@ async function handleRelayExpense(request, env, url) {
   else if (parsed && parsed.fields && parsed.fields.text) text = String(parsed.fields.text.stringValue || '');
   else if (parsed && typeof parsed.text === 'string') text = parsed.text;
   else if (url && url.searchParams.get('text')) text = url.searchParams.get('text');
-  else text = stripBreaks(raw).slice(0, 2000);
+  else text = (url && url.searchParams.get('src') === 'noti' ? String(raw || '') : stripBreaks(raw)).slice(0, 2000);   // 앱 알림은 줄 구분이 있어야 앱 이름과 가맹점을 가린다
 
   // ⚡ 결제 알림 캡처(src=shot) — 화면 글자 전체라 문자보다 길다. 앱이 결제 줄만 골라낸다.
   const src = String((url && url.searchParams.get('src')) || (parsed && typeof parsed.src === 'string' && parsed.src) || '') === 'shot' ? 'shot' : '';
@@ -908,8 +908,33 @@ async function handleRelayExpense(request, env, url) {
   return json({ ok: true, chars: text.length, src: src || undefined, push: pushed });
 }
 
+// 📸 본문이 사진 파일 그대로면 꺼낸다 (단축어 'URL의 콘텐츠 가져오기 → 본문: 파일 → 사진').
+//   단축어에서 base64·글자 조립을 하지 않아도 되게 서버가 대신 한다. 사진이 아니면 null.
+function imageInBody(b) {
+  const at = (sig, from, to) => { for (let i = from; i <= to - sig.length; i++) { let k = 0; while (k < sig.length && b[i + k] === sig[k]) k++; if (k === sig.length) return i; } return -1; };
+  const head = Math.min(b.length, 2048);
+  const lastAt = (sig) => { for (let i = b.length - sig.length; i >= 0; i--) { let k = 0; while (k < sig.length && b[i + k] === sig[k]) k++; if (k === sig.length) return i; } return -1; };
+  let i = at([0xff, 0xd8, 0xff], 0, head);
+  if (i >= 0) { const e = i ? lastAt([0xff, 0xd9]) : -1; return { mime: 'image/jpeg', data: b.subarray(i, e > i ? e + 2 : b.length) }; }
+  i = at([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a], 0, head);
+  if (i >= 0) { const e = i ? lastAt([0x49, 0x45, 0x4e, 0x44]) : -1; return { mime: 'image/png', data: b.subarray(i, e > i ? e + 8 : b.length) }; }
+  if (at([0x66, 0x74, 0x79, 0x70, 0x68, 0x65], 0, head) >= 0) return { mime: 'image/heic', data: b };   // ftyphe… = 아이폰 원본 사진
+  return null;
+}
+function toB64(u8) {
+  let s = '';
+  for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+
 async function handleRelayWorkout(request, env, url) {
-  const raw = await request.text();
+  const bytes = new Uint8Array(await request.arrayBuffer());
+  const pic = imageInBody(bytes);
+  if (pic && (pic.mime === 'image/heic' || pic.data.length > 660000)) {
+    return json({ error: '사진이 커서 못 받았어요. 단축어에서 사진 다음에 <이미지 변환 — JPEG> 동작을 넣어주세요' }, 413);
+  }
+  const raw = pic ? JSON.stringify({ fields: { photo: { stringValue: toB64(pic.data) }, photoMime: { stringValue: pic.mime } } })
+    : new TextDecoder().decode(bytes);
 
   // 단축어는 본문을 '파일'로 보낸다. 그러면 앞뒤에 multipart 껍데기나 BOM 이 붙어 와서
   // 그냥 JSON.parse 하면 깨진다. Firestore 는 알아서 받아주지만 여기서는 직접 벗겨야 한다.
