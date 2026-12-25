@@ -17,7 +17,7 @@ import DASHBOARD_HTML from './dashboard.html';
 import { readPay, findSamePay, guessCat } from './pay.js';
 import { cleanPayload, planSync, syncedAsset, putState, getState, pairDevice, unpairDevice, isPaired, deviceUid, overlay } from './broker.js';
 
-const VERSION = '2026-12-22.1';
+const VERSION = '2026-12-25.1';
 const enc = (s) => new TextEncoder().encode(s);
 const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';');
 
