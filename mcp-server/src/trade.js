@@ -21,6 +21,7 @@ export function readTrade(text, now = Date.now()) {
   if (!sell && !/매수/.test(side) && !gather) return null;
   if (sell) return { sell: true };
   if (!(qty > 0 && price > 0 && qty < 1e6 && price < 1e8)) return { noqty: true };
+  if (num((field(t, '잔량').match(/[\d,.]+/) || [])[0]) > 0) return { noqty: true };   // 키움 부분체결 안내 — 전량체결 안내가 또 오므로 겹치지 않게 넘긴다
   // 미국 주식은 한국 시각 밤~새벽에 체결된다 → 미국 날짜로 맞춘다 (앱의 자동매수 회차 날짜와 같은 기준)
   const date = new Date(now + (usd ? -5 : 9) * 3600e3).toISOString().slice(0, 10);
   return { trade: { qty, price, currency: usd ? 'USD' : 'KRW', order: (field(t, '주문번호').match(/\d{3,20}/) || [''])[0],
@@ -75,10 +76,10 @@ export function applyTrade(a0, fixed, tr, fx) {
     mine.exactAmount = Math.round(mine.exactAmount + tr.qty * krw); mine.qty += tr.qty; mine.price = mine.exactAmount / mine.qty; mine.lastQty = tr.qty; mine.at = tr.at; kind = 'part';
   } else {
     // 같은 체결을 카톡과 증권사 앱이 따로 알린 것 (한쪽에 주문번호가 없다)
-    if (a.lots.some((l) => l.actual && l.tradeDate === tr.date && l.lastQty === tr.qty && Math.abs(l.price / krw - 1) < 0.01 && (!l.order || !tr.order) && tr.at - l.at < 600e3)) return { dup: true };
+    if (a.lots.some((l) => l.actual && l.tradeDate === tr.date && l.lastQty === tr.qty && Math.abs(l.price / krw - 1) < 0.01 && (!l.order && !tr.order ? l.unit === tr.price && tr.at - l.at < 120e3 : (!l.order || !tr.order) && tr.at - l.at < 600e3))) return { dup: true };   // 둘 다 주문번호가 없으면(키움) 단가까지 똑같고 2분 안일 때만 — 연달아 산 것을 빠뜨리지 않게
     const p = plannedBuy(a, fixed, tr, krw);
     const lot = { id: tr.at + Math.random(), source: p ? `🤖 ${p.fixed.name}` : '📩 체결 알림', qty: tr.qty, price: krw, exactAmount: Math.round(tr.qty * krw), date: p ? p.date : tr.date, autoBuy: !!p, fixedId: p ? p.fixed.id : null,
-      actual: true, order: tr.order || '', tradeDate: tr.date, lastQty: tr.qty, at: tr.at, note: p ? '정기매수 (실제 체결)' : '추가매수 (실제 체결)' };
+      actual: true, order: tr.order || '', tradeDate: tr.date, lastQty: tr.qty, unit: tr.price, at: tr.at, note: p ? '정기매수 (실제 체결)' : '추가매수 (실제 체결)' };
     if (p) a.lots = a.lots.filter((l) => !(l.autoBuy && !l.actual && l.fixedId === p.fixed.id && l.date === p.date));   // 그 회차의 추정치 대신
     a.lots.push(lot); kind = p ? 'planned' : 'extra';
   }

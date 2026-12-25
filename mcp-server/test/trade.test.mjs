@@ -39,3 +39,13 @@ test('미국 주식: 달러·소수점·미국 날짜', () => {
   assert.equal(out.kind, 'planned'); assert.equal(out.asset.qty, 103.5123); assert.ok(applyTrade(list[1], [], r.trade, 0).error);
 });
 test('종목이 하나로 정해지지 않으면 고르지 않는다', () => assert.equal(matchAsset([A(), A({ id: 2 })], kis()), null));
+test('키움 체결 안내 (실제 문구 모양)', () => {
+  const now = at('2026-12-28T21:43:00'), m = (p, left = 0) => `[키움증권 체결 안내]\n▶종목명: 시험 ETF(QQQM)\n▶매수수량: 1주\n▶잔량: ${left}주\n▶체결단가: USD ${p}\n▶계좌번호: 12**-**34`;
+  const a = { id: 1, name: 'x', type: '해외ETF', ticker: 'QQQM', qty: 26, price: 400000, lots: [{ qty: 26, price: 400000, date: '2026-11-26' }] };
+  const go = (x, p, t) => applyTrade(x, [], readTrade(m(p), t).trade, 1480), r = go(a, '283.2000', now);
+  assert.equal(r.kind, 'extra'); assert.equal(r.asset.qty, 27);
+  assert.equal(go(r.asset, '283.2000', now + 5000).dup, true);
+  assert.equal(go(r.asset, '283.9000', now + 60000).asset.qty, 28);       // 이어서 또 산 것
+  assert.equal(go(r.asset, '283.2000', now + 240000).asset.qty, 28);
+  assert.deepEqual(readTrade(m('283.2', 2), now), { noqty: true });
+});
