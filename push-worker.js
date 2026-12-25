@@ -40,7 +40,7 @@
 // CORS 헤더를 만들 때 쓰려고 이번 요청의 env 를 잠깐 들고 있는다.
 // ALLOWED_ORIGIN 은 배포마다 고정된 값이라, 요청이 겹쳐도 결과가 달라지지 않는다.
 // 배포가 실제로 반영됐는지 주소창에서 확인하려고 둔다. 코드를 고칠 때마다 올린다.
-const WORKER_VERSION = '2026-12-25.5';
+const WORKER_VERSION = '2026-12-25.6';
 const ROUTE_LIST = ['/push/subscribe', '/push/unsubscribe', '/push/test', '/push/send',
   '/push/plan', '/push/status', '/relay/workout', '/relay/expense', '/relay/ping', '/widget', '/version', '/keys/status', '/keys/issue', '/keys/revoke', '/account/delete', '/widget/todo', '/holidays', '/backup/now', '/backup/list', '/backup/get', '/backup/restore', '/backup/status'];
 
@@ -58,6 +58,7 @@ export default {
       if (url.pathname === '/push/test' && request.method === 'POST') return await handleTest(request, env);
       if (url.pathname === '/push/send' && request.method === 'POST') return await handleSend(request, env);
       if (url.pathname === '/push/plan' && request.method === 'POST') return await handlePlan(request, env);
+      if (url.pathname === '/relay/workout' && url.searchParams.get('ev') === '1' && (request.method === 'GET' || request.method === 'POST')) return await handleWorkoutSignal(env, url);
       if (url.pathname === '/relay/workout' && request.method === 'POST') return await handleRelayWorkout(request, env, url);
       if (url.pathname === '/relay/expense' && request.method === 'POST') return await handleRelayExpense(request, env, url);
       // 주소창(GET)으로도 열 수 있게 둔다 — 배포가 됐는지 눈으로 확인하는 용도
@@ -925,6 +926,26 @@ function toB64(u8) {
   let s = '';
   for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
   return btoa(s);
+}
+
+// ⌚ 운동 시작·종료 신호 (?ev=1) — 단축어가 주소만 부른다. 시간 계산과 저장은 비서 서버가 한다
+async function handleWorkoutSignal(env, url) {
+  const tok = url.searchParams.get('t') || '';
+  const who = await resolveRelayToken(env, tok, 'workout');
+  if (!who) return json({ error: '이 주소는 폐기됐거나 틀렸어요. 앱의 운동 자동 기록에서 주소를 다시 복사해주세요' }, 401);
+  let d = null;
+  try {
+    const res = env.MCP && await env.MCP.fetch('https://mcp/workout/signal?s=' + encodeURIComponent(url.searchParams.get('s') || ''), { method: 'POST', headers: { 'X-Relay-Token': tok } });
+    if (res && res.ok) d = await res.json();
+  } catch (e) {}
+  if (!d) return json({ error: '지금은 기록하지 못했어요. 잠시 뒤 다시 해주세요' }, 503);
+  await noteRelay(env, who.uid, 'workout', 'signal', d.state !== 'failed');
+  const msg = d.state === 'added' ? { title: '⌚ 운동을 기록했어요', body: `${d.sport} ${d.minutes}분` }
+    : d.state === 'pending' ? { title: '⏸️ 운동 기록 승인이 필요해요', body: `${d.sport} ${d.minutes}분 — 앱에서 승인해 주세요` }
+    : d.state === 'failed' ? { title: '⚠️ 운동을 기록하지 못했어요', body: `${d.minutes}분 운동 — 앱에서 직접 적어 주세요` }
+    : d.first ? { title: `✅ ${d.sport} 자동 기록이 연결됐어요`, body: '시작 신호를 받았어요. 끝나면 시간을 적을게요' } : null;
+  if (msg) { try { await sendToUser(env, who.uid, { ...msg, tag: 'workout-' + Date.now() }); } catch (e) {} }
+  return json({ ok: true, state: d.state, minutes: d.minutes });
 }
 
 async function handleRelayWorkout(request, env, url) {

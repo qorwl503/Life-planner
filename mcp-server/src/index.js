@@ -17,8 +17,9 @@ import DASHBOARD_HTML from './dashboard.html';
 import { readPay, findSamePay, guessCat } from './pay.js';
 import { cleanPayload, planSync, syncedAsset, putState, getState, pairDevice, unpairDevice, isPaired, deviceUid, overlay } from './broker.js';
 import { liveValues } from './quotes.js';
+import { step, SIGNAL_SPORTS, already, kstDate, sessionsOf } from './workout-signal.js';
 
-const VERSION = '2026-12-25.3';
+const VERSION = '2026-12-25.4';
 const enc = (s) => new TextEncoder().encode(s);
 const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';');
 
@@ -1480,12 +1481,12 @@ async function handleBrokerSync(request, env) {
 // 💳 알림 서버(myplanner-push)가 넘긴 결제를 바로 가계부에 적는다.
 //   신분은 단축어 전용 주소의 토큰으로 확인한다 — 두 서버가 같은 PUSH_KV 에서 해시로 대조한다.
 //   handled:false 면 아무것도 적지 않은 것 → 알림 서버가 예전처럼 앱 수신함에 넣는다.
-async function payUid(env, tok) {
+async function payUid(env, tok, purpose = 'expense') {
   if (!env.PUSH_KV || !/^[0-9a-f]{40,128}$/.test(String(tok || ''))) return '';
   const h = b64url(new Uint8Array(await crypto.subtle.digest('SHA-256', enc(String(tok)))));
   let rec = null;
   try { rec = JSON.parse((await env.PUSH_KV.get('rt:' + h)) || 'null'); } catch (e) {}
-  return rec && rec.uid && rec.purpose === 'expense' ? String(rec.uid) : '';
+  return rec && rec.uid && rec.purpose === purpose ? String(rec.uid) : '';
 }
 async function handlePay(request, env) {
   if (request.method !== 'POST' || request.headers.get('Origin')) return json({ error: 'not allowed' }, 405);
@@ -1523,6 +1524,45 @@ async function handlePay(request, env) {
   return json({ handled: true, results });
 }
 
+// ⌚ 운동 시작·종료 신호 (단축어 '운동' 자동화). 종료 때 걸린 시간으로 운동을 적는다
+async function handleWorkoutSignal(request, env) {
+  if (request.method !== 'POST' || request.headers.get('Origin')) return json({ error: 'not allowed' }, 405);
+  const uid = await payUid(env, request.headers.get('X-Relay-Token'), 'workout');
+  if (!uid || !allowedUids(env).includes(uid)) return json({ error: '허용되지 않은 계정' }, 401);
+  if (!rateOk('wsig|' + uid)) return json({ error: '너무 자주 보냄' }, 429);
+  const code = new URL(request.url).searchParams.get('s') || '', sport = Object.hasOwn(SIGNAL_SPORTS, code) ? SIGNAL_SPORTS[code] : '기타';
+  const now = Date.now(), key = 'wsig:' + uid + ':' + (sport === '기타' ? '' : code);   // 종목마다 따로 잰다
+  let prev = null;
+  try { prev = JSON.parse((await env.PUSH_KV.get(key)) || 'null'); } catch (e) {}
+  const st = step(prev, now);
+  if (st.kind === 'ignored') return json({ ok: true, state: 'ignored' });
+  if (st.kind === 'start') {
+    await env.PUSH_KV.put(key, JSON.stringify(st.state), { expirationTtl: 90 * 86400 });
+    return json({ ok: true, state: 'start', first: st.first, sport });
+  }
+  const date = kstDate(st.start), minutes = st.minutes, path = fpath('workoutLog', date);
+  let r;
+  try {
+    const token = await userIdToken(env, uid, 'assistant');
+    const cfg = await assertEnabled(env, token, uid);
+    const ctx = { uid, profile: 'assistant', app: '운동 신호', token, cfg };
+    r = await writeChange(env, ctx, 'add_workout', { date, sport, minutes }, [path], (d) => {
+      const old = (d.workoutLog && d.workoutLog[date]) || null;
+      if (already(old, sport, minutes, now)) return { noop: true, summary: '' };
+      const log = old ? JSON.parse(JSON.stringify(old)) : {};
+      log.sessions = [...sessionsOf(log), { sport, minutes, kcal: 0, at: now, via: 'signal' }];
+      log.minutes = log.sessions.reduce((x, y) => x + (Number(y.minutes) || 0), 0);
+      log.kcal = log.sessions.reduce((x, y) => x + (Number(y.kcal) || 0), 0);
+      log.note = log.sessions.map((y) => (Number(y.dist) > 0 && y.unit ? `${y.sport} ${y.dist}${y.unit}` : y.sport || '운동')).join(' · ');
+      log.done = true;
+      return { fields: { workoutLog: { [date]: log } }, mask: [path], summary: `운동 자동 기록: ${date} ${sport} ${minutes}분`, target: { kind: 'workout', date }, before: old, after: log };
+    });
+  } catch (e) { r = { error: str(e && e.message, 120) }; }
+  // 저장이 안 됐어도 닫는다 — 열어 두면 다음 시작이 종료로 읽힌다. 못 적은 것은 알림으로 알린다
+  await env.PUSH_KV.put(key, JSON.stringify(st.state), { expirationTtl: 90 * 86400 });
+  return json({ ok: true, state: r.ok ? 'added' : r.noop ? 'duplicate' : r.pending ? 'pending' : 'failed', date, sport, minutes });
+}
+
 const AuthUi = {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -1534,6 +1574,9 @@ const AuthUi = {
     }
     if (url.pathname === '/pay/ingest') {
       try { return await handlePay(request, env); } catch (e) { return json({ handled: false, reason: str((e && e.message) || '저장 실패', 120) }, 503); }
+    }
+    if (url.pathname === '/workout/signal') {
+      try { return await handleWorkoutSignal(request, env); } catch (e) { return json({ error: '저장 실패' }, 503); }
     }
     if (url.pathname !== '/authorize') return new Response('Not found', { status: 404 });
     try {
