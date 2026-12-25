@@ -40,7 +40,7 @@
 // CORS 헤더를 만들 때 쓰려고 이번 요청의 env 를 잠깐 들고 있는다.
 // ALLOWED_ORIGIN 은 배포마다 고정된 값이라, 요청이 겹쳐도 결과가 달라지지 않는다.
 // 배포가 실제로 반영됐는지 주소창에서 확인하려고 둔다. 코드를 고칠 때마다 올린다.
-const WORKER_VERSION = '2026-12-25.1';
+const WORKER_VERSION = '2026-12-25.2';
 const ROUTE_LIST = ['/push/subscribe', '/push/unsubscribe', '/push/test', '/push/send',
   '/push/plan', '/push/status', '/relay/workout', '/relay/expense', '/relay/ping', '/widget', '/version', '/keys/status', '/keys/issue', '/keys/revoke', '/account/delete', '/widget/todo', '/holidays', '/backup/now', '/backup/list', '/backup/get', '/backup/restore', '/backup/status'];
 
@@ -1217,6 +1217,14 @@ function cleanWidgetData(w) {
   if (w.months && typeof w.months === 'object') {
     for (const k of Object.keys(w.months).filter(k => /^\d{4}-\d{2}$/.test(k)).sort().slice(0, 14)) out.months[k] = cleanMonth(w.months[k]);
   }
+  // 📆 다른 해·다른 달 (일정·운동 있는 날만)
+  if (w.far && typeof w.far === 'object') {
+    out.far = {};
+    for (const k of Object.keys(w.far).filter(k => /^\d{4}-\d{2}$/.test(k)).sort().slice(0, 62)) {
+      out.far[k] = (Array.isArray(w.far[k]) ? w.far[k] : []).slice(0, 31).filter(x => Array.isArray(x) && x[0] >= 1 && x[0] <= 31)
+        .map(x => [num(x[0]), Math.min(9, num(x[1])), x[2] ? 1 : 0, str(x[3], 4), (Array.isArray(x[4]) ? x[4] : []).slice(0, 4).map(v => str(v, 40)).filter(Boolean)]);
+    }
+  }
   out.week = (Array.isArray(w.week) ? w.week : []).slice(0, 7).map(x => ({
     d: num(x && x.d), w: str(x && x.w, 2), n: Math.min(99, num(x && x.n)), sun: !!(x && x.sun), sat: !!(x && x.sat),
   }));
@@ -1245,6 +1253,9 @@ function widgetView(plan, date) {
   }
   todos.sort((a, b) => (a.done - b.done) || String(a.at || '99').localeCompare(String(b.at || '99')));
   const done = todos.filter(t => t.done).length;
+  // 먼 달은 날마다 겹치지 않게 '오늘 것' 한 벌에만 들어 있다
+  const far0 = (plan && plan.widget && plan.widget.far) || {}, far = {};
+  for (const k of Object.keys(far0)) far[k] = far0[k].map(x => [x[0], x[1], x[2], x[3], (x[4] || []).slice()]);
   // 📆 달력에서 넣은 일정 — 앱이 열리기 전에도 그 날짜 칸에 보이게
   const months = {};
   for (const k of Object.keys(w.months || {})) months[k] = (w.months[k] || []).map(x => ({ ...x, t: (x.t || []).slice() }));
@@ -1255,6 +1266,11 @@ function widgetView(plan, date) {
     const last = o.endDate && o.endDate > o.date ? o.endDate : o.date;
     for (let k = 0, cur = o.date; k < 62 && cur <= last; k++) {
       const mk = cur.slice(0, 7), dd = Number(cur.slice(8, 10));
+      if (far[mk]) {
+        let f = far[mk].find(x => x[0] === dd);
+        if (!f) far[mk].push(f = [dd, 0, 0, '', []]);
+        if (!f[4].includes(label)) { f[1]++; f[4].push(label); }
+      }
       for (const arr of [months[mk], mk === w.mon ? month : null]) {
         if (!arr) continue;
         const cell = arr.find(x => x && x.d === dd);
@@ -1268,7 +1284,7 @@ function widgetView(plan, date) {
   return {
     todos, count: { done, total: todos.length },
     workout: w.workout || null, spent: w.spent || 0, spend: w.spend || null, living: w.living || null, goals: w.goals || null,
-    upcoming: w.upcoming || [], asset: w.asset || null, week: w.week || [], mon: w.mon || '', month, months, cats: w.cats || [],
+    upcoming: w.upcoming || [], asset: w.asset || null, week: w.week || [], mon: w.mon || '', month, months, far, cats: w.cats || [],
     // 남은 날은 오늘(한국 시간) 기준으로 센다 — 지난 것은 음수(D+). 다가오는 것 가까운 순, 그다음 지난 것 최근 순
     ddays: (w.ddays || []).map(x => ({ t: x.t, e: x.e, n: Math.round((Date.parse(x.date + 'T00:00:00Z') - Date.parse(date + 'T00:00:00Z')) / 86400000) }))
       .sort((a, b) => ((a.n < 0) - (b.n < 0)) || (a.n < 0 ? b.n - a.n : a.n - b.n)).slice(0, 4),
