@@ -1,0 +1,19 @@
+name: shortcut-test
+on: { push: { branches: [shortcut-test] } }
+permissions: { contents: read }
+jobs:
+  sign:
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 shortcuts/make.py && plutil -lint pay.shortcut && sw_vers
+      - run: |
+          mkdir out
+          for m in anyone people-who-know-me; do
+            echo "== $m"; perl -e 'alarm 90; exec @ARGV' shortcuts sign --mode $m --input pay.shortcut --output out/pay-$m.shortcut; echo "exit $?"
+          done
+          ls -l out; head -c 4 out/pay-anyone.shortcut | xxd || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: shortcuts, path: out, if-no-files-found: warn }
