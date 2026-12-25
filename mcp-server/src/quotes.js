@@ -50,8 +50,7 @@ export async function liveValues(raw, app = {}) {
     if (!usd && r.currency !== 'KRW') continue;
     if (usd && !(fx && fx.price > 500 && fx.price < 5000)) continue;
     const price = Number(x.manualPrice) > 0 ? Number(x.manualPrice) : r.price;
-    let v = Number(x.qty) * price * (usd ? fx.price : 1);
-    const k = Number(x.evalCalib && x.evalCalib.ratio); if (k > 0.98 && k < 1.02) v *= k;   // 증권사 화면과의 차이 보정 — 앱과 같다
+    const v = Number(x.qty) * price * (usd ? fx.price : 1);
     const was = Number(app[String(x.id)]);
     if (was > 0 && (v / was > 3 || v / was < 1 / 3)) continue;   // 엉뚱한 시세(액면분할 직후 등)면 쓰지 않는다
     out[String(x.id)] = { value: Math.round(v), at: r.at };

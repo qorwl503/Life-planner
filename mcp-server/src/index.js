@@ -21,7 +21,7 @@ import { learnAutoBuy } from './autobuy.js';
 import { todoSport, sportsOf, todoToFinish, dayAfterTodo } from './workout-link.js';
 import { step, SIGNAL_SPORTS, already, kstDate, sessionsOf, isUnknown, fillKind, planAdd } from './workout-signal.js';
 
-const VERSION = '2026-12-25.9';
+const VERSION = '2026-12-25.10';
 const enc = (s) => new TextEncoder().encode(s);
 const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';');
 
@@ -460,7 +460,8 @@ function assetBrief(x) {
   else if (qty && price && (!x.priceCurrency || x.priceCurrency === 'KRW')) { value = qty * price; src = stk ? '수량×평단(시세 아님)' : '기록 금액'; }
   return { id: String(x.id), name: x.name, type: x.type, ticker: x.ticker || undefined, memo: x.note ? str(x.note, 40) : undefined,
     ...(stk ? { qty, avg_price: price || undefined, currency: x.priceCurrency || undefined } : { balance: Math.round(qty * price), maturity: x.maturity || undefined, rate: x.rate || undefined }),
-    recorded_value: Math.round(value) || undefined, value_source: src || undefined, buy_records: hasLots(x) ? x.lots.length : 0 };
+    recorded_value: Math.round(value) || undefined, value_source: src || undefined, buy_records: hasLots(x) ? x.lots.length : 0,
+    ...(hasLots(x) && x.lots.some((l) => l && l.autoBuy) && stk ? { quantity_is_estimate: true, matched_on: x.assetBaseDate || undefined } : {}) };
 }
 // 이 자산과 이어진 것 — 있으면 이름 바꾸기·삭제를 막는다
 function assetLinks(x, data) {
@@ -496,7 +497,7 @@ async function assetTool(env, ctx, name, a) {
     const current_total = list.reduce((n, x) => n + x.current_value, 0);
     return { current_total, prices_as_of: live ? kstWhen(Date.now()) : undefined, not_live_count: stale || undefined, count: list.length, assets: list.slice(0, 80),
       last_snapshot: sn ? { month: last, total: sn.total, debt: sn.debt, net: sn.net, by_type: sn.byType, saved: sn.date } : undefined,
-      note: '금액은 원. 총자산은 current_total, 종목별 금액은 current_value 를 그대로 쓸 것(조회 시점 시세로 계산됨, 거래소에 따라 최대 20분 지연). 수량×평단으로 추정하지 말 것. app_value 는 앱이 마지막으로 저장한 금액, recorded_value 는 옛 기록. 증권사 실제 매수·매도는 하지 않음' };
+      note: '금액은 원. 총자산은 current_total, 종목별 금액은 current_value 를 그대로 쓸 것(조회 시점 시세로 계산됨, 거래소에 따라 최대 20분 지연). 수량×평단으로 추정하지 말 것. app_value 는 앱이 마지막으로 저장한 금액, recorded_value 는 옛 기록. quantity_is_estimate 는 자동매수 추정이 더해진 수량. matched_on 이 35일보다 오래됐으면 사용자에게 증권사 화면으로 한 번 맞추자고 알려 줄 것. 증권사 실제 매수·매도는 하지 않음' };
   }
 
   if (name === 'add_asset') {
