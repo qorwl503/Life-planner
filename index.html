@@ -36851,7 +36851,6 @@ function donut(parent, parts, size, o) {
   s.layoutVertically();
   s.size = new Size(size, size);
   s.backgroundImage = donutImage(parts, size, opt.lw || Math.round(size * 0.15), opt.total);
-  if (opt.bare) { s.addSpacer(); return s; }
   s.addSpacer();
   const put = (text, fs, col, bold) => {
     const r = s.addStack(); r.addSpacer();
@@ -37007,25 +37006,25 @@ function upRows(parent, ups, size, gap) {
 
 // ── 돈 카드 ──────────────────────────────────────────
 // 분류별 값이 아직 안 오면 생활비 고리로 대신 보여준다
-function spendDonut(parent, d, size, maxParts, bare) {
+function spendDonut(parent, d, size, maxParts) {
   const sp = spendOf(d), L = d.living;
   if (sp) {
     const parts = spendParts(sp, maxParts);
-    donut(parent, parts, size, { bare, main: manShort(sp.total), top: size >= 90 ? "이달 지출" : "" });
+    donut(parent, parts, size, { main: manShort(sp.total), top: size >= 90 ? "이달 지출" : "" });
     return { parts, sum: parts.reduce((s, x) => s + x.v, 0) };
   }
   if (L && L.total > 0) {
     const over = L.left < 0;
     donut(parent, [{ v: Math.max(0, L.spent), color: over ? C.gRed : C.gMoney }], size,
-      { bare, total: L.total, main: manShort(L.left), top: size >= 90 ? (over ? "초과" : "남은 돈") : "", color: over ? C.red : C.ink });
-  } else donut(parent, [], size, { bare, main: d.spent > 0 ? manShort(d.spent) : "–" });
+      { total: L.total, main: manShort(L.left), top: size >= 90 ? (over ? "초과" : "남은 돈") : "", color: over ? C.red : C.ink });
+  } else donut(parent, [], size, { main: d.spent > 0 ? manShort(d.spent) : "–" });
   return null;
 }
-function assetDonut(parent, d, size, maxParts, bare) {
+function assetDonut(parent, d, size, maxParts) {
   const mix = mixOf(d);
   if (!mix) return null;
   const parts = mixParts(mix, maxParts), sum = parts.reduce((s, x) => s + x.v, 0);
-  donut(parent, parts, size, { bare, main: signed(d.asset.net, manShort), top: size >= 90 ? (d.asset.debt > 0 ? "순자산" : "총자산") : "" });
+  donut(parent, parts, size, { main: signed(d.asset.net, manShort), top: size >= 90 ? (d.asset.debt > 0 ? "순자산" : "총자산") : "" });
   return { parts, sum };
 }
 const livingColor = (d) => d.living && d.living.left < 0 ? C.red : soft;
@@ -37280,18 +37279,18 @@ function mediumWidget(d, mode) {
 
 // 지출·자산 작은 카드 두 장
 function moneyMinis(parent, d, w, h) {
-  miniCard(parent, w, h, T.money, spendOf(d) ? "이달 지출" : "생활비", (r, s) => spendDonut(r, d, s, 5, true),
+  miniCard(parent, w, h, T.money, spendOf(d) ? "이달 지출" : "생활비", spendOf(d) ? spendOf(d).cats.map((x) => [x[0], x[2], man(x[2])]) : null,
     spendOf(d) ? man(spendOf(d).total) : d.living ? man(d.living.left) : d.spent > 0 ? man(d.spent) : "–",
     spendOf(d) ? (d.living && d.living.total > 0 ? (d.living.left < 0 ? man(d.living.left) + " 초과" : man(d.living.left) + " 남음") : "") : d.living ? (d.living.left < 0 ? "초과" : "남음") : "", livingColor(d));
   parent.addSpacer(6);
   const A = d.asset;
-  miniCard(parent, w, h, T.asset, "자산", mixOf(d) ? (r, s) => assetDonut(r, d, s, 5, true) : null, A ? signed(A.net, manShort) : "–",
+  miniCard(parent, w, h, T.asset, "자산", mixOf(d) ? mixOf(d).map((x) => [x[0], x[1], pct(x[1], mixOf(d).reduce((s, v) => s + v[1], 0))]) : null, A ? signed(A.net, manShort) : "–",
     A && A.diff != null && Math.abs(A.diff) >= 10000 ? (A.diff > 0 ? "+" : "−") + manShort(A.diff) : "", diffColor(A), A && !mixOf(d) ? A.hist : null);
 }
 
-// 중간 위젯 오른쪽 작은 카드 — 도넛(가운데 글자 없이) + 제목·값
-function miniCard(parent, w, h, tone, title, draw, main, sub, subColor, hist) {
-  const low = h < 56, big = w >= 145 && h >= 56;   // 넓으면 글자와 도넛을 키운다
+// 작은 돈 카드 — 왼쪽 제목·값, 오른쪽은 큰 것부터 이름과 값 (작은 도넛은 뭐가 뭔지 안 보여서 글자로)
+function miniCard(parent, w, h, tone, title, top, main, sub, subColor, hist) {
+  const low = h < 56, big = w >= 145 && h >= 56;   // 넓으면 글자를 키운다
   const k = parent.addStack();
   k.size = new Size(w, h);
   k.backgroundColor = tone.bg;
@@ -37304,7 +37303,16 @@ function miniCard(parent, w, h, tone, title, draw, main, sub, subColor, hist) {
   txt(L, main, big ? 20 : 14, C.ink, true).minimumScaleFactor = 0.7;
   if (sub && h >= 47) txt(L, sub, big ? 11 : 9, subColor, true).minimumScaleFactor = 0.7;
   k.addSpacer();
-  if (draw) draw(k, big ? Math.min(52, h - 10) : Math.min(38, h - 8));
+  if (top && top.length) {
+    const fs = big ? 11 : 9, R = k.addStack(); R.layoutVertically();
+    top.slice().sort((a, b) => b[1] - a[1]).slice(0, Math.min(3, Math.floor((h - 8) / (fs * 1.2 + 3)))).forEach((x, i) => {
+      if (i) R.addSpacer(3);
+      const r = R.addStack(); r.size = new Size(Math.floor((w - (big ? 20 : 16)) * (big ? 0.52 : 0.5)), 0); r.centerAlignContent();
+      txt(r, big ? clip(shortCat(x[0]), 5) : clip(shortCat(x[0]).replace(/ETF$/, "") || x[0], 4), fs, soft).minimumScaleFactor = 0.8;
+      r.addSpacer(3); r.addSpacer();
+      txt(r, x[2], fs, C.ink, true).minimumScaleFactor = 0.8;
+    });
+  }
   else if (hist) line(k, hist, 42, 24, C.gAsset);
 }
 
