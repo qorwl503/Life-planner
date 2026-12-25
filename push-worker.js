@@ -871,6 +871,14 @@ async function handleRelayExpense(request, env, url) {
     }
   }
 
+  // 📈 증권사 체결 알림은 수신함에 쌓지 않는다 — 계좌번호·이름이 들어 있고, 앱이 지출로 잘못 읽는다
+  if (!src && /체결|모으기/.test(text) && /증권|한투|키움/.test(text)) {
+    let pushed = { sent: 0 };
+    try { pushed = await sendToUser(env, uid, tradeNotice({ state: 'failed' })); } catch (e) {}
+    await noteRelay(env, uid, 'expense', 'direct', false, { trade: 'failed' });
+    return json({ ok: false, recorded: false, push: pushed });
+  }
+
   // ⚠️ 규칙의 hasOnly 목록에 없는 항목을 넣으면 저장이 통째로 거부된다.
   const proj = env.FIREBASE_PROJECT_ID;
   const apiKey = env.FIREBASE_API_KEY;
