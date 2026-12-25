@@ -7278,21 +7278,28 @@ function toggleTodo(id, e, dayK) {
     } else {
       delete t.completedAt;
     }
+    const linked = linkTodoToWorkout(t, t.dateKey, t.done);
     saveData();
     widgetRefreshSoon();
-    showToast(t.done ? `"${t.title}" 완료!` : `미완료로 복구됨`);
+    showToast(t.done ? `"${t.title}" 완료!` + (linked ? ' 운동에도 표시했어요' : '') : `미완료로 복구됨`);
   }
   renderTodo();
 }
 
-// 🔗 반복되는 운동 할 일 ↔ 운동 기록 — 한쪽만 하면 둘 다 표시된다
-//   · 분류가 '운동'이고 반복되는 것만 ('수영 추첨 확인' 같은 한 번짜리 일은 운동이 아니다)
+// 🔗 운동 할 일 ↔ 운동 기록 — 한쪽만 하면 둘 다 표시된다
+//   · 분류가 '운동'인 것 (반복·한 번짜리 모두). 단 '수영 추첨 확인'처럼 운동하는 일이 아닌 것은 뺀다
 //   · 제목의 종목으로 맞춘다: '수영강습'은 수영을 했을 때만, '운동하기'처럼 종목이 없으면 아무 운동이나
 function workoutTodoSport(t) {
-  if (!t || !t.repeat || !t.repeat.type || catKey(t.tag) !== '운동') return '';
-  return sportMeta(t.title || '').key;
+  if (!t || catKey(t.tag) !== '운동' || NOT_WORKOUT.test(t.title || '')) return '';
+  const sport = sportMeta(t.title || '').key;
+  // 한 번짜리는 제목에 종목이나 '운동'이 있어야 한다 (모르는 일을 멋대로 완료하지 않게)
+  if (!(t.repeat && t.repeat.type) && sport === '기타' && !/운동/.test(t.title || '')) return '';
+  return sport;
 }
-function workoutTodosOn(dateK) { return (todos || []).filter(t => workoutTodoSport(t) && todoRepeatsOn(t, dateK)); }
+const NOT_WORKOUT = /추첨|당첨|접수|확인|등록|신청|예약|결제|입금|환불|취소|문의|상담|구매|구입|주문|사기|준비물|수강료|회비|발표|마감|알아보|연장|양도/;
+function workoutTodosOn(dateK) {
+  return (todos || []).filter(t => workoutTodoSport(t) && (t.repeat && t.repeat.type ? todoRepeatsOn(t, dateK) : t.dateKey === dateK));
+}
 // 운동 → 할 일. 바뀌면 true (저장은 부른 쪽이 한다)
 function linkWorkoutToTodos(dateK) {
   if (dateK > todayKey() || !dayWorkedOut(dateK)) return false;
@@ -7301,7 +7308,8 @@ function linkWorkoutToTodos(dateK) {
     const sport = workoutTodoSport(t);
     if (todoDoneOn(t, dateK) || todoSkippedOn(t, dateK)) continue;
     if (sport !== '기타' && !planDayState(sport, dateK)) continue;
-    (t.doneDates = t.doneDates || {})[dateK] = Date.now();
+    if (t.repeat && t.repeat.type) (t.doneDates = t.doneDates || {})[dateK] = Date.now();
+    else { t.done = true; t.completedAt = Date.now(); }
     changed = true;
   }
   return changed;
@@ -7309,7 +7317,7 @@ function linkWorkoutToTodos(dateK) {
 // 할 일 → 운동. 이미 운동 기록이 있으면 건드리지 않는다
 function linkTodoToWorkout(t, dateK, on) {
   const sport = workoutTodoSport(t);
-  if (!sport || dateK > todayKey()) return false;
+  if (!sport || !dateK || dateK > todayKey()) return false;
   const log = (workoutLog || {})[dateK];
   if (on) {
     if (sport === '기타' ? dayWorkedOut(dateK) : planDayState(sport, dateK)) return false;
@@ -7334,6 +7342,7 @@ function linkFromServer(changes) {
     if (c.target.kind === 'todo' && c.after) {
       const t = (todos || []).find(x => String(x.id) === String(c.target.id));
       const was = (c.before && c.before.doneDates) || {};
+      if (t && !t.repeat && t.done && c.after.done && !(c.before && c.before.done)) changed = linkTodoToWorkout(t, t.dateKey, true) || changed;
       for (const d of Object.keys(c.after.doneDates || {})) if (!was[d] && t && todoDoneOn(t, d)) changed = linkTodoToWorkout(t, d, true) || changed;
     }
   }
@@ -10518,8 +10527,8 @@ function applyWidgetTodoOp(it) {
     if (!want && t.doneDates[date]) { delete t.doneDates[date]; linkTodoToWorkout(t, date, false); return true; }
     return false;
   }
-  if (want && !t.done) { t.done = true; t.completedAt = Number(it.at) || Date.now(); return true; }
-  if (!want && t.done) { t.done = false; delete t.completedAt; return true; }
+  if (want && !t.done) { t.done = true; t.completedAt = Number(it.at) || Date.now(); linkTodoToWorkout(t, t.dateKey, true); return true; }
+  if (!want && t.done) { t.done = false; delete t.completedAt; linkTodoToWorkout(t, t.dateKey, false); return true; }
   return false;
 }
 
