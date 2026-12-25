@@ -37250,7 +37250,7 @@ function mediumWidget(d, mode) {
   const list = todosOf(d), all = list || [], cnt = countOf(d), only = mode === "todo";
   const show = only ? all : all.filter((t) => !t.done), ups = d.upcoming || [], dds = d.ddays || [];
   const body = w.addStack();
-  const rw = 118, lw = only ? iw : iw - rw - 10;
+  const rw = Math.floor(iw * 0.54), lw = only ? iw : iw - rw - 10;   // 돈 칸을 할 일보다 조금 넓게
   const L = body.addStack(); L.layoutVertically();
   L.size = new Size(lw, ih);
   const head = L.addStack();
@@ -37291,20 +37291,20 @@ function moneyMinis(parent, d, w, h) {
 
 // 중간 위젯 오른쪽 작은 카드 — 도넛(가운데 글자 없이) + 제목·값
 function miniCard(parent, w, h, tone, title, draw, main, sub, subColor, hist) {
-  const low = h < 56;
+  const low = h < 56, big = w >= 145 && h >= 56;   // 넓으면 글자와 도넛을 키운다
   const k = parent.addStack();
   k.size = new Size(w, h);
   k.backgroundColor = tone.bg;
   k.cornerRadius = 14;
-  k.setPadding(low ? 3 : 6, 8, low ? 3 : 6, 8);
+  k.setPadding(low ? 3 : big ? 5 : 6, big ? 11 : 8, low ? 3 : big ? 5 : 6, big ? 9 : 8);
   k.centerAlignContent();
   k.url = runUrl("view=money");
   const L = k.addStack(); L.layoutVertically();
-  txt(L, title, 10, tone.ac, true);
-  txt(L, main, 14, C.ink, true).minimumScaleFactor = 0.7;
-  if (sub && h >= 47) txt(L, sub, 9, subColor, true).minimumScaleFactor = 0.7;
+  txt(L, title, big ? 11 : 10, tone.ac, true);
+  txt(L, main, big ? 20 : 14, C.ink, true).minimumScaleFactor = 0.7;
+  if (sub && h >= 47) txt(L, sub, big ? 11 : 9, subColor, true).minimumScaleFactor = 0.7;
   k.addSpacer();
-  if (draw) draw(k, Math.min(38, h - 8));
+  if (draw) draw(k, big ? Math.min(52, h - 10) : Math.min(38, h - 8));
   else if (hist) line(k, hist, 42, 24, C.gAsset);
 }
 
