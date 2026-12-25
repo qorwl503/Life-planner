@@ -3495,6 +3495,7 @@ function render() {
     setTimeout(() => {
       window._lastInboxCheck = Date.now();
       try { drainWorkoutInbox(true); } catch (e) { console.warn('운동 수신함 처리 실패:', e); }
+      syncHealthWorkouts(true);
       try { drainExpenseInbox(true); } catch (e) { console.warn('가계부 수신함 처리 실패:', e); }
       try { drainTodoInbox(); } catch (e) { console.warn('위젯 수신함 처리 실패:', e); }
       try { setupInboxWatch(); } catch (e) {}
@@ -10888,6 +10889,7 @@ function setupInboxWatch() {
     if (now - (window._lastInboxCheck || 0) < 30 * 1000) return;
     window._lastInboxCheck = now;
     try { drainWorkoutInbox(true); } catch (e) { console.warn('수신함 확인 실패(' + why + '):', e); }
+    syncHealthWorkouts(true);
     try { drainExpenseInbox(true); } catch (e) {}
     try { drainTodoInbox(); } catch (e) {}
     try { refreshSummaryPlan(why); } catch (e) {}
@@ -11632,8 +11634,107 @@ function nativeHealth() {
   catch (e) { return null; }
 }
 
+// ❤️ 건강 앱 운동 자동 넣기 — 앱을 열거나 다시 볼 때 최근 2주 운동 중 새것만 넣는다.
+//   settings.healthSeen : 이미 처리한 운동 { 고유번호: 시작 시각 } — 지운 기록이 다시 들어오지 않게 한다
+const HEALTH_AUTO_KEY = 'mp_healthAuto';
+const HEALTH_SPORT = [[/interval|hiit|cardio|elliptical|rowing|boxing|martial|dance|skat|ski|snow|stair|step|jump|crosstraining|mixed|waterfitness|paddlesports|paddling/i, '유산소'],
+  [/soccer|football|basketball|volleyball|baseball|softball|tennis|badminton|golf|handball|rugby|hockey|cricket|curling|bowling|lacrosse|squash|racquet|pickleball|waterpolo|disc/i, '구기'],
+  [/mindandbody|taichi/i, '요가'], [/hik/i, '등산'], [/barre|gymnast|weightlifting|calisthenics/i, '근력'], [/preparation/i, '스트레칭']];
+function healthSport(type) {
+  const t = String(type || '');
+  const hit = HEALTH_SPORT.find(([re]) => re.test(t));
+  return hit ? hit[1] : sportMeta(t).key;
+}
+function healthAutoOn() { try { return localStorage.getItem(HEALTH_AUTO_KEY) === '1'; } catch (e) { return false; } }
+
+// 건강 앱에서 온 목록 → workoutLog. 넣은 것만 돌려준다
+function applyHealthWorkouts(list, now = Date.now()) {
+  const seen = { ...(settings.healthSeen || {}) };
+  const rows = (list || []).map(w => {
+    const from = Date.parse(w.startDate), to = Date.parse(w.endDate) || from + (Number(w.duration) || 0) * 1000;
+    const sport = healthSport(w.workoutType);
+    const nd = normalizeDist(sport, w.totalDistance, 'm');
+    return { id: String(w.platformId || w.startDate), from, to, sport, minutes: Math.round((Number(w.duration) || 0) / 60),
+      kcal: Math.round(Number(w.totalEnergyBurned) || 0), dist: sportMeta(sport).unit ? nd.dist : 0, unit: sportMeta(sport).unit ? nd.unit : '' };
+  }).filter(x => x.from && x.minutes >= 1).sort((a, b) => a.from - b.from || b.kcal - a.kcal);
+  const added = [];
+  let touched = false;
+  const done = [];
+  for (const x of rows) {
+    // 워치와 러닝앱이 같은 운동을 각각 적은 것 — 시간이 절반 넘게 겹치면 한 번만
+    const twin = done.some(y => Math.min(x.to, y.to) - Math.max(x.from, y.from) > Math.min(x.to - x.from, y.to - y.from) / 2);
+    done.push(x);
+    if (seen[x.id]) continue;
+    seen[x.id] = x.from; touched = true;
+    if (twin) continue;
+    const at = new Date(x.from), dateK = at.getFullYear() + '-' + String(at.getMonth() + 1).padStart(2, '0') + '-' + String(at.getDate()).padStart(2, '0');
+    const prev = workoutLog[dateK] || {};
+    const sessions = workoutSessions(prev).map(s => ({ ...s }));
+    // 캡처·손으로 이미 적은 같은 운동이면 새로 넣지 않고 빈 값만 채운다
+    const old = sessions.find(s => !s.hid && (s.sport === x.sport || (s.sport === '기타' && Math.abs((Number(s.minutes) || 0) - x.minutes) <= 3)));
+    if (old) {
+      old.hid = x.id;
+      if (!(Number(old.minutes) > 0)) old.minutes = x.minutes;
+      if (!(Number(old.kcal) > 0)) old.kcal = x.kcal;
+      if (!(Number(old.dist) > 0) && x.dist > 0) { old.dist = x.dist; old.unit = x.unit; }
+    } else {
+      const s = { sport: x.sport, minutes: x.minutes, kcal: x.kcal, dist: x.dist, unit: x.unit, at: now, hid: x.id };
+      sessions.push(s);
+      added.push({ ...s, date: dateK });
+    }
+    workoutLog[dateK] = { ...prev, sessions };
+    recalcWorkoutDay(dateK);
+  }
+  for (const k of Object.keys(seen)) if (now - seen[k] > 60 * 86400000) delete seen[k];
+  if (touched) settings.healthSeen = seen;
+  return { added, touched };
+}
+
+let _healthBusy = false, _healthLast = 0;
+async function syncHealthWorkouts(silent = true) {
+  const H = nativeHealth();
+  if (!H || !healthAutoOn() || _healthBusy || (silent && Date.now() - _healthLast < 60000)) return 0;
+  _healthBusy = true;
+  try {
+    if (!photosReady()) await waitForAuthUser(6000);
+    if (!photosReady()) return 0;
+    await waitForCloudLoad();   // 로드 전에 넣으면 뒤늦게 온 클라우드 데이터가 덮어쓴다
+    const end = new Date();
+    const r = await H.queryWorkouts({ startDate: new Date(end - 14 * 86400000).toISOString(), endDate: end.toISOString(), limit: 100 });
+    _healthLast = Date.now();
+    const { added, touched } = applyHealthWorkouts(r && r.workouts);
+    if (touched) saveData();
+    if (added.length) {
+      const what = added.map(x => formatWorkoutNote(x.sport, x.dist, x.unit) + ' ' + x.minutes + '분').join(' · ');
+      logSyncEvent('workout', '❤️ ' + what, '건강 앱에서 ' + added.length + '건');
+      showToast(added.length === 1 ? '❤️ ' + what + ' 기록했어요' : '❤️ 운동 ' + added.length + '건 기록했어요');
+      if (currentTab === 'workout') renderWorkout();
+      if (currentTab === 'calendar') renderCalendar();
+    } else if (!silent) showToast('새 운동이 없어요');
+    return added.length;
+  } catch (e) {
+    console.warn('건강 앱 읽기 실패:', e);
+    if (!silent) showToast('건강 앱을 못 읽었어요: ' + String((e && e.message) || e).slice(0, 50));
+    return 0;
+  } finally { _healthBusy = false; }
+}
+async function setHealthAuto(on) {
+  try { localStorage.setItem(HEALTH_AUTO_KEY, on ? '1' : '0'); } catch (e) {}
+  if (on) await syncHealthWorkouts(false); else showToast('자동 넣기를 껐어요');
+  openHealthSyncGuide();
+}
+
 function healthTestBlock() {
   if (!isNativeApp()) return '';
+  if (healthAutoOn()) return `
+        <div style="margin-top:12px; padding:11px 12px; background:var(--bg-success); border-radius:10px; font-size:11.5px; color:var(--text-success); line-height:1.8;">
+          <b>❤️ 건강 앱 자동 넣기가 켜져 있어요.</b><br>
+          워치 운동이 앱을 열 때 저절로 들어와요. 이제 캡처하지 않아도 돼요.
+          <div style="display:flex; gap:6px; margin-top:8px;">
+            <button onclick="syncHealthWorkouts(false)" style="flex:1; padding:10px; border:none; background:var(--accent-tab, #6B5B96); color:#fff; border-radius:10px; font-size:12px; font-weight:700; cursor:pointer; font-family:inherit;">지금 확인</button>
+            <button onclick="setHealthAuto(false)" style="padding:10px 14px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); color:var(--text-secondary); border-radius:10px; font-size:12px; cursor:pointer; font-family:inherit;">끄기</button>
+          </div>
+        </div>`;
   return `
         <div style="margin-top:12px; padding:11px 12px; background:var(--bg-info); border-radius:10px; font-size:11.5px; color:var(--text-info); line-height:1.8;">
           <b>❤️ 건강 앱에서 바로 가져오기 (시험)</b><br>
@@ -11642,7 +11743,7 @@ function healthTestBlock() {
         </div>`;
 }
 
-function healthTestReport(title, lines, tone) {
+function healthTestReport(title, lines, tone, extra = '') {
   modal.innerHTML = `
     <div class="modal">
       <div class="modal-handle"></div>
@@ -11654,6 +11755,7 @@ function healthTestReport(title, lines, tone) {
       <div style="padding:0 16px 20px;">
         <div style="padding:11px 12px; background:var(--bg-${tone}); color:var(--text-${tone}); border-radius:10px; font-size:12px; line-height:1.8; font-weight:700;">${escapeHTML(title)}</div>
         <div style="margin-top:10px; font-size:11.5px; color:var(--text-secondary); line-height:1.9;">${lines.map(l => escapeHTML(l)).join('<br>')}</div>
+        ${extra}
       </div>
     </div>`;
   modal.classList.add('show');
@@ -11692,7 +11794,8 @@ async function testHealthWorkouts() {
       if (w.totalDistance) bits.push((w.totalDistance / 1000).toFixed(2) + 'km');
       return bits.join(' · ');
     });
-    healthTestReport('✅ 된다! 건강 앱에서 운동 ' + list.length + '개를 읽었어요', lines.concat(['', '이 화면을 캡처해서 보내주시면 자동으로 넣는 기능을 이어서 만들게요.']), 'success');
+    healthTestReport('✅ 된다! 건강 앱에서 운동 ' + list.length + '개를 읽었어요', lines.concat(['', '켜면 앱을 열 때 새 운동이 저절로 들어가요. 이미 적은 운동은 두 번 넣지 않아요.']), 'success',
+      '<button onclick="setHealthAuto(true)" style="width:100%; margin-top:12px; padding:12px; border:none; background:var(--accent-tab, #6B5B96); color:#fff; border-radius:11px; font-size:13px; font-weight:700; cursor:pointer; font-family:inherit;">❤️ 자동으로 넣기 켜기</button>');
   } catch (e) {
     const msg = String((e && (e.message || e.code)) || e);
     const noEnt = /entitlement|not authorized|권한|missing/i.test(msg);
@@ -11860,6 +11963,8 @@ function addWorkoutSession(dateK, s) {
       x.sport === sport && Number(x.minutes) === minutes && Number(x.kcal) === kcal &&
       now - (Number(x.at) || 0) < 10 * 60 * 1000);
     if (dup) return false;
+    // 건강 앱에서 이미 들어온 운동의 캡처가 뒤늦게 온 것
+    if (list.some(x => x.hid && x.sport === sport && minutes > 0 && Math.abs(Number(x.minutes) - minutes) <= 2)) return false;
   }
 
   // 🔧 워치 요약이 한 화면에 안 들어가면 두 장을 찍게 된다.
@@ -32701,6 +32806,8 @@ const PRIVACY_SECTIONS = [
     b: `<b>계정</b> — 이메일 주소, 비밀번호<br>
         <b>내가 적은 것</b> — 가계부(날짜·금액·카테고리·메모), 자산(종목·수량·평단), 할일, 운동 기록, 목표, 관심종목<br>
         <b>운동 사진</b> — 워치 캡처를 올린 경우에 한해 그 이미지<br>
+        <b>건강 앱의 운동</b> — 아이폰 앱에서 자동 넣기를 켠 경우에 한해 종목·시간·칼로리·거리. 읽기만 하며 광고에 쓰지 않습니다<br>
+        <b>결제 알림</b> — 결제 자동 기록을 켠 경우에 한해 단축어가 보낸 문자·알림 글. 비서 서버가 읽어 결제만 가계부에 적고, 결제가 아닌 글은 저장하지 않습니다<br>
         <b>API 키</b> — 직접 넣은 Gemini·YouTube 키<br><br>
         위치, 연락처, 주소록, 통화 기록은 받지 않습니다.`
   },
