@@ -17702,6 +17702,8 @@ async function runRecalcAutoBuy(assetId, fixedId) {
     if (!allowFractional) {
       newQty = Math.floor(newQty); // 내림 (잔돈 남김)
     } else {
+      const k = Number(asset.autoBuyRatio && asset.autoBuyRatio.k);   // 배운 실제 체결 비율
+      if (k >= 0.8 && k <= 1.2) newQty *= k;
       newQty = parseFloat(newQty.toFixed(4));
     }
     if (newQty <= 0) return; // 한 주도 못 사는 경우 스킵
@@ -17727,6 +17729,22 @@ async function runRecalcAutoBuy(assetId, fixedId) {
   renderAsset();
 }
 
+// 🤖 자동매수 추정 ↔ 실제 비교: 실제 보유로 맞출 때, 그동안 자동으로 더한 수량이 실제와 얼마나 달랐는지 배운다.
+//    앱(index.html)과 비서 서버(src/autobuy.js)가 같은 식이다. 15% 넘게 다르면 배우지 않는다 (설정 금액이 다르거나 따로 산 것)
+function learnAutoBuy(asset, realQty, date) {
+  const auto = (asset.lots || []).filter(l => l && l.autoBuy);
+  const est = auto.reduce((s, l) => s + (Number(l.qty) || 0), 0);
+  const base = (asset.lots || []).filter(l => l && !l.autoBuy).reduce((s, l) => s + (Number(l.qty) || 0), 0);
+  const real = Number(realQty) - base;
+  if (!(est > 0) || !(base > 0) || !(real > 0)) return null;
+  const ratio = real / est, out = { times: auto.length, estimated: parseFloat(est.toFixed(4)), actual: parseFloat(real.toFixed(4)), ratio: parseFloat(ratio.toFixed(4)), learned: false };
+  if (auto.length < 3 || ratio < 0.85 || ratio > 1.15) return out;
+  const k = (Number(asset.autoBuyRatio && asset.autoBuyRatio.k) || 1) * ratio;
+  if (k < 0.8 || k > 1.2) return out;
+  asset.autoBuyRatio = { k: parseFloat(k.toFixed(5)), at: date, times: auto.length };
+  out.learned = true;
+  return out;
+}
 async function processAutoBuy(fixed) {
   if (!fixed.autoBuy) {
     console.log(`⏸️ ${fixed.name} - autoBuy=false, 스킵`);
@@ -18117,6 +18135,8 @@ async function processAutoBuy(fixed) {
           fixed.carry = 0;   // 남는 돈은 그대로 빠진다 (ISA 정수 매수 등)
         }
       } else {
+        const k = Number(asset.autoBuyRatio && asset.autoBuyRatio.k);   // 지난번 맞출 때 배운 실제 체결 비율
+        if (k >= 0.8 && k <= 1.2) newQty *= k;
         newQty = parseFloat(newQty.toFixed(4));
         fixed.carry = 0;   // 소수점으로 다 사면 남는 돈이 없다
       }
@@ -21657,6 +21677,8 @@ function saveAssetReviewItems() {
         // 🔧 기존 lot(자동매수 포함)을 전부 치우고, 캡처 기준 단일 lot으로 교체.
         //    "보정 시점까지의 실제 보유"를 한 줄로 확정 → 이후 자동매수가 이 위에 쌓임.
         //    이렇게 하면 나중에 자동매수가 더 들어와도 합계가 정확히 맞음.
+        learnAutoBuy(existing, realQty, today);
+        if (existing.lots && existing.lots.length) existing.lotHistory = [...(existing.lotHistory || []), { at: today, lots: existing.lots }].slice(-6);   // 예전 기록 보관
         existing.lots = [{
           id: Date.now() + Math.random(),
           source: `🎯 캡처 보정 ${today}`,
@@ -31948,7 +31970,8 @@ function getAllocationBuckets7() {
 //  우선순위: 라이브 시세 > OCR 평가금액 > lots 원가 합 > qty*price
 // 증권사 평가금액과 앱 계산값의 구조적 차이(장외 시세·환율 스프레드 등)를 비율로 기억한다.
 // 이 범위를 벗어나면 보정이 아니라 다른 문제(수량 오류 등)이므로 적용하지 않는다.
-const EVAL_CALIB_MIN = 0.85, EVAL_CALIB_MAX = 1.15;
+// 환율·장외 시세 차이는 보통 1% 안쪽이다. 더 크면 수량이 다른 것이므로 덮지 않는다 (예전 0.85~1.15 는 SPYM·QQQM 을 8% 부풀렸다)
+const EVAL_CALIB_MIN = 0.98, EVAL_CALIB_MAX = 1.02;
 
 // 캡처로 읽은 증권사 평가금액을 기준으로 보정 비율을 세운다.
 // 시세를 아직 못 받았으면 대기시켰다가 assetKrwValue 에서 확정한다.
@@ -31956,7 +31979,9 @@ function setEvalCalibration(asset, brokerEval) {
   const be = Number(brokerEval) || 0;
   if (be <= 0) return;
   if (DEPOSIT_TYPES.includes(asset.type)) return;   // 납입형은 잔액이 곧 평가액
-  const raw = Number(liveAssetData[asset.id]?.krwValue) || 0;
+  // krwValue 는 시세를 받을 때의 '옛 수량'으로 곱한 값일 수 있다 → 지금 수량으로 다시 곱한다
+  const lv = liveAssetData[asset.id];
+  const raw = Number(lv?.krwPrice) > 0 && Number(asset.qty) > 0 ? Number(lv.krwPrice) * Number(asset.qty) : (Number(lv?.krwValue) || 0);
   if (raw > 0) {
     const ratio = be / raw;
     if (ratio > EVAL_CALIB_MIN && ratio < EVAL_CALIB_MAX) {

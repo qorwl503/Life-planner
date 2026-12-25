@@ -17,10 +17,11 @@ import DASHBOARD_HTML from './dashboard.html';
 import { readPay, findSamePay, guessCat } from './pay.js';
 import { cleanPayload, planSync, syncedAsset, putState, getState, pairDevice, unpairDevice, isPaired, deviceUid, overlay } from './broker.js';
 import { liveValues } from './quotes.js';
+import { learnAutoBuy } from './autobuy.js';
 import { todoSport, sportsOf, todoToFinish, dayAfterTodo } from './workout-link.js';
 import { step, SIGNAL_SPORTS, already, kstDate, sessionsOf, isUnknown, fillKind, planAdd } from './workout-signal.js';
 
-const VERSION = '2026-12-25.8';
+const VERSION = '2026-12-25.9';
 const enc = (s) => new TextEncoder().encode(s);
 const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';');
 
@@ -430,7 +431,7 @@ async function editExpense(env, ctx, name, a) {
 }
 
 // 📈 자산 — 앱 안의 '기록'만 다룬다. 증권사 실제 주문(매수·매도)은 이 서버에 아예 없다 (2026-12-21 사용자 결정)
-//    연결 보호: 매수 기록(lot)이 있는 종목의 수량·평단, 자동매수(고정지출 assetInfo 이름+종류로 연결)·가계부 투자기록·재무목표와 이어진 자산의 이름/삭제는 앱에서만
+//    매수 기록(lot)이 있는 종목은 rebase 로 실제 보유에 맞춘다. 연결 보호: 자동매수(고정지출 assetInfo 이름+종류로 연결)·가계부 투자기록·재무목표와 이어진 자산의 이름/삭제는 앱에서만
 const DEPOSIT_TYPES = ['청약', '예적금', '현금', '부동산', '퇴직금'];
 const STOCK_TYPES = ['주식', '국내주식', '미국주식', '해외주식', 'ETF', '국내ETF', '해외ETF', '펀드'];
 const ASSET_TYPES = ['국내주식', '미국주식', '국내ETF', '해외ETF', '펀드', '채권', '금', '달러', '예적금', '청약', '현금', '부동산', '퇴직금', '기타'];
@@ -438,6 +439,15 @@ const ASSET_TYPES = ['국내주식', '미국주식', '국내ETF', '해외ETF', '
 const INVEST_CATS = ['투자', '저축', '주식', '국내주식', '미국주식', 'ETF', '국내ETF', '해외ETF', '펀드', '채권', '금', '달러', '예적금', '청약', '현금', '부동산'];
 const isStock = (t) => STOCK_TYPES.includes(t);
 const hasLots = (x) => Array.isArray(x.lots) && x.lots.length > 0;
+const lotCost = (lots) => lots.reduce((n, l) => n + (Number(l.exactAmount) > 0 ? Number(l.exactAmount) : (Number(l.qty) || 0) * (Number(l.price) || 0)), 0);
+// 매수 기록이 있는 종목을 '지금 실제 보유'로 맞춘다 — 앱의 🎯 캡처 보정과 같은 모양. 자동매수는 이 날 다음 회차부터 더해진다. 예전 기록은 lotHistory 에 남긴다
+function rebase(x, date) {
+  x.lotHistory = [...(Array.isArray(x.lotHistory) ? x.lotHistory : []), { at: date, lots: x.lots }].slice(-6);
+  x.lots = [{ id: Date.now() + Math.random(), source: `🎯 실제 보유로 맞춤 ${date}`, qty: Number(x.qty), price: Number(x.price), date, fxDiscount: null, buyRate: null, autoBuy: false, fixedId: null,
+    exactAmount: Math.round(Number(x.qty) * Number(x.price)), isCaptureBase: true, note: `AI 비서가 실제 보유로 맞춤 (${date})` }];
+  x.qty = parseFloat(Number(x.qty).toFixed(4)); x.price = Math.round(Number(x.price)); x.priceCurrency = 'KRW'; delete x.avgBuyRate;
+  x.assetBaseDate = date; x.ocrSnapshot = { date, evalAmount: null, profitPct: null, profitAmount: null };
+}
 const kstWhen = (at) => { const t = new Date(Number(at) + 9 * 3600e3).toISOString(); return t.slice(5, 10).replace('-', '/') + ' ' + t.slice(11, 16); };
 function assetBrief(x) {
   const dep = DEPOSIT_TYPES.includes(x.type), stk = isStock(x.type);
@@ -544,10 +554,10 @@ async function assetTool(env, ctx, name, a) {
   const stk = isStock(x0.type);
   if (a.balance !== undefined && stk) return { error: '주식·ETF·펀드는 잔액 대신 수량(qty)·평단(avg_price)으로 고쳐 주세요' };
   if ((a.qty !== undefined || a.avg_price !== undefined || a.currency !== undefined) && !stk) return { error: '수량·평단·통화는 주식·ETF·펀드만 있어요. 이 자산은 잔액(balance)으로 고쳐 주세요' };
-  if ((a.qty !== undefined || a.avg_price !== undefined) && hasLots(x0)) return { error: '매수 기록(lot)으로 계산되는 종목이라 수량·평단은 앱에서 직접 고쳐 주세요' };
-  if (a.balance !== undefined && DEPOSIT_TYPES.includes(x0.type) && hasLots(x0)) return { error: '납입 기록이 있는 자산이라 잔액이 어긋나지 않게 앱에서 직접 바꿔 주세요' };
+  if (a.qty !== undefined && hasLots(x0) && !(Number(a.qty) > 0)) return { error: '매수 기록이 있는 종목은 수량을 0으로 만들 수 없어요. 다 팔았으면 앱에서 정리해 주세요' };
+  if (hasLots(x0) && a.currency === 'USD') return { error: '매수 기록이 있는 종목은 원화 평단으로 맞춰 주세요 (매입금액(원) ÷ 수량)' };
   if (a.name !== undefined && str(a.name, 30) !== x0.name && links.includes('자동매수')) return { error: '자동매수가 이름으로 연결된 자산이라 이름은 앱에서 바꿔 주세요' };
-  let before = null;
+  let before = null, check = null;
   return writeChange(env, ctx, name, a, ['assets'], (data) => {
     const list = Array.isArray(data.assets) ? data.assets.slice() : [];
     const i = list.findIndex((x) => x && String(x.id) === id);
@@ -561,7 +571,10 @@ async function assetTool(env, ctx, name, a) {
     if (a.ticker !== undefined) { const v = str(a.ticker, 20); if (v !== (x.ticker || '')) { x.ticker = v; what.push('종목코드'); } }
     if (a.balance !== undefined) {
       const v = numIn(a.balance, 0, 1e12); if (v === null) return { error: '잔액이 이상해요' };
-      if (Math.round(v) !== Math.round((Number(x.qty) || 1) * (Number(x.price) || 0))) { x.qty = 1; x.price = Math.round(v); what.push('잔액'); }
+      if (Math.round(v) !== Math.round((Number(x.qty) || 1) * (Number(x.price) || 0))) {
+        if (DEPOSIT_TYPES.includes(x.type) && hasLots(x)) x.initialBalance = Math.round(v) - lotCost(x.lots);   // 납입 기록은 그대로 두고 기준 잔액만 맞춘다
+        x.qty = 1; x.price = Math.round(v); what.push('잔액');
+      }
     }
     if (a.qty !== undefined) { const v = numIn(a.qty, 0, 1e9); if (v === null) return { error: '수량이 이상해요' }; if (v !== Number(x.qty)) { x.qty = v; what.push('수량'); } }
     if (a.avg_price !== undefined) { const v = numIn(a.avg_price, 0, 1e10); if (v === null) return { error: '평단이 이상해요' }; if (v !== Number(x.price)) { x.price = v; what.push('평단'); } }
@@ -569,11 +582,12 @@ async function assetTool(env, ctx, name, a) {
     if (a.maturity !== undefined) { if (a.maturity && !DATE_RE.test(String(a.maturity))) return { error: '만기일 형식은 YYYY-MM-DD' }; if ((a.maturity || '') !== (x.maturity || '')) { if (a.maturity) x.maturity = a.maturity; else delete x.maturity; what.push('만기일'); } }
     if (a.rate !== undefined) { const r = numIn(a.rate, 0, 30); if (r === null) return { error: '금리는 0~30%' }; if (r !== Number(x.rate || 0)) { x.rate = r; what.push('금리'); } }
     if (!what.length) return { noop: true, summary: '바꿀 내용이 없어요 (이미 그 값이에요)' };
+    if (what.includes('수량') || what.includes('평단')) { if (hasLots(x)) { check = a.qty !== undefined ? learnAutoBuy(x, Number(a.qty), kstToday()) : null; rebase(x, kstToday()); } delete x.evalCalib; delete x.evalCalibPending; }
     x.editedBy = 'ai'; x.editedAt = Date.now();
     list[i] = x;
     const newVal = stk ? `${Number(x.qty) || 0}주 평단 ${(Number(x.price) || 0).toLocaleString('ko-KR')}` : `${Math.round((Number(x.qty) || 1) * (Number(x.price) || 0)).toLocaleString('ko-KR')}원`;
     const vchg = what.some((w) => ['잔액', '수량', '평단'].includes(w)) ? ` ${oldVal} → ${newVal}` : '';
-    return { fields: { assets: list }, mask: ['assets'], summary: `자산 수정(${what.join('·')}): ${x.name}${vchg}`, target: { kind: 'asset', id }, before, after: x, result: assetBrief(x) };
+    return { fields: { assets: list }, mask: ['assets'], summary: `자산 수정(${what.join('·')}): ${x.name}${vchg}`, target: { kind: 'asset', id }, before, after: x, result: { ...assetBrief(x), auto_buy_check: check ? { ...check, note: check.learned ? '다음 자동매수부터 이 비율을 반영함' : '추정과 실제가 많이 다르거나 회차가 적어 배우지 않음. 앱의 자동매수 금액이 실제와 같은지, 따로 산 것이 있는지 사용자에게 알려 줄 것' } : undefined } };
   }, {
     onConflictAbort: (data) => {
       const cur = (Array.isArray(data.assets) ? data.assets : []).find((x) => x && String(x.id) === id);
@@ -782,7 +796,7 @@ const TOOLS_WRITE = [
     inputSchema: { type: 'object', required: ['name', 'type'], properties: { name: { type: 'string' }, type: { type: 'string', enum: ASSET_TYPES },
       qty: { type: 'number' }, avg_price: { type: 'number', description: '평균 매입 단가' }, currency: { type: 'string', enum: ['KRW', 'USD'] }, ticker: { type: 'string' },
       balance: { type: 'number', description: '잔액·평가금액(원) — 주식류가 아닐 때' }, memo: { type: 'string' }, maturity: { type: 'string' }, rate: { type: 'number' } } } },
-  { name: 'update_asset', description: '자산 1개의 앱 기록 수정 (사용자가 직접 요청했을 때만): 이름·메모, 잔액·만기일·금리, 주식류의 수량·평단·통화·종목코드. 실제 매수·매도가 아니라 기록만 고친다. 매수 기록(lot)이 있는 종목의 수량·평단, 자동매수와 연결된 자산의 이름은 앱에서만. id 는 get_assets 의 id. 앱에서 되돌릴 수 있다.', annotations: W,
+  { name: 'update_asset', description: '자산 1개의 앱 기록 수정 (사용자가 직접 요청했을 때만): 이름·메모, 잔액·만기일·금리, 주식류의 수량·평단·통화·종목코드. 실제 매수·매도가 아니라 기록만 고친다. 매수 기록이 있는 종목은 qty 와 avg_price(원화 평단)를 증권사 화면의 지금 실제 보유 값으로 주면 그 값으로 맞춰지고, 이후 자동매수가 그 위에 쌓인다. 화면에 평단이 없으면 (평가금액 − 손익) ÷ 수량. 여러 종목은 하나씩 부른다. 자동매수와 연결된 자산의 이름은 앱에서만. id 는 get_assets 의 id. 앱에서 되돌릴 수 있다.', annotations: W,
     inputSchema: { type: 'object', required: ['id'], properties: { id: { type: 'string' }, name: { type: 'string' }, memo: { type: 'string' },
       balance: { type: 'number', description: '잔액(원) — 주식류가 아닐 때' }, qty: { type: 'number' }, avg_price: { type: 'number' }, currency: { type: 'string', enum: ['KRW', 'USD'] },
       ticker: { type: 'string' }, maturity: { type: 'string', description: '만기일 YYYY-MM-DD' }, rate: { type: 'number', description: '금리 %' } } } },
