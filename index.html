@@ -17757,7 +17757,7 @@ async function processAutoBuy(fixed) {
   }
   const now = new Date();
   const cycle = fixed.cycle || 'monthly';
-  // 🏦 토스 잔고와 자동으로 맞추는 종목은 실제 산 수량이 그대로 들어온다 → 추정 매수기록을 또 더하면 두 번 잡힌다
+  // 🏦 증권사 잔고와 자동으로 맞추는 종목은 실제 산 수량이 그대로 들어온다 → 추정 매수기록을 또 더하면 두 번 잡힌다
   const synced = findMatchingAsset({ name: fixed.assetInfo.name, type: fixed.assetInfo.type, ticker: fixed.assetInfo.ticker });
   if (synced?.brokerSnapshot?.auto) { fixed.lastBuyDate = now.toISOString(); return; }
   console.log(`🤖 ${fixed.name} 자동매수 점검 (주기:${cycle}, day:${fixed.day}, dow:${fixed.dow})`);
@@ -24917,7 +24917,7 @@ function renderAsset() {
           ` : `
             <button onclick="toggleAssetEditMode()" style="border:none; background:var(--bg-secondary); color:var(--text-secondary); padding:5px 10px; border-radius:999px; font-size:11px; cursor:pointer; font-family:inherit;">✏️ 편집</button>
             <button onclick="startAssetRefreshCapture()" style="border:none; background:rgba(107,91,150,0.12); color:#6B5B96; padding:5px 10px; border-radius:999px; font-size:11px; font-weight:700; cursor:pointer; font-family:inherit;" title="증권 앱 잔고 캡처를 골라 한 번에 갱신">📸 캡처 갱신</button>
-            <button onclick="openTossSyncModal()" style="border:none; background:var(--bg-info); color:var(--text-info); padding:5px 10px; border-radius:999px; font-size:11px; font-weight:700; cursor:pointer; font-family:inherit;">🟦 토스 연동</button>
+            <button onclick="openTossSyncModal()" style="border:none; background:var(--bg-info); color:var(--text-info); padding:5px 10px; border-radius:999px; font-size:11px; font-weight:700; cursor:pointer; font-family:inherit;">🏦 증권사 연동</button>
           `}
         </div>
       </div>`;
@@ -32023,9 +32023,9 @@ function assetKrwValue(a) {
     return raw;
   }
 
-  // 시세가 없을 때만: 토스/증권사 스냅샷 평가금액 폴백
+  // 시세가 없을 때만: 증권사 스냅샷 평가금액 폴백
   const brokerSnap = a.brokerSnapshot;
-  if (brokerSnap?.source === 'toss' && Number(brokerSnap.krwValue) > 0) {
+  if (['toss', 'kiwoom', 'kis'].includes(brokerSnap?.source) && Number(brokerSnap.krwValue) > 0) {
     return Number(brokerSnap.krwValue);
   }
 
@@ -36112,7 +36112,7 @@ function initAuth() {
       }, 4000);
       setTimeout(() => checkAiChanges(true), 3000);   // 🤖 AI 가 바꾼 것 알림
       startLiveSync();   // 📡 켜 둔 동안 바뀐 내용 바로 받기
-      checkTossPairLink();   // 🏦 PC 토스 조회 프로그램이 연 연결 화면
+      checkTossPairLink();   // 🏦 PC 증권사 조회 프로그램이 연 연결 화면
 
       // localStorage에서 AI 캐시 복원 (즉시 표시용)
       try {
@@ -36196,15 +36196,18 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 });
 
-// ===== 토스증권 Open API 동기화 =====
-// 토스 키는 앱·서버에 없다. 집 PC 프로그램(toss-pc)이 조회한 '보유 종목'만 비서 서버를 거쳐 온다.
+// ===== 증권사 잔고 자동 연동 (토스·키움·한국투자) =====
+// 증권사 키는 앱·서버에 없다. 집 PC 프로그램(toss-pc, broker-pc)이 조회한 '보유 종목'만 비서 서버를 거쳐 온다.
+const BROKER_SRC = { toss: '토스', kiwoom: '키움', kis: '한국투자' };
+const brokerSrc = (v) => Object.hasOwn(BROKER_SRC, v) ? v : 'toss';
+const brokerFull = (v) => brokerSrc(v) === 'kis' ? '한국투자증권' : BROKER_SRC[brokerSrc(v)] + '증권';
 async function fetchTossState() {
   if (!currentUser || !currentUser.getIdToken) throw new Error('로그인 후 쓸 수 있어요');
   return mcpApi('/app/broker/status');
 }
 
 function getTossSyncedAssets() {
-  return (assets || []).filter(a => a?.brokerSnapshot?.source === 'toss' || a?.preTossSyncBackup);
+  return (assets || []).filter(a => !!BROKER_SRC[a?.brokerSnapshot?.source] || a?.preTossSyncBackup);
 }
 
 function restoreTossSyncAsset(assetId) {
@@ -36241,7 +36244,7 @@ function restoreTossSyncAsset(assetId) {
 function openTossUndoModal() {
   const synced = getTossSyncedAssets();
   if (!synced.length) {
-    showToast('되돌릴 토스 동기화 기록이 없어요');
+    showToast('되돌릴 증권사 연동 기록이 없어요');
     return;
   }
 
@@ -36272,7 +36275,7 @@ function openTossUndoModal() {
       <div class="modal-handle"></div>
       <div class="modal-header">
         <button class="modal-cancel" onclick="openTossSyncModal()">뒤로</button>
-        <h2>토스 동기화 되돌리기</h2>
+        <h2>증권사 연동 되돌리기</h2>
         <span></span>
       </div>
       <div style="padding:10px 12px; background:var(--bg-warning); border-radius:10px; margin-bottom:12px; font-size:11px; color:var(--text-warning); line-height:1.6;">
@@ -36284,7 +36287,7 @@ function openTossUndoModal() {
 }
 
 function undoTossSync(assetId) {
-  if (!confirm('이 종목을 토스 동기화 직전 상태로 되돌릴까요?')) return;
+  if (!confirm('이 종목을 증권사와 맞추기 직전 상태로 되돌릴까요?')) return;
   if (typeof autoBackupBeforeRestore === 'function') autoBackupBeforeRestore();
   const ok = restoreTossSyncAsset(assetId);
   if (!ok) {
@@ -36292,7 +36295,7 @@ function undoTossSync(assetId) {
     return;
   }
   saveData(true);
-  showToast('토스 동기화를 되돌렸어요');
+  showToast('맞추기 전으로 되돌렸어요');
   openTossUndoModal();
   if (currentTab === 'asset') renderAsset();
 }
@@ -36314,17 +36317,18 @@ function buildTossDiff(items, usdKrw) {
   return (items || []).map(h => {
     const type = tossInferType({ symbol: h.symbol, name: h.name, marketCountry: h.country });
     const sym = String(h.symbol).toUpperCase();
-    // 이미 토스로 연결한 자산이 있으면 그것만. 없을 때만 이름·종목코드가 같은 자산을 '후보'로 보여준다
-    const linked = assets.find(a => a.brokerSnapshot?.source === 'toss' && String(a.brokerSnapshot.symbol).toUpperCase() === sym
+    const src = brokerSrc(h.src);
+    // 이미 이 증권사로 연결한 자산이 있으면 그것만. 없을 때만 이름·종목코드가 같은 자산을 '후보'로 보여준다
+    const linked = assets.find(a => a.brokerSnapshot?.source === src && String(a.brokerSnapshot.symbol).toUpperCase() === sym
       && String(a.brokerSnapshot.accountSeq) === String(h.acct));
     const cand = linked || findMatchingAsset({ name: h.name, type, ticker: h.symbol });
     const matched = cand && !linked && cand.brokerSnapshot?.auto ? null : cand;   // 다른 계좌에 연결된 자산은 후보에서 뺀다
     const isUsd = h.currency === 'USD';
-    const cost = Math.round(isUsd ? h.cost * usdKrw : h.cost), value = Math.round(isUsd ? h.value * usdKrw : h.value);
+    const cost = Math.round(h.costKrw > 0 ? h.costKrw : isUsd ? h.cost * usdKrw : h.cost), value = Math.round(isUsd ? h.value * usdKrw : h.value);
     const appQty = matched ? tossNum(matched.qty) : 0;
     const qtyDiff = parseFloat((h.qty - appQty).toFixed(4));
     return {
-      accountSeq: String(h.acct), symbol: h.symbol, name: h.name || h.symbol, type,
+      src, accountSeq: String(h.acct), symbol: h.symbol, name: h.name || h.symbol, type,
       matchedId: matched ? matched.id : null, matchedName: matched ? matched.name : '', linked: !!(linked && linked.brokerSnapshot.auto),
       appQty, tossQty: h.qty, qtyDiff, currency: h.currency, avgNative: h.avg,
       avgKrw: h.qty > 0 ? Math.round(cost / h.qty) : 0, purchaseAmountKrw: cost, krwValue: value,
@@ -36354,7 +36358,7 @@ function applyTossSync(diffRows) {
       asset = {
         id: Date.now() + Math.random(),
         type: row.type,
-        name: row.matchedId ? row.name + ' (토스)' : row.name,   // 다른 증권사의 같은 종목과 구분
+        name: row.matchedId ? `${row.name} (${BROKER_SRC[row.src]})` : row.name,   // 다른 증권사의 같은 종목과 구분
         ticker: row.symbol || '',
         qty: 0,
         price: 0,
@@ -36392,7 +36396,7 @@ function applyTossSync(diffRows) {
 
     asset.lots = [{
       id: Date.now() + Math.random(),
-      source: `토스 동기화 ${today}`,
+      source: `${BROKER_SRC[row.src]} 동기화 ${today}`,
       qty: row.tossQty,
       price: row.avgKrw,
       date: today,
@@ -36400,7 +36404,7 @@ function applyTossSync(diffRows) {
       fixedId: null,
       exactAmount: row.purchaseAmountKrw || Math.round(row.tossQty * row.avgKrw),
       isCaptureBase: true,
-      note: `토스증권 잔고 기준 확정 (${today})`,
+      note: `${brokerFull(row.src)} 잔고 기준 확정 (${today})`,
     }];
     asset.assetBaseDate = today;
     asset.ocrSnapshot = {
@@ -36408,10 +36412,10 @@ function applyTossSync(diffRows) {
       evalAmount: row.krwValue || null,
       profitPct: row.profitRate ? row.profitRate * 100 : null,
       profitAmount: row.profitAmountKrw || null,
-      source: 'toss',
+      source: row.src,
     };
     asset.brokerSnapshot = {
-      source: 'toss',
+      source: row.src,
       auto: true,                 // 승인한 종목 — 이제부터 PC 가 보내는 잔고로 저절로 맞춘다
       accountSeq: row.accountSeq,
       syncedAt,
@@ -36429,7 +36433,7 @@ function applyTossSync(diffRows) {
     recalcAssetFromLots(asset);
     if (asset.brokerSnapshot?.krwValue) asset.evalAmount = asset.brokerSnapshot.krwValue;
 
-    if (row._mode === 'match') try {   // 따로 추가한 토스 것은 다른 증권사 자동매수를 건드리지 않는다
+    if (row._mode === 'match') try {   // 따로 추가한 것은 다른 증권사 자동매수를 건드리지 않는다
       const capIso = new Date(today + 'T23:59:59').toISOString();
       (budget?.fixed || []).forEach(fx => {
         if (!fx.assetInfo) return;
@@ -36451,7 +36455,7 @@ function tossFrame(body, right) {
       <div class="modal-handle"></div>
       <div class="modal-header">
         <button class="modal-cancel" onclick="closeModal()">닫기</button>
-        <h2>토스증권 자동 연동</h2>
+        <h2>증권사 자동 연동</h2>
         ${right || '<span></span>'}
       </div>${body}
     </div>`;
@@ -36469,15 +36473,17 @@ async function openTossSyncModal() {
   const undoBtn = undo ? `<button onclick="openTossUndoModal()" style="${TOSS_BTN2}">첫 반영 전으로 되돌리기 (${undo}개)</button>` : '';
   if (!st.paired) {
     tossFrame(`<div style="font-size:13px; line-height:1.7; color:var(--text-secondary);">
-      <p style="margin:0 0 10px;">집 PC에서 <b>2-토스조회-켜기</b>를 실행하면 크롬에 이 앱이 열리고 연결할 수 있어요.</p>
-      <p style="margin:0;">토스 키는 PC에만 있고, 앱에는 종목·수량·평단·금액만 와요. 주문 기능은 없어요.</p></div>${undoBtn}`);
+      <p style="margin:0 0 10px;">집 PC에서 <b>1-증권사-연결하기</b>를 실행하면 브라우저에 이 앱이 열리고 연결할 수 있어요.</p>
+      <p style="margin:0;">증권사 키는 PC에만 있고, 앱에는 종목·수량·평단·금액만 와요. 주문 기능은 없어요.</p></div>${undoBtn}`);
     return;
   }
   const rv = (n && n.review) || { fresh: [], missing: [], many: 0 };
   const notes = [];
   if (rv.fresh.length) notes.push(`아직 승인하지 않은 종목 ${rv.fresh.length}개`);
   if (rv.many) notes.push(`한꺼번에 ${rv.many}개가 바뀌어 자동 반영을 멈췄어요`);
-  if (rv.missing.length) notes.push(`토스에서 안 보이는 종목: ${rv.missing.join(', ')} — 다 팔았다면 자산에서 직접 지워 주세요`);
+  const late = Object.entries((n && n.readAt) || {}).filter(([, at]) => n.at - at > 30 * 60000);
+  if (late.length) notes.push(`${late.map(([k]) => brokerFull(k)).join(', ')}은 최근에 읽지 못했어요. PC 창의 안내를 봐 주세요`);
+  if (rv.missing.length) notes.push(`증권사에서 안 보이는 종목: ${rv.missing.join(', ')} — 다 팔았다면 자산에서 직접 지워 주세요`);
   const old = n && Date.now() - n.at > 30 * 60000;
   tossFrame(`
     <div style="padding:12px; background:var(--bg-secondary); border-radius:10px; margin-bottom:12px; font-size:13px; line-height:1.7;">
@@ -36501,16 +36507,16 @@ async function tossUnpair() {
   openTossSyncModal();
 }
 
-// PC 프로그램이 연 주소(#toss-pair=PC 열쇠의 지문)로 들어왔을 때만 — 눌러야 연결된다
+// PC 프로그램이 연 주소(#broker-pair=PC 열쇠의 지문)로 들어왔을 때만 — 눌러야 연결된다
 function checkTossPairLink() {
-  const m = /^#toss-pair=([0-9a-f]{64})$/.exec(location.hash);
+  const m = /^#(?:toss|broker)-pair=([0-9a-f]{64})$/.exec(location.hash);
   if (!m) return;
   try { history.replaceState(null, '', location.pathname); } catch (e) {}
   window._tossDevice = m[1];
   const code = String(parseInt(m[1].slice(0, 8), 16) % 10000).padStart(4, '0');
   tossFrame(`<div style="font-size:14px; line-height:1.7; margin-bottom:14px;"><b>PC 조회 창의 숫자가 이것과 같나요?</b>
     <div style="font-size:30px; font-weight:800; letter-spacing:8px; text-align:center; padding:12px 0;">${code}</div>
-    <div style="font-size:13px; color:var(--text-secondary);">같을 때만 연결해 주세요. PC에 이 숫자가 안 보이면 다른 사람이 보낸 링크일 수 있어요.<br>PC가 켜져 있는 동안 5분마다 종목·수량·평단·금액만 받아 와요. 토스 키는 PC에만 있고, 처음 한 번은 비교해서 승인한 것만 반영돼요.</div></div>
+    <div style="font-size:13px; color:var(--text-secondary);">같을 때만 연결해 주세요. PC에 이 숫자가 안 보이면 다른 사람이 보낸 링크일 수 있어요.<br>PC가 켜져 있는 동안 몇 분마다 종목·수량·평단·금액만 받아 와요. 증권사 키는 PC에만 있고, 처음 한 번은 비교해서 승인한 것만 반영돼요.</div></div>
     <div id="toss-pair-msg" style="font-size:13px; color:var(--text-danger); margin-bottom:8px;"></div>
     <button id="toss-pair-btn" onclick="tossPair()" style="${TOSS_BTN}">숫자가 같아요 · 연결</button>`);
 }
@@ -36529,7 +36535,7 @@ async function loadTossSyncPreview() {
   try {
     const { state } = await fetchTossState();
     if (!state) throw new Error('아직 받은 잔고가 없어요');
-    if (!state.items.length) throw new Error('토스증권에 보유 종목이 없어요');
+    if (!state.items.length) throw new Error('증권사에 보유 종목이 없어요');
     window._tossDiff = buildTossDiff(state.items, state.usdKrw);
     window._tossDiff.forEach(r => { r._approved = !!r._mode && (!r.linked || r.qtyDiff !== 0); });
     renderTossSyncPreview(window._tossDiff, state.usdKrw);
@@ -36554,22 +36560,22 @@ function renderTossSyncPreview(diff, usdKrw) {
         <input type="checkbox" id="toss-ck-${i}" aria-label="${escapeAttr(r.name)} 반영" ${r._approved ? 'checked' : ''} ${r._mode ? '' : 'disabled'} onchange="window._tossDiff[${i}]._approved = this.checked" style="width:20px; height:20px; flex-shrink:0; margin-top:1px;" />
         <div style="flex:1; min-width:0;">
           <div style="font-size:14px; font-weight:700;">${escapeHTML(r.name)} <span style="font-size:11px; font-weight:400; color:var(--text-tertiary);">${escapeHTML(r.symbol)}${r.linked ? ' · 자동 연동 중' : r.isNew ? ' · 앱에 없음' : ''}</span></div>
-          <div style="font-size:12px; color:var(--text-secondary); margin-top:3px;">토스 ${q(r.tossQty)}주 · 평단 ${won(r.avgKrw)} · 평가 ${won(r.krwValue)}</div>
+          <div style="font-size:12px; color:var(--text-secondary); margin-top:3px;">${BROKER_SRC[r.src]} ${q(r.tossQty)}주 · 평단 ${won(r.avgKrw)} · 평가 ${won(r.krwValue)}</div>
           ${r.matchedId ? `<div style="font-size:12px; color:var(--text-secondary); margin-top:2px;">앱 '${escapeHTML(r.matchedName)}' ${q(r.appQty)}주</div>` : ''}
           ${ask ? `<select onchange="tossSetMode(${i}, this.value)" aria-label="같은 자산인지 고르기" style="width:100%; margin-top:7px; padding:9px; border:0.5px solid var(--border-secondary); border-radius:8px; background:var(--bg-primary); color:var(--text-primary); font-size:13px; font-family:inherit;">
             <option value="" ${r._mode ? '' : 'selected'}>골라 주세요 — 수량이 달라요</option>
-            <option value="match" ${r._mode === 'match' ? 'selected' : ''}>같은 자산이에요 (토스 수량으로 맞추기)</option>
-            <option value="add">다른 증권사 것이에요 (토스 것을 따로 추가)</option></select>` : ''}
+            <option value="match" ${r._mode === 'match' ? 'selected' : ''}>같은 자산이에요 (${BROKER_SRC[r.src]} 수량으로 맞추기)</option>
+            <option value="add">다른 증권사 것이에요 (${BROKER_SRC[r.src]} 것을 따로 추가)</option></select>` : ''}
         </div>
       </div>`;
   }).join('');
   tossFrame(`
       <div style="padding:12px; background:var(--bg-secondary); border-radius:10px; margin-bottom:12px; font-size:13px; line-height:1.7;">
-        토스 평가금액 합계 <b>${won(total)}</b>${usdKrw ? ` · 환율 ${Math.round(usdKrw).toLocaleString()}원` : ''}
-        <div style="font-size:12px; color:var(--text-tertiary);">토스 앱의 금액과 비슷한지 먼저 봐 주세요.</div>
+        증권사 평가금액 합계 <b>${won(total)}</b>${usdKrw ? ` · 환율 ${Math.round(usdKrw).toLocaleString()}원` : ''}
+        <div style="font-size:12px; color:var(--text-tertiary);">증권사 앱의 금액과 비슷한지 먼저 봐 주세요.</div>
       </div>
       <div style="border:0.5px solid var(--border-tertiary); border-radius:10px; overflow:hidden; max-height:52vh; overflow-y:auto;">${rows}</div>
-      <div style="font-size:12px; color:var(--text-tertiary); line-height:1.6; margin-top:10px;">체크한 종목은 지금 토스 잔고로 맞추고, 다음부터는 저절로 맞춰져요. 매수·매도는 하지 않아요.</div>`,
+      <div style="font-size:12px; color:var(--text-tertiary); line-height:1.6; margin-top:10px;">체크한 종목은 지금 증권사 잔고로 맞추고, 다음부터는 저절로 맞춰져요. 매수·매도는 하지 않아요.</div>`,
     '<button class="modal-save" onclick="confirmTossSync()">승인</button>');
 }
 
@@ -36579,7 +36585,7 @@ function confirmTossSync() {
   const { updated, created } = applyTossSync(diff);
   delete window._tossDiff;
   closeModal();
-  showToast(`토스 연동 완료 · 맞춤 ${updated}개 · 추가 ${created}개`);
+  showToast(`증권사 연동 완료 · 맞춤 ${updated}개 · 추가 ${created}개`);
   renderAsset();
 }
 

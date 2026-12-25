@@ -15,7 +15,7 @@
 import { OAuthProvider, AuthorizationError, CimdFetchError } from '@cloudflare/workers-oauth-provider';
 import DASHBOARD_HTML from './dashboard.html';
 import { readPay, findSamePay, guessCat } from './pay.js';
-import { cleanPayload, planSync, syncedAsset, putState, getState, pairDevice, unpairDevice, isPaired, deviceUid, overlay } from './broker.js';
+import { cleanPayload, planSync, syncedAsset, putState, getState, pairDevice, unpairDevice, isPaired, deviceUid, overlay, mergeState, coveredBySync, SRC } from './broker.js';
 import { widgetAsset } from './widget-asset.js';
 import { widgetCore } from './widget-core.js';
 import { widgetBrief } from './widget-tool.js';
@@ -25,7 +25,7 @@ import { learnAutoBuy } from './autobuy.js';
 import { todoSport, sportsOf, todoToFinish, dayAfterTodo } from './workout-link.js';
 import { step, SIGNAL_SPORTS, already, kstDate, sessionsOf, isUnknown, fillKind, planAdd } from './workout-signal.js';
 
-const VERSION = '2026-12-26.1';
+const VERSION = '2026-12-26.2';
 const enc = (s) => new TextEncoder().encode(s);
 const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';');
 
@@ -1537,7 +1537,7 @@ async function handleBrokerSync(request, env) {
   if (!p) return json({ error: '잔고 형식이 이상해서 반영하지 않았어요' }, 400);
   const token = await userIdToken(env, uid, 'assistant');
   const cfg = await assertEnabled(env, token, uid);
-  const ctx = { uid, profile: 'assistant', app: '토스 잔고', token, cfg };
+  const ctx = { uid, profile: 'assistant', app: '증권사 잔고', token, cfg };
   const { data } = await fsGet(env, token, uid, ['assets']);
   const plan = planSync(data.assets, p);
   const failed = [];
@@ -1552,11 +1552,11 @@ async function handleBrokerSync(request, env) {
       const x = syncedAsset(before, c.item, p.usdKrw, kstToday(), Date.now());
       list[i] = x;
       return { fields: { assets: list }, mask: ['assets'], target: { kind: 'asset', id: c.id }, before, after: x,
-        summary: `토스 잔고 반영: ${x.name} ${Number(before.qty) || 0}주 → ${x.qty}주 (평단 ${x.price.toLocaleString('ko-KR')}원)` };
+        summary: `${SRC[x.brokerSnapshot.source]} 잔고 반영: ${x.name} ${Number(before.qty) || 0}주 → ${x.qty}주 (평단 ${x.price.toLocaleString('ko-KR')}원)` };
     });
     if (r.ok) applied++; else if (r.error) failed.push(c.id);
   }
-  await putState(env, uid, { at: Date.now(), usdKrw: p.usdKrw, items: p.items, linked: plan.linked, review: plan.review });
+  await putState(env, uid, mergeState(await getState(env, uid), p, plan, Date.now()));
   return json({ ok: true, applied, failed: failed.length, review: plan.review.fresh.length + plan.review.missing.length + plan.review.many });
 }
 
@@ -1595,11 +1595,13 @@ async function recordTrade(env, uid, tr) {
   const t = tr.trade, fx = t.currency === 'USD' ? await usdKrw() : 1;
   const token = await userIdToken(env, uid, 'assistant'), cfg = await assertEnabled(env, token, uid);
   const ctx = { uid, profile: 'assistant', app: '체결 알림', token, cfg };
+  const sync = await getState(env, uid);
   let out = null;
   const r = await writeChange(env, ctx, 'update_asset', { trade: t.order, date: t.date, qty: t.qty }, ['assets', fpath('budget', 'fixed')], (d) => {
     out = null;
     const list = Array.isArray(d.assets) ? d.assets.slice() : [], x = matchAsset(list, tr.text);
     if (!x) { out = { state: 'unknown' }; return { noop: true, summary: '' }; }
+    if (coveredBySync(x, sync, t.date, Date.now())) { out = { state: 'duplicate', name: x.name, qty: t.qty }; return { noop: true, summary: '' }; }
     const n = applyTrade(x, d.budget && d.budget.fixed, t, fx);
     out = { name: x.name, qty: t.qty };
     if (n.dup) { out.state = 'duplicate'; return { noop: true, summary: '' }; }

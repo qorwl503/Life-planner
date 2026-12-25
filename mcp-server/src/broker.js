@@ -7,11 +7,18 @@ const hex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join(''
 const sha = async (s) => new Uint8Array(await crypto.subtle.digest('SHA-256', enc(s)));
 export const MAX_AUTO = 5;          // 한 번에 이보다 많이 바뀌면 자동 반영을 멈춘다
 const DAY = 86400;
+// 증권사 이름표. PC 프로그램은 토스용(toss-pc)과 키움·한투용(broker-pc, broker:'multi') 두 가지가 있다
+export const SRC = { toss: '토스', kiwoom: '키움', kis: '한국투자' };
+const srcOf = (x) => (x && Object.hasOwn(SRC, x.src) ? x.src : 'toss');
 
 // ── 받은 값 검사: 모양이 조금이라도 이상하면 통째로 거절 ──
 const num = (v, hi) => { const n = typeof v === 'number' ? v : NaN; return Number.isFinite(n) && n >= 0 && n <= hi ? n : null; };
 export function cleanPayload(b) {
-  if (!b || b.broker !== 'toss' || !Array.isArray(b.items) || b.items.length > 200) return null;
+  if (!b || !['toss', 'multi'].includes(b.broker) || !Array.isArray(b.items) || b.items.length > 200) return null;
+  const multi = b.broker === 'multi';
+  // 이번에 끝까지 읽은 증권사만 — 못 읽은 곳의 종목을 '사라졌다'고 보지 않게
+  const read = multi ? [...new Set(Array.isArray(b.read) ? b.read : [])] : ['toss'];
+  if (!read.length || read.some((r) => !['toss', 'kiwoom', 'kis'].includes(r)) || (multi && read.includes('toss'))) return null;
   const fx = num(b.usdKrw, 5000);
   const items = [], seen = new Set();
   for (const x of b.items) {
@@ -22,10 +29,13 @@ export function cleanPayload(b) {
     const qty = num(x.qty, 1e9), avg = num(x.avg, 1e10), cost = num(x.cost, 1e13), value = num(x.value, 1e13);
     if (qty === null || avg === null || cost === null || value === null) return null;
     if (x.currency === 'USD' && !(fx > 500)) return null;      // 환율 없이는 원화로 못 바꾼다
-    const k = acct + '|' + symbol; if (seen.has(k)) return null; seen.add(k);
-    if (qty > 0) items.push({ acct, symbol, name: String(x.name || symbol).replace(/[<>\u0000-\u001f]/g, '').slice(0, 40), country: x.country === 'KR' ? 'KR' : String(x.country || '').replace(/[^A-Z]/g, '').slice(0, 3), currency: x.currency, qty, avg, cost, value });
+    const src = multi ? x.src : 'toss';
+    if (!read.includes(src)) return null;
+    const costKrw = x.costKrw === undefined ? 0 : num(x.costKrw, 1e13); if (costKrw === null) return null;
+    const k = src + '|' + acct + '|' + symbol.toUpperCase(); if (seen.has(k)) return null; seen.add(k);
+    if (qty > 0) items.push({ src, acct, symbol, name: String(x.name || symbol).replace(/[<>\u0000-\u001f]/g, '').slice(0, 40), country: x.country === 'KR' ? 'KR' : String(x.country || '').replace(/[^A-Z]/g, '').slice(0, 3), currency: x.currency, qty, avg, cost, value, ...(costKrw ? { costKrw } : {}) });
   }
-  return { broker: 'toss', usdKrw: fx || 0, items };
+  return { broker: b.broker, read, usdKrw: fx || 0, items };
 }
 
 const same = (a, b, eps) => Math.abs(a - b) <= eps;
@@ -42,33 +52,33 @@ const krw = (it, v, fx) => Math.round(it.currency === 'USD' ? v * fx : v);
 
 // 지금 자산 기록과 비교 → 자동으로 맞출 것(changes)과 앱에서 확인할 것(review)
 export function planSync(assets, p) {
-  const linked = (Array.isArray(assets) ? assets : []).filter((a) => a && a.brokerSnapshot && a.brokerSnapshot.source === 'toss' && a.brokerSnapshot.auto === true);
-  const key = (acct, sym) => String(acct) + '|' + String(sym).toUpperCase();
-  const byKey = new Map(p.items.map((it) => [key(it.acct, it.symbol), it]));
+  const linked = (Array.isArray(assets) ? assets : []).filter((a) => a && a.brokerSnapshot && p.read.includes(a.brokerSnapshot.source) && a.brokerSnapshot.auto === true);
+  const key = (src, acct, sym) => src + '|' + String(acct) + '|' + String(sym).toUpperCase();
+  const byKey = new Map(p.items.map((it) => [key(srcOf(it), it.acct, it.symbol), it]));
   const used = new Set(), changes = [], missing = [];
   for (const a of linked) {
-    const s = a.brokerSnapshot, k = key(s.accountSeq, s.symbol), it = byKey.get(k);
+    const s = a.brokerSnapshot, k = key(s.source, s.accountSeq, s.symbol), it = byKey.get(k);
     if (!it) { missing.push(a.name); continue; }
     used.add(k);
     const qtyDiff = !same(Number(a.qty) || 0, it.qty, 0.00011);
     const avgDiff = !same(Number(s.avgNative) || 0, it.avg, Math.max(0.005, it.avg * 1e-6)) || !same(Number(s.quantity) || 0, it.qty, 0.00000051);
     if (qtyDiff || avgDiff) changes.push({ id: String(a.id), item: it });
   }
-  const fresh = p.items.filter((it) => !used.has(key(it.acct, it.symbol))).map((it) => it.name);
+  const fresh = p.items.filter((it) => !used.has(key(srcOf(it), it.acct, it.symbol))).map((it) => it.name);
   const review = { fresh, missing, many: changes.length > MAX_AUTO ? changes.length : 0 };
   return { linked: linked.length, changes: review.many ? [] : changes, review };
 }
 
-// 자산 1개를 토스 잔고에 맞춘 새 기록 (앱 applyTossSync 와 같은 모양)
+// 자산 1개를 증권사 잔고에 맞춘 새 기록 (앱 applyTossSync 와 같은 모양)
 export function syncedAsset(a, it, fx, today, now) {
-  const x = JSON.parse(JSON.stringify(a)), s = x.brokerSnapshot;
-  const cost = nextCostKrw(s, it, fx), avgKrw = it.qty > 0 ? Math.round(cost / it.qty) : 0, value = krw(it, it.value, fx);
+  const x = JSON.parse(JSON.stringify(a)), s = x.brokerSnapshot, src = srcOf(it), label = src === 'kis' ? '한국투자증권' : SRC[src] + '증권';
+  const cost = it.costKrw > 0 ? Math.round(it.costKrw) : nextCostKrw(s, it, fx), avgKrw = it.qty > 0 ? Math.round(cost / it.qty) : 0, value = krw(it, it.value, fx);
   x.qty = parseFloat(it.qty.toFixed(4)); x.price = avgKrw; x.priceCurrency = 'KRW'; delete x.avgBuyRate;
-  x.lots = [{ id: now, source: `토스 자동 연동 ${today}`, qty: it.qty, price: avgKrw, date: today, autoBuy: false, fixedId: null, exactAmount: cost, isCaptureBase: true, note: `토스증권 잔고 기준 확정 (${today})` }];
+  x.lots = [{ id: now, source: `${SRC[src]} 자동 연동 ${today}`, qty: it.qty, price: avgKrw, date: today, autoBuy: false, fixedId: null, exactAmount: cost, isCaptureBase: true, note: `${label} 잔고 기준 확정 (${today})` }];
   x.assetBaseDate = today;
   x.evalAmount = value;
-  x.ocrSnapshot = { date: today, evalAmount: value, profitPct: cost ? (value - cost) / cost * 100 : null, profitAmount: value - cost, source: 'toss' };
-  x.brokerSnapshot = { source: 'toss', auto: true, accountSeq: s.accountSeq, symbol: s.symbol, syncedAt: new Date(now).toISOString(), currency: it.currency, quantity: it.qty, avgNative: it.avg,
+  x.ocrSnapshot = { date: today, evalAmount: value, profitPct: cost ? (value - cost) / cost * 100 : null, profitAmount: value - cost, source: src };
+  x.brokerSnapshot = { source: src, auto: true, accountSeq: s.accountSeq, symbol: s.symbol, syncedAt: new Date(now).toISOString(), currency: it.currency, quantity: it.qty, avgNative: it.avg,
     averagePurchasePriceKrw: avgKrw, purchaseAmountKrw: cost, krwValue: value, profitAmountKrw: value - cost, profitRate: cost ? (value - cost) / cost : 0 };
   return x;
 }
@@ -119,11 +129,25 @@ export async function deviceUid(env, auth) {
 // 비서가 볼 자산 목록에 방금 받은 평가금액을 얹는다 (저장된 기록은 안 바꾼다)
 export function overlay(list, raw, st) {
   if (!st || !(Date.now() - st.at < 3 * DAY * 1000)) return list;
-  const m = new Map(st.items.map((it) => [it.acct + '|' + it.symbol.toUpperCase(), it]));
-  const src = new Map((raw || []).filter((a) => a && a.brokerSnapshot && a.brokerSnapshot.source === 'toss' && a.brokerSnapshot.auto).map((a) => [String(a.id), a.brokerSnapshot]));
-  const t = new Date(st.at + 9 * 3600e3).toISOString(), when = t.slice(5, 10).replace('-', '/') + ' ' + t.slice(11, 16);
+  const m = new Map(st.items.map((it) => [srcOf(it) + '|' + it.acct + '|' + it.symbol.toUpperCase(), it]));
+  const src = new Map((raw || []).filter((a) => a && a.brokerSnapshot && Object.hasOwn(SRC, a.brokerSnapshot.source) && a.brokerSnapshot.auto).map((a) => [String(a.id), a.brokerSnapshot]));
+  const when = (ms) => { const t = new Date(ms + 9 * 3600e3).toISOString(); return t.slice(5, 10).replace('-', '/') + ' ' + t.slice(11, 16); };
   return list.map((b) => {
-    const s = src.get(b.id), it = s && m.get(String(s.accountSeq) + '|' + String(s.symbol).toUpperCase());
-    return it ? { ...b, recorded_value: krw(it, it.value, st.usdKrw), value_source: `토스 잔고 ${when}` } : b;
+    const s = src.get(b.id), it = s && m.get(s.source + '|' + String(s.accountSeq) + '|' + String(s.symbol).toUpperCase());
+    return it ? { ...b, recorded_value: krw(it, it.value, st.usdKrw), value_source: `${SRC[srcOf(it)]} 잔고 ${when((st.readAt && st.readAt[srcOf(it)]) || st.at)}` } : b;
   });
+}
+
+// 새 상태 = 이번에 읽은 증권사 것은 새로, 못 읽은 곳은 3일 안의 옛 값을 그대로 둔다
+export function mergeState(old, p, plan, now) {
+  const oldAt = (old && old.readAt) || (old ? { toss: old.at } : {}), readAt = {};
+  for (const r of p.read) readAt[r] = now;
+  if (p.broker === 'multi') for (const [r, at] of Object.entries(oldAt)) if (r !== 'toss' && !readAt[r] && now - at < 3 * DAY * 1000) readAt[r] = at;
+  const kept = ((old && old.items) || []).filter((it) => readAt[srcOf(it)] && !p.read.includes(srcOf(it)));
+  return { at: now, readAt, usdKrw: p.usdKrw || (old && old.usdKrw) || 0, items: [...p.items, ...kept], linked: plan.linked, review: plan.review };
+}
+// 증권사 잔고로 맞추는 종목이면 체결 알림은 적지 않는다 — 방금 읽었거나 체결 다음 날 읽은 잔고에는 그 매수가 이미 들어 있다(두 번 잡힘 방지)
+export function coveredBySync(asset, st, tradeDate, now) {
+  const s = asset && asset.brokerSnapshot, at = s && s.auto && st && st.readAt && st.readAt[s.source];
+  return !!at && (now - at < 3600e3 || new Date(at + 9 * 3600e3).toISOString().slice(0, 10) > tradeDate);
 }
