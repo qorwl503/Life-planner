@@ -37492,15 +37492,15 @@ function workoutMonth(parent, d, w, h) {
   k.addImage(c.getImage()).imageSize = new Size(iw, ih);
 }
 
-// 한눈에 화면의 한 달 달력 — 초록 동그라미 = 운동한 날, 보라 점 = 일정, 파란 테두리 = 오늘. 누르면 넘겨보는 달력
+// 한눈에 화면의 한 달 달력 — 보라 바탕과 점 = 일정 있는 날, 파란 동그라미 = 오늘. 누르면 넘겨보는 달력
 function monthCard(parent, d, w, h) {
   const now = new Date(), y = now.getFullYear(), m = now.getMonth() + 1, mk = y + "-" + pad2(m);
   const arr = (d.months && d.months[mk]) || (d.mon === mk ? d.month : []) || [], days = {};
   for (const x of arr) days[x.d] = x;
-  const wo = d.workout, didToday = !!(wo && wo.done && !d.stale);
+  const evs = arr.filter((x) => x.n).length;
   const k = card(parent, w, h, T.home);
   k.url = runUrl("view=month&m=" + mk);
-  headRow(k, m + "월", wo ? "운동 " + wo.mDone + "일" + (wo.wTarget ? " · 주 " + wo.wDid + "/" + wo.wTarget : "") : "", T.home, C.mint);
+  headRow(k, m + "월", evs ? "일정 " + evs + "일" : "", T.home, C.purple);
   k.addSpacer(3);
   const first = new Date(y, m - 1, 1).getDay(), dim = new Date(y, m, 0).getDate(), weeks = Math.ceil((first + dim) / 7);
   const iw = w - PAD * 2, ih = h - 14 - 14 - 3, cw = iw / 7, rh = (ih - 12) / weeks, c = canvas(iw, ih);
@@ -37515,12 +37515,13 @@ function monthCard(parent, d, w, h) {
   const fs = rh < 17 ? 9 : 11, s = Math.min(rh - 3.5, cw - 1, 18);
   for (let day = 1; day <= dim; day++) {
     const n = first + day - 1, col = n % 7, x = col * cw, cy = 12 + Math.floor(n / 7) * rh + s / 2 + 0.5;
-    const v = days[day] || {}, today = day === now.getDate(), did = !!v.wo || (today && didToday), hd = holOf(d, y, m, day);
+    const v = days[day] || {}, today = day === now.getDate(), hd = holOf(d, y, m, day);
     const box = new Rect(x + (cw - s) / 2, cy - s / 2, s, s);
-    if (did) { c.setFillColor(C.gMint); c.fillEllipse(box); }
-    if (today) { c.setStrokeColor(blue); c.setLineWidth(1.8); c.strokeEllipse(box); }
-    put(String(day), did ? Color.white() : today ? blue : v.dd ? new Color("#DD6399") : col === 0 || (hd && hd.h) ? red : col === 6 ? blue : num, x, cy, fs, true);
-    if (v.n) { c.setFillColor(purple); c.fillEllipse(new Rect(x + cw / 2 - 1.5, cy + s / 2 + 0.3, 3, 3)); }
+    if (today || v.n) { c.setFillColor(today ? blue : new Color("#8D74DC", 0.26)); c.fillEllipse(box); }
+    put(String(day), today ? Color.white() : v.dd ? new Color("#DD6399") : col === 0 || (hd && hd.h) ? red : col === 6 ? blue : num, x, cy, fs, true);
+    const dots = Math.min(3, v.n || 0);
+    c.setFillColor(purple);
+    for (let q = 0; q < dots; q++) c.fillEllipse(new Rect(x + cw / 2 - 1.5 + (q - (dots - 1) / 2) * 4, cy + s / 2 + 0.3, 3, 3));
   }
   k.addImage(c.getImage()).imageSize = new Size(iw, ih);
 }
@@ -37574,7 +37575,9 @@ function largeWidget(d, mode) {
   if (!only) { monthCard(row, d, calW, th); row.addSpacer(6); }
   const k = card(row, cw, th, T.todo);
   const inner = th - 14 - 14 - 4, pitch = only ? 21 : 18.6;
-  const slots = Math.max(1, Math.floor((inner + pitch - 15.6) / pitch));
+  const full = Math.max(1, Math.floor((inner + pitch - 15.6) / pitch));
+  // 한눈에 화면은 다가오는 일정 두 줄 자리를 늘 남긴다
+  const slots = !only && ups.length ? Math.max(1, Math.min(full, Math.floor((inner - 26 - 17.6 * Math.min(2, ups.length)) / pitch))) : full;
   const more = all.length - slots;
   headRow(k, "할 일", more > 0 ? "외 " + more + "개" : "", T.todo);
   k.addSpacer(4);
