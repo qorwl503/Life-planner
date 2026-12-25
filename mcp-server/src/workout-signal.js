@@ -2,13 +2,15 @@
 //
 // 단축어는 시작할 때와 끝날 때 같은 주소를 한 번씩 부르기만 한다. 종목은 주소에 적혀 있고(s=walk) 칼로리는 오지 않는다.
 //   첫 신호 = 시작, 다음 신호 = 종료. 한 번 빠져도 MAX 가 지나면 새 시작으로 봐서 저절로 바로잡힌다.
-const SAME = 3 * 60000;          // 워치와 아이폰이 같은 신호를 따로 보낸 것
+const SAME = 20000;               // 워치와 아이폰이 같은 신호를 따로 보낸 것
+const MIN = 60000;               // 1분이 안 되면 잘못 누른 것 → 적지 않고 끝낸 것으로만 친다 (안 그러면 '하는 중'으로 남아 다음 시작이 종료로 잡힌다)
 const MAX = 5 * 3600000;         // 이보다 길면 종료 신호를 놓친 것
 
 export function step(state, now) {
   const s = state && Number(state.last) ? state : null;
   if (s && now - s.last < SAME) return { kind: 'ignored' };
   if (s && s.start && now - s.start <= MAX) {
+    if (now - s.start < MIN) return { kind: 'short', state: { start: 0, last: now } };
     return { kind: 'end', start: s.start, minutes: Math.round((now - s.start) / 60000), state: { start: 0, last: now } };
   }
   return { kind: 'start', first: !s, state: { start: now, last: now } };

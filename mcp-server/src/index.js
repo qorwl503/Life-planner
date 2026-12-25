@@ -19,7 +19,7 @@ import { cleanPayload, planSync, syncedAsset, putState, getState, pairDevice, un
 import { liveValues } from './quotes.js';
 import { step, SIGNAL_SPORTS, already, kstDate, sessionsOf, isUnknown, fillKind, planAdd } from './workout-signal.js';
 
-const VERSION = '2026-12-25.6';
+const VERSION = '2026-12-25.7';
 const enc = (s) => new TextEncoder().encode(s);
 const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';');
 
@@ -1537,11 +1537,15 @@ async function handleWorkoutSignal(request, env) {
   if (!uid || !allowedUids(env).includes(uid)) return json({ error: '허용되지 않은 계정' }, 401);
   if (!rateOk('wsig|' + uid)) return json({ error: '너무 자주 보냄' }, 429);
   const code = new URL(request.url).searchParams.get('s') || '', sport = Object.hasOwn(SIGNAL_SPORTS, code) ? SIGNAL_SPORTS[code] : '기타';
-  const now = Date.now(), key = 'wsig:' + uid + ':' + (sport === '기타' ? '' : code);   // 종목마다 따로 잰다
+  const now = Date.now(), key = 'wsig2:' + uid + ':' + (sport === '기타' ? '' : code);   // 종목마다 따로 잰다
   let prev = null;
   try { prev = JSON.parse((await env.PUSH_KV.get(key)) || 'null'); } catch (e) {}
   const st = step(prev, now);
   if (st.kind === 'ignored') return json({ ok: true, state: 'ignored' });
+  if (st.kind === 'short') {
+    await env.PUSH_KV.put(key, JSON.stringify(st.state), { expirationTtl: 90 * 86400 });
+    return json({ ok: true, state: 'short' });
+  }
   if (st.kind === 'start') {
     await env.PUSH_KV.put(key, JSON.stringify(st.state), { expirationTtl: 90 * 86400 });
     return json({ ok: true, state: 'start', first: st.first, sport });

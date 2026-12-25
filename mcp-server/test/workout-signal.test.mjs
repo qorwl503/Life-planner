@@ -6,7 +6,9 @@ test('시작 → 종료, 겹친 신호, 놓친 신호', () => {
   const a = step(null, T); assert.equal(a.kind, 'start'); assert.equal(a.first, true);
   assert.equal(step(a.state, T + 2000).kind, 'ignored');
   const b = step(a.state, T + 52 * M); assert.equal(b.kind, 'end'); assert.equal(b.minutes, 52);
-  assert.equal(step(b.state, T + 53 * M).kind, 'ignored');
+  assert.equal(step(b.state, T + 52 * M + 5000).kind, 'ignored');
+  const c = step(a.state, T + 1.5 * M); assert.equal(c.kind, 'end'); assert.equal(c.minutes, 2);      // 1분 30초도 적는다
+  const e = step(a.state, T + 40000); assert.equal(e.kind, 'short'); assert.equal(step(e.state, T + 2 * M).kind, 'start');
   assert.equal(step(b.state, T + 60 * M).kind, 'start');
   const lost = step(a.state, T + 48 * 60 * M); assert.equal(lost.kind, 'start'); assert.equal(lost.first, false);
   assert.equal(kstDate(Date.parse('2026-12-24T00:30:00+09:00')), '2026-12-24');
