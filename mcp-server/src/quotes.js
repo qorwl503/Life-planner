@@ -57,3 +57,5 @@ export async function liveValues(raw, app = {}) {
   }
   return out;
 }
+
+export async function usdKrw() { const r = (await yahoo('USDKRW=X', 300).catch(() => null)) || (await yahoo('KRW=X', 300).catch(() => null)); return r && r.price > 500 && r.price < 5000 ? r.price : 0; }

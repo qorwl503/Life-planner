@@ -17557,7 +17557,7 @@ async function runRecalcAutoBuy(assetId, fixedId) {
   //     과거 보유가 통째로 사라졌음. 이제 리셋이 구조적으로 불가능)
   if (asset.lots && asset.lots.length > 0) {
     asset.lots = asset.lots.filter(l =>
-      !(l.autoBuy && !l.isCaptureBase &&
+      !(l.autoBuy && !l.isCaptureBase && !l.actual &&   // 실제 체결로 확인된 회차는 남긴다
         (l.date || '') >= startDateStr &&
         (l.fixedId != null ? l.fixedId === fixed.id : l.source === `🤖 ${fixed.name}`))
     );
@@ -17659,12 +17659,13 @@ async function runRecalcAutoBuy(assetId, fixedId) {
     }
   }
 
+  effectiveOccur = effectiveOccur.filter(d => !(asset.lots || []).some(l => l.actual && l.fixedId === fixed.id && l.date === dateKey(d.getFullYear(), d.getMonth(), d.getDate())));
   console.log(`🔄 ${asset.name} 재계산: ${startDateStr} ~ 오늘, ${effectiveOccur.length}회 발생일 (시세 ${currPrice}원/주)`);
 
   // 🔧 '이 자동매수'의 '시작일 이후' lot만 제거 (시작일 이전·수동·캡처 기준점·다른 자동매수는 유지)
   if (asset.lots) {
     asset.lots = asset.lots.filter(lot =>
-      !(lot.autoBuy && !lot.isCaptureBase &&
+      !(lot.autoBuy && !lot.isCaptureBase && !lot.actual &&
         (lot.date || '') >= startDateStr &&
         (lot.fixedId != null ? lot.fixedId === fixed.id : lot.source === `🤖 ${fixed.name}`))
     );

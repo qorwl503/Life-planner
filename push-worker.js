@@ -40,7 +40,7 @@
 // CORS 헤더를 만들 때 쓰려고 이번 요청의 env 를 잠깐 들고 있는다.
 // ALLOWED_ORIGIN 은 배포마다 고정된 값이라, 요청이 겹쳐도 결과가 달라지지 않는다.
 // 배포가 실제로 반영됐는지 주소창에서 확인하려고 둔다. 코드를 고칠 때마다 올린다.
-const WORKER_VERSION = '2026-12-25.9';
+const WORKER_VERSION = '2026-12-25.12';
 const ROUTE_LIST = ['/push/subscribe', '/push/unsubscribe', '/push/test', '/push/send',
   '/push/plan', '/push/status', '/relay/workout', '/relay/expense', '/relay/ping', '/widget', '/version', '/keys/status', '/keys/issue', '/keys/revoke', '/account/delete', '/widget/todo', '/holidays', '/backup/now', '/backup/list', '/backup/get', '/backup/restore', '/backup/status'];
 
@@ -790,12 +790,21 @@ async function recordPayNow(env, token, pay) {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Relay-Token': token }, body: JSON.stringify(pay),
     });
     const d = await res.json().catch(() => null);
-    return res.ok && d && d.handled ? { skipped: d.skipped || '', results: Array.isArray(d.results) ? d.results : [] } : null;
+    return res.ok && d && d.handled ? { skipped: d.skipped || '', results: Array.isArray(d.results) ? d.results : [], trade: d.trade || null } : null;
   } catch (e) { return null; }
 }
 
 // 가계부에 적은 결과 → 알림. 이미 있던 결제뿐이면 알리지 않는다
+function tradeNotice(x) {
+  const n = { added: ['📈 자산에 기록했어요', `${x.name} ${x.qty}주 ${x.kind === 'extra' ? '추가매수' : '정기매수'} → 모두 ${x.total}주`],
+    pending: ['⏸️ 매수 기록 승인이 필요해요', `${x.name} ${x.qty}주 — 앱에서 승인해 주세요`],
+    sell: ['📉 매도 체결 알림이 왔어요', '판 수량은 앱이나 AI 비서에서 직접 고쳐 주세요'],
+    unknown: ['📈 앱에 없는 종목을 샀어요', '앱이나 AI 비서에서 자산을 추가해 주세요'],
+    failed: ['⚠️ 매수를 기록하지 못했어요', '앱이나 AI 비서에서 직접 고쳐 주세요'] }[x.state];
+  return n ? { title: n[0], body: n[1], tag: 'trade-' + Date.now() } : null;   // 이미 있던 것·수량 없는 안내는 조용히
+}
 function payNotice(done) {
+  if (done.trade) return tradeNotice(done.trade);
   const won = (n) => Number(n).toLocaleString('ko-KR') + '원';
   const line = (x) => `${x.store || '가맹점 모름'} ${x.kind === 'income' ? '+' : ''}${won(x.amount)} · ${x.category}`;
   const of = (s) => done.results.filter((x) => x.state === s);
@@ -854,7 +863,7 @@ async function handleRelayExpense(request, env, url) {
   if (viaToken) {
     const done = await recordPayNow(env, relayTok, { via: wallet ? 'wallet' : (src || (noti ? 'noti' : 'sms')), text, amount: payAmount, store: payStore });
     if (done) {
-      await noteRelay(env, uid, 'expense', 'direct', true);
+      await noteRelay(env, uid, 'expense', 'direct', true, done.trade ? { trade: done.trade.state } : undefined);
       let pushed = { sent: 0 };
       const msg = payNotice(done);
       if (msg) { try { pushed = await sendToUser(env, uid, msg); } catch (e) {} }

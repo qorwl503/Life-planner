@@ -16,12 +16,13 @@ import { OAuthProvider, AuthorizationError, CimdFetchError } from '@cloudflare/w
 import DASHBOARD_HTML from './dashboard.html';
 import { readPay, findSamePay, guessCat } from './pay.js';
 import { cleanPayload, planSync, syncedAsset, putState, getState, pairDevice, unpairDevice, isPaired, deviceUid, overlay } from './broker.js';
-import { liveValues } from './quotes.js';
+import { liveValues, usdKrw } from './quotes.js';
+import { readTrade, matchAsset, applyTrade } from './trade.js';
 import { learnAutoBuy } from './autobuy.js';
 import { todoSport, sportsOf, todoToFinish, dayAfterTodo } from './workout-link.js';
 import { step, SIGNAL_SPORTS, already, kstDate, sessionsOf, isUnknown, fillKind, planAdd } from './workout-signal.js';
 
-const VERSION = '2026-12-25.10';
+const VERSION = '2026-12-25.11';
 const enc = (s) => new TextEncoder().encode(s);
 const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';');
 
@@ -1556,6 +1557,29 @@ async function payUid(env, tok, purpose = 'expense') {
   try { rec = JSON.parse((await env.PUSH_KV.get('rt:' + h)) || 'null'); } catch (e) {}
   return rec && rec.uid && rec.purpose === purpose ? String(rec.uid) : '';
 }
+// 📈 체결 알림 → 자산의 매수 기록. 증권사에 주문을 보내는 일은 없다
+async function recordTrade(env, uid, tr) {
+  if (tr.sell) return { state: 'sell' };
+  if (tr.noqty) return { state: 'noqty' };
+  const t = tr.trade, fx = t.currency === 'USD' ? await usdKrw() : 1;
+  const token = await userIdToken(env, uid, 'assistant'), cfg = await assertEnabled(env, token, uid);
+  const ctx = { uid, profile: 'assistant', app: '체결 알림', token, cfg };
+  let out = null;
+  const r = await writeChange(env, ctx, 'update_asset', { trade: t.order, date: t.date, qty: t.qty }, ['assets', fpath('budget', 'fixed')], (d) => {
+    out = null;
+    const list = Array.isArray(d.assets) ? d.assets.slice() : [], x = matchAsset(list, tr.text);
+    if (!x) { out = { state: 'unknown' }; return { noop: true, summary: '' }; }
+    const n = applyTrade(x, d.budget && d.budget.fixed, t, fx);
+    out = { name: x.name, qty: t.qty };
+    if (n.dup) { out.state = 'duplicate'; return { noop: true, summary: '' }; }
+    if (n.error) return { error: n.error };
+    out = { ...out, state: 'added', kind: n.kind, total: n.asset.qty };
+    list[list.indexOf(x)] = n.asset;
+    return { fields: { assets: list }, mask: ['assets'], target: { kind: 'asset', id: String(x.id) }, before: x, after: n.asset,
+      summary: `체결 알림: ${x.name} ${t.qty}주 매수 (${n.kind === 'extra' ? '추가매수' : '정기매수'}) → ${n.asset.qty}주` };
+  });
+  return r.ok || (r.noop && out) ? out : r.pending ? { ...out, state: 'pending' } : r.duplicate ? { ...out, state: 'duplicate' } : { ...out, state: 'failed' };
+}
 async function handlePay(request, env) {
   if (request.method !== 'POST' || request.headers.get('Origin')) return json({ error: 'not allowed' }, 405);
   const uid = await payUid(env, request.headers.get('X-Relay-Token'));
@@ -1564,6 +1588,8 @@ async function handlePay(request, env) {
   const p = await request.json().catch(() => null);
   if (!p || !['sms', 'shot', 'wallet', 'noti'].includes(p.via)) return json({ handled: false, reason: '형식 오류' }, 400);
   const now = Date.now();
+  const tr = ['noti', 'sms'].includes(p.via) ? readTrade(str(p.text, 4000), now) : null;
+  if (tr) return json({ handled: true, results: [], trade: await recordTrade(env, uid, tr).catch(() => ({ state: 'failed' })) });   // 못 읽어도 수신함에 쌓지 않는다 (계좌번호·이름이 들어 있다)
   const read = readPay({ via: p.via, text: str(p.text, 4000), amount: str(p.amount, 40), store: str(p.store, 60) }, now);
   if (read.skip) return json({ handled: true, skipped: read.skip, results: [] });
   if (read.defer) return json({ handled: false, reason: read.defer });
