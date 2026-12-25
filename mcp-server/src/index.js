@@ -18,13 +18,14 @@ import { readPay, findSamePay, guessCat } from './pay.js';
 import { cleanPayload, planSync, syncedAsset, putState, getState, pairDevice, unpairDevice, isPaired, deviceUid, overlay } from './broker.js';
 import { widgetAsset } from './widget-asset.js';
 import { widgetCore } from './widget-core.js';
+import { widgetBrief } from './widget-tool.js';
 import { liveValues, usdKrw } from './quotes.js';
 import { readTrade, matchAsset, applyTrade } from './trade.js';
 import { learnAutoBuy } from './autobuy.js';
 import { todoSport, sportsOf, todoToFinish, dayAfterTodo } from './workout-link.js';
 import { step, SIGNAL_SPORTS, already, kstDate, sessionsOf, isUnknown, fillKind, planAdd } from './workout-signal.js';
 
-const VERSION = '2026-12-25.13';
+const VERSION = '2026-12-26.1';
 const enc = (s) => new TextEncoder().encode(s);
 const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';');
 
@@ -744,6 +745,8 @@ async function syncAlarm(env, uid, before, after) {
   return !!nw;
 }
 
+// 읽기 전용 표시 — 없으면 비서 앱의 위젯이 스스로 새로 고치지 못한다
+const R = { readOnlyHint: true, openWorldHint: false };
 const TOOLS_READ = [
   { name: 'get_todos', description: 'MyPlanner 할 일·일정 조회. 기간(from~to, YYYY-MM-DD, 최대 31일)을 주면 그 기간, 없으면 오늘.',
     inputSchema: { type: 'object', properties: { from: { type: 'string' }, to: { type: 'string' }, include_done: { type: 'boolean' } } } },
@@ -757,7 +760,9 @@ const TOOLS_READ = [
     inputSchema: { type: 'object', properties: {} } },
   { name: 'get_goals', description: '목표 조회. period: YYYY-MM(월), YYYY-H1/H2(반기), YYYY(연). 없으면 이번 달·반기·연도 전부.',
     inputSchema: { type: 'object', properties: { period: { type: 'string' } } } },
-];
+  { name: 'get_widget', description: '홈 화면 위젯용 요약을 한 번에 조회: 오늘 할 일, 앞으로 7일 일정, 지난달~다음 달 달력, 운동한 날과 주간 계획, 이달 생활비와 목표, 총자산과 지난달 대비, D-day.',
+    inputSchema: { type: 'object', properties: {} } },
+].map((t) => ({ annotations: R, ...t }));
 // 🖥️ 비서 대화창 안에 뜨는 앱 화면 (MCP Apps 표준). 화면을 못 띄우는 비서에게는 글 요약이 간다.
 //    화면 안의 추가·수정·삭제는 기존 도구를 그대로 부른다 → 승인·중복 차단·변경 기록·되돌리기가 똑같이 적용된다.
 //    dashboard.html 을 바꾸면 끝 번호를 올린다 (비서 앱이 옛 화면을 기억할 수 있음)
@@ -986,6 +991,12 @@ async function callTool(env, ctx, name, a) {
 
   if (name === 'show_dashboard') return { ui: dashboardResult(env, await dashboardData(env, ctx, a)) };
   if (name === 'send_to_inbox') return sendToInbox(env, ctx, a);
+  if (name === 'get_widget') {
+    const [doc, asset] = await Promise.all([
+      fsGet(env, token, uid, ['todos', 'budget', 'workoutLog', 'settings']),
+      assetTool(env, { token, uid }, 'get_assets', {}).then((x) => widgetAsset(x, DEPOSIT_TYPES)).catch(() => null)]);
+    return widgetBrief(doc.data, Date.now(), asset);
+  }
   if (name === 'get_todos') {
     const r = DATE_RE.test(String(a.from || '')) || DATE_RE.test(String(a.to || '')) ? rangeArgs(a, 1) : { from: kstToday(), to: kstToday() };
     const { data } = await fsGet(env, token, uid, ['todos']);
