@@ -37252,18 +37252,6 @@ const WO_GOAL = 12;   // 앱의 한 달 기준 횟수
 function workoutRing(parent, wo, size) {
   donut(parent, [{ v: wo.mDone, color: C.gMint }], size, { total: WO_GOAL, main: String(wo.mDone), sub: size < 46 ? "" : "/ " + WO_GOAL + "회", fs: Math.round(size * 0.27) });
 }
-function workoutCard(parent, d, w, h) {
-  const k = card(parent, w, h, T.health), wo = d.workout;
-  headRow(k, "운동", wo && wo.done ? "오늘 ✓" : "", T.health, C.mint);
-  k.addSpacer();
-  const r = k.addStack(); r.addSpacer();
-  if (wo) workoutRing(r, wo, Math.min(58, h - 56)); else txt(r, "–", 14, soft);
-  r.addSpacer();
-  k.addSpacer();
-  const f = k.addStack(); f.addSpacer();
-  txt(f, wo && wo.wTarget ? "이번 주 " + wo.wDid + "/" + wo.wTarget : "이번 달", 10, soft, true);
-  f.addSpacer();
-}
 
 // ── 오류·안내 ────────────────────────────────────────
 function noteWidget(w, title, msg) {
@@ -37504,6 +37492,39 @@ function workoutMonth(parent, d, w, h) {
   k.addImage(c.getImage()).imageSize = new Size(iw, ih);
 }
 
+// 한눈에 화면의 한 달 달력 — 초록 동그라미 = 운동한 날, 보라 점 = 일정, 파란 테두리 = 오늘. 누르면 넘겨보는 달력
+function monthCard(parent, d, w, h) {
+  const now = new Date(), y = now.getFullYear(), m = now.getMonth() + 1, mk = y + "-" + pad2(m);
+  const arr = (d.months && d.months[mk]) || (d.mon === mk ? d.month : []) || [], days = {};
+  for (const x of arr) days[x.d] = x;
+  const wo = d.workout, didToday = !!(wo && wo.done && !d.stale);
+  const k = card(parent, w, h, T.home);
+  k.url = runUrl("view=month&m=" + mk);
+  headRow(k, m + "월", wo ? "운동 " + wo.mDone + "일" + (wo.wTarget ? " · 주 " + wo.wDid + "/" + wo.wTarget : "") : "", T.home, C.mint);
+  k.addSpacer(3);
+  const first = new Date(y, m - 1, 1).getDay(), dim = new Date(y, m, 0).getDate(), weeks = Math.ceil((first + dim) / 7);
+  const iw = w - PAD * 2, ih = h - 14 - 14 - 3, cw = iw / 7, rh = (ih - 12) / weeks, c = canvas(iw, ih);
+  const num = new Color("#85858B"), red = new Color("#E5533F"), blue = new Color("#4F8FDC"), purple = new Color("#8D74DC");
+  c.setTextAlignedCenter();
+  const put = (s, col, x, cy, size, bold) => {
+    c.setFont(bold ? Font.boldRoundedSystemFont(size) : Font.regularRoundedSystemFont(size));
+    c.setTextColor(col);
+    c.drawTextInRect(s, new Rect(x, cy - size * 0.6, cw, size * 1.3));
+  };
+  DOWS.forEach((x, i) => put(x, i === 0 ? red : i === 6 ? blue : num, i * cw, 5, 8, true));
+  const fs = rh < 17 ? 9 : 11, s = Math.min(rh - 3.5, cw - 1, 18);
+  for (let day = 1; day <= dim; day++) {
+    const n = first + day - 1, col = n % 7, x = col * cw, cy = 12 + Math.floor(n / 7) * rh + s / 2 + 0.5;
+    const v = days[day] || {}, today = day === now.getDate(), did = !!v.wo || (today && didToday), hd = holOf(d, y, m, day);
+    const box = new Rect(x + (cw - s) / 2, cy - s / 2, s, s);
+    if (did) { c.setFillColor(C.gMint); c.fillEllipse(box); }
+    if (today) { c.setStrokeColor(blue); c.setLineWidth(1.8); c.strokeEllipse(box); }
+    put(String(day), did ? Color.white() : today ? blue : v.dd ? new Color("#DD6399") : col === 0 || (hd && hd.h) ? red : col === 6 ? blue : num, x, cy, fs, true);
+    if (v.n) { c.setFillColor(purple); c.fillEllipse(new Rect(x + cw / 2 - 1.5, cy + s / 2 + 0.3, 3, 3)); }
+  }
+  k.addImage(c.getImage()).imageSize = new Size(iw, ih);
+}
+
 function ddBox(parent, x, width) {
   const box = parent.addStack();
   box.layoutVertically();
@@ -37530,7 +37551,7 @@ function largeHead(w, d, iw) {
   txt(tt, (tight ? "" : "오늘 ") + todayLabel(), 16, C.ink, true).minimumScaleFactor = 0.8;
   txt(tt, d.stale ? "오프라인 · " + d.stale : d.next ? "⏰ " + d.next : cnt.total ? (cnt.done === cnt.total ? "할 일 다 했어요 🎉" : "남은 할 일 " + (cnt.total - cnt.done) + "개") : "할 일 없음", 11, d.next && !d.stale ? C.mint : soft);
   head.addSpacer();
-  const dds = (d.ddays || []).slice(0, 2);
+  const dds = (d.ddays || []).slice(0, F.w < 300 ? 1 : 2);
   dds.forEach((x) => { ddBox(head, x, dds.length > 1 ? 68 : 92); head.addSpacer(6); });
   plusButton(head, 24);
 }
@@ -37543,13 +37564,14 @@ function largeWidget(d, mode) {
   largeHead(w, d, iw);
   const list = todosOf(d), all = list || [], ups = d.upcoming || [], hasWeek = (d.week || []).length > 0;
   let rest = F.l - 24 - 42;
-  if (hasWeek) { w.addSpacer(6); weekCard(w, d, iw); rest -= 6 + 48; }
+  if (hasWeek && mode === "todo") { w.addSpacer(6); weekCard(w, d, iw); rest -= 6 + 48; }
   w.addSpacer(6); rest -= 6;
   const only = mode === "todo";
-  const bh = only ? 0 : F.l >= 370 ? 120 : F.l < 340 ? 102 : 114;
+  const bh = only ? 0 : F.l >= 370 ? 114 : F.l < 340 ? 98 : 108;
   const th = only ? rest : rest - bh - 6;
   const row = w.addStack();
-  const cw = only ? iw : iw - 98 - 6;
+  const calW = Math.floor((iw - 6) * 0.53), cw = only ? iw : iw - calW - 6;   // 왼쪽 한 달 달력, 오른쪽 할 일
+  if (!only) { monthCard(row, d, calW, th); row.addSpacer(6); }
   const k = card(row, cw, th, T.todo);
   const inner = th - 14 - 14 - 4, pitch = only ? 21 : 18.6;
   const slots = Math.max(1, Math.floor((inner + pitch - 15.6) / pitch));
@@ -37569,8 +37591,6 @@ function largeWidget(d, mode) {
   }
   if (inner - used * pitch > 8) k.addSpacer();
   if (only) return w;
-  row.addSpacer(6);
-  workoutCard(row, d, 98, th);
   w.addSpacer(6);
   const b = w.addStack(), half = Math.floor((iw - 6) / 2);
   spendCard(b, d, half, bh);
