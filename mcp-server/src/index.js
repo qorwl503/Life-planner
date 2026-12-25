@@ -17,7 +17,7 @@ import DASHBOARD_HTML from './dashboard.html';
 import { readPay, findSamePay, guessCat } from './pay.js';
 import { cleanPayload, planSync, syncedAsset, putState, getState, pairDevice, unpairDevice, isPaired, deviceUid, overlay } from './broker.js';
 
-const VERSION = '2026-12-25.2';
+const VERSION = '2026-12-25.3';
 const enc = (s) => new TextEncoder().encode(s);
 const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';');
 
@@ -422,13 +422,25 @@ async function editExpense(env, ctx, name, a) {
 const DEPOSIT_TYPES = ['청약', '예적금', '현금', '부동산', '퇴직금'];
 const STOCK_TYPES = ['주식', '국내주식', '미국주식', '해외주식', 'ETF', '국내ETF', '해외ETF', '펀드'];
 const ASSET_TYPES = ['국내주식', '미국주식', '국내ETF', '해외ETF', '펀드', '채권', '금', '달러', '예적금', '청약', '현금', '부동산', '퇴직금', '기타'];
+// 생활비로 세지 않는 분류 — 앱의 LIVING_EXCLUDE_CATS 와 같게 둔다
+const INVEST_CATS = ['투자', '저축', '주식', '국내주식', '미국주식', 'ETF', '국내ETF', '해외ETF', '펀드', '채권', '금', '달러', '예적금', '청약', '현금', '부동산'];
 const isStock = (t) => STOCK_TYPES.includes(t);
 const hasLots = (x) => Array.isArray(x.lots) && x.lots.length > 0;
-function assetBrief(x) {
+// 앱이 시세로 계산해 남긴 금액(settings.assetLive). 7일이 넘으면 쓰지 않는다. 그 뒤 수량이 바뀌었으면 비율대로
+function liveValue(x, live) {
+  const l = live && live.v && live.v[String(x.id)];
+  if (!l || !(Number(l.krw) > 0) || !(Date.now() - Number(live.at) < 7 * 86400000)) return 0;
+  const was = Number(l.qty) || 0, now = Number(x.qty) || 0;
+  return was > 0 && now !== was ? Number(l.krw) * now / was : Number(l.krw);
+}
+const kstWhen = (at) => { const t = new Date(Number(at) + 9 * 3600e3).toISOString(); return t.slice(5, 10).replace('-', '/') + ' ' + t.slice(11, 16); };
+function assetBrief(x, live) {
   const dep = DEPOSIT_TYPES.includes(x.type), stk = isStock(x.type);
   const qty = Number(x.qty) || (stk ? 0 : 1), price = Number(x.price) || 0;
   let value = 0, src = '';
+  const lv = dep ? 0 : liveValue(x, live);
   if (dep) { value = qty * price; src = '잔액'; }
+  else if (lv > 0) { value = lv; src = '앱 시세 ' + kstWhen(live.at); }
   else if (x.brokerSnapshot && Number(x.brokerSnapshot.krwValue) > 0) { value = Number(x.brokerSnapshot.krwValue); src = '증권사 동기화 값'; }
   else if (x.ocrSnapshot && Number(x.ocrSnapshot.evalAmount) > 0) { value = Number(x.ocrSnapshot.evalAmount); src = '캡처 평가금액'; }
   else if (Number(x.evalAmount) > 0) { value = Number(x.evalAmount); src = '평가금액'; }
@@ -450,14 +462,18 @@ function numIn(v, lo, hi) { const n = Number(v); return Number.isFinite(n) && n 
 async function assetTool(env, ctx, name, a) {
   const { token, uid } = ctx;
   if (name === 'get_assets') {
-    const { data } = await fsGet(env, token, uid, ['assets', fpath('settings', 'assetSnapshots')]);
-    const list = overlay((Array.isArray(data.assets) ? data.assets : []).filter((x) => x && x.id != null).map(assetBrief), data.assets, await getState(env, uid));
+    const { data } = await fsGet(env, token, uid, ['assets', fpath('settings', 'assetSnapshots'), fpath('settings', 'assetLive'), fpath('settings', 'debts')]);
+    const live = (data.settings && data.settings.assetLive) || null;
+    const list = overlay((Array.isArray(data.assets) ? data.assets : []).filter((x) => x && x.id != null).map((x) => assetBrief(x, live)), data.assets, await getState(env, uid));
     const snaps = (data.settings && data.settings.assetSnapshots) || {};
     const last = Object.keys(snaps).sort().pop();
     const sn = last ? snaps[last] : null;
-    return { count: list.length, assets: list.slice(0, 80),
+    const total = list.reduce((n, x) => n + (x.recorded_value || 0), 0);
+    const debt = ((data.settings && data.settings.debts) || []).reduce((n, d) => n + (Number(d && d.amt) || 0), 0);
+    const priced = list.some((x) => /^(앱 시세|토스 잔고)/.test(x.value_source || '')), old = list.filter((x) => /캡처|평가금액|시세 아님/.test(x.value_source || '')).length;
+    return { count: list.length, total_value: total, debt, net_worth: total - debt, prices_as_of: priced && live ? kstWhen(live.at) : undefined, old_value_count: old || undefined, assets: list.slice(0, 80),
       last_snapshot: sn ? { month: last, total: sn.total, debt: sn.debt, net: sn.net, by_type: sn.byType, saved: sn.date } : undefined,
-      note: '금액은 원. 실시간 시세가 아니라 앱이 마지막으로 저장한 값. 앱 기록만 다루며 증권사 실제 매수·매도는 하지 않음' };
+      note: '금액은 원. 총자산은 total_value 를 그대로 쓰고 수량×평단으로 다시 계산하지 말 것. 앱을 마지막으로 열었을 때(prices_as_of)의 시세 기준이며, old_value_count 는 옛 금액으로 남은 종목 수. 증권사 실제 매수·매도는 하지 않음' };
   }
 
   if (name === 'add_asset') {
@@ -706,7 +722,7 @@ const TOOLS_READ = [
     inputSchema: { type: 'object', properties: { from: { type: 'string' }, to: { type: 'string' } } } },
   { name: 'get_sleep', description: '수면 시간 기록 조회 (기간 최대 31일, 없으면 최근 7일).',
     inputSchema: { type: 'object', properties: { from: { type: 'string' }, to: { type: 'string' } } } },
-  { name: 'get_assets', description: '자산 목록 조회 (주식·예적금·현금·부동산 등). 금액은 앱이 마지막으로 저장한 값이라 실시간 시세가 아니다. 이 연결은 앱 안의 기록만 다루고, 증권사 실제 매수·매도·주문은 할 수 없다.',
+  { name: 'get_assets', description: '자산 목록 조회 (주식·예적금·현금·부동산 등). 총자산은 total_value(앱 화면과 같은 계산)를 쓴다. 금액은 앱을 마지막으로 열었을 때의 시세 기준. 이 연결은 앱 안의 기록만 다루고, 증권사 실제 매수·매도·주문은 할 수 없다.',
     inputSchema: { type: 'object', properties: {} } },
   { name: 'get_goals', description: '목표 조회. period: YYYY-MM(월), YYYY-H1/H2(반기), YYYY(연). 없으면 이번 달·반기·연도 전부.',
     inputSchema: { type: 'object', properties: { period: { type: 'string' } } } },
@@ -870,9 +886,8 @@ async function dashboardData(env, ctx, a) {
   const [money, assets, work, sleep, goals] = await Promise.all([
     callTool(env, ctx, 'get_month_spending', { month, include_items: true, item_limit: 200 }), callTool(env, ctx, 'get_assets', {}),
     callTool(env, ctx, 'get_workouts', rng), callTool(env, ctx, 'get_sleep', rng), callTool(env, ctx, 'get_goals', {})]);
-  const sn = assets.last_snapshot;
   return { today, date, month, tab: UI_TABS.includes(a.tab) ? a.tab : 'home', at: Date.now(), stage: env.STAGE === 'prod' ? undefined : env.STAGE, week_from: weekFrom, todos,
-    money, assets: assets.assets, snapshot: sn && Number(sn.total) > 0 ? { total: sn.total, saved: String(sn.saved || sn.month).slice(0, 10) } : undefined,
+    money, assets: assets.assets, asset_as_of: assets.prices_as_of, asset_old: assets.old_value_count, asset_debt: assets.debt,
     workouts: work.days, sleep: sleep.days, goals: goals.goals,
     lists: { todo: TODO_CATS, exp: EXP_CATS, asset: ASSET_TYPES, stock: STOCK_TYPES, alarm: Object.entries(ALARM_MIN).map(([k, v]) => [k, ALARM_LABEL[v]]) } };
 }
@@ -882,8 +897,8 @@ function dashboardResult(env, d) {
   const app = String(env.APP_ORIGINS || '').split(',')[0].trim() + (env.STAGE === 'prod' ? '/Life-planner/' : '/');
   const text = [`MyPlanner 현황 (${d.today})`,
     `· 오늘 할 일 ${T.length}개 중 ${T.filter((t) => !t.done).length}개 남음` + (T.length ? ': ' + T.slice(0, 12).map((t) => (t.done ? '✓' : '') + (t.time ? t.time + ' ' : '') + t.title).join(', ') : ''),
-    `· ${d.month} 지출 ${won(d.money.spent)} (${d.money.count}건)` + (d.money.by_category.length ? ' — ' + d.money.by_category.slice(0, 3).map((c) => c.category + ' ' + won(c.amount)).join(', ') : ''),
-    `· 자산 기록 합계 ${won(d.assets.reduce((s, x) => s + (x.recorded_value || 0), 0))} (${d.assets.length}개, 앱에 저장된 값이며 실시간 시세 아님)`,
+    `· ${d.month} 지출 ${won(d.money.net_spent)} (${d.money.count}건, 입금을 뺀 금액)` + (d.money.by_category.length ? ' — ' + d.money.by_category.slice(0, 3).map((c) => c.category + ' ' + won(c.amount)).join(', ') : ''),
+    `· 총자산 ${won(d.assets.reduce((s, x) => s + (x.recorded_value || 0), 0))} (${d.assets.length}개, ${d.asset_as_of ? '앱 시세 ' + d.asset_as_of + ' 기준' : '앱에 저장된 옛 금액'})`,
     `· ${d.month} 운동 ${d.workouts.length}일`,
     `(화면을 지원하는 비서에는 앱 화면이 대화창에 함께 떠 있다. 그 경우 내용을 다시 나열하지 말 것. 화면이 안 보이면 위 요약을 전하고 앱 주소를 알려 줄 것: ${app})`].join('\n');
   return { content: [{ type: 'text', text }], structuredContent: d };
@@ -919,6 +934,7 @@ async function callTool(env, ctx, name, a) {
     const byCat = {};
     spend.forEach((e) => { byCat[e.cat || '기타'] = (byCat[e.cat || '기타'] || 0) + (Number(e.amt) || 0); });
     const out = { month, spent: spend.reduce((s, e) => s + (Number(e.amt) || 0), 0), income_recorded: income.reduce((s, e) => s + (Number(e.amt) || 0), 0),
+      net_spent: Math.max(0, spend.filter((e) => !INVEST_CATS.includes(e.cat)).reduce((s, e) => s + (Number(e.amt) || 0), 0) - income.reduce((s, e) => s + (Number(e.amt) || 0), 0)),
       count: spend.length, by_category: Object.entries(byCat).sort((x, y) => y[1] - x[1]).map(([category, amount]) => ({ category, amount })) };
     const lim = Math.min(200, Math.max(1, Math.round(Number(a.item_limit)) || 30));
     if (a.include_items && rows.length > lim) out.cut = rows.length - lim;

@@ -10216,6 +10216,21 @@ function lastGoodWidgetAsset() {
     return x && x.uid === ((currentUser && currentUser.uid) || '') && Date.now() - x.at < 7 * 86400000 ? x.asset : null;
   } catch (e) { return null; }
 }
+// 🤖 AI 비서가 앱과 같은 금액을 보도록, 시세로 계산한 금액을 남긴다 (비서 서버는 시세를 모른다)
+//   시세를 하나라도 못 받았으면 남기지 않는다. 10분에 한 번, 종목·수량·부채가 바뀌면 바로.
+function saveAssetLive() {
+  if (!(assets || []).length || missingPrices().length) return;
+  const v = {};
+  assets.forEach(a => { if (a && a.id != null && !DEPOSIT_TYPES.includes(a.type)) v[String(a.id)] = { krw: Math.round(assetKrwValue(a)), qty: Number(a.qty) || 0 }; });
+  const { total, debt } = netWorth();
+  const next = { at: Date.now(), total: Math.round(total), debt: Math.round(debt), v };
+  const old = settings.assetLive;
+  const shape = (x) => JSON.stringify([x.debt, Object.keys(x.v || {}).sort().map(k => [k, x.v[k].qty])]);
+  if (old && next.at - Number(old.at) < 10 * 60000 && shape(old) === shape(next)) return;
+  settings.assetLive = next;
+  saveData();
+}
+
 // 위젯에 보내기 전에 시세를 받아 둔다 (5분 안에 받았으면 그대로, 오래 걸리면 12초까지만 기다린다)
 async function readyWidgetPrices() {
   if (!settings.widgetUsed) return;
@@ -27619,6 +27634,7 @@ async function refreshAllAssetPrices() {
   });
   await Promise.all(promises);
   console.log('📈 시세 갱신 완료');
+  try { saveAssetLive(); } catch (e) { console.warn('현재 금액 저장 실패:', e); }
   try { checkPriceAlerts(); } catch (e) { console.warn('목표가 알림 확인 실패:', e); } // 🔔 목표가 도달 검사
 }
 

@@ -137,19 +137,19 @@ var V={
 home:function(){var L=onDay(D.today),left=L.filter(function(t){return!t.done}),sl=D.sleep.filter(function(x){return x.date===D.today})[0];
   function card(t,a,b,c){return h('button',{cls:'card',on:function(){go(t)}},h('span',{cls:'sub'},a),h('b',{},b),h('span',{cls:'sub'},c))}
   return[h('div',{cls:'row',style:'margin-bottom:8px'},h('b',{cls:'sp',style:'font-size:18px'},md(D.today))),h('div',{cls:'cards'},card('todo','오늘 할 일',left.length+'개 남음','전체 '+L.length+'개'),
-    card('money',Number(S.month.slice(5))+'월 지출',won(D.money.spent),D.money.count+'건'),card('asset','자산 기록 합계',won(total()),D.assets.length+'개 · 실시간 아님'),
+    card('money',Number(S.month.slice(5))+'월 지출',won(D.money.net_spent),D.money.count+'건 · 입금 뺀 금액'),card('asset','총자산',won(total()),D.asset_as_of?D.asset_as_of+' 시세':'옛 금액'),
     card('health',Number(S.month.slice(5))+'월 운동',D.workouts.length+'일',sl?'오늘 수면 '+sl.hours+'시간':'오늘 수면 기록 없음')),
     h('h2',{},'오늘 할 일'),L.length?L.map(todoRow):none('오늘 할 일이 없어요.')]},
 todo:function(){var st=D.week_from,w=[],i,L=onDay(S.date);for(i=0;i<7;i++)w.push(shift(st,i));function mv(k){S.form=null;load(false,shift(S.date,k))}
   return[head(md(S.date),function(){mv(-7)},function(){mv(7)},'todo'),days(w,S.date,function(d){return onDay(d).some(function(t){return!t.done})},function(d){return DW[dt(d).getUTCDay()]},function(d){S.date=d;open(null)}),
     is('todo',null)&&todoForm(),L.length?L.map(todoRow):none('이 날은 할 일이 없어요.')]},
 money:function(){var m=D.money,mx=m.by_category.length?m.by_category[0].amount:1;
-  return[monthNav('exp'),is('exp',null)&&expForm(),h('div',{cls:'big'},won(m.spent)),h('div',{cls:'sub'},'지출 '+m.count+'건 · 기록된 입금 '+won(m.income_recorded)),
+  return[monthNav('exp'),is('exp',null)&&expForm(),h('div',{cls:'big'},won(m.net_spent)),h('div',{cls:'sub'},'지출 '+m.count+'건 · 입금 '+won(m.income_recorded)+' 뺀 금액'),
     m.by_category.length>0&&h('h2',{},'분류별'),m.by_category.slice(0,6).map(function(c){return h('div',{cls:'meter'},h('div',{cls:'row'},h('span',{cls:'sp'},c.category),h('span',{cls:'num'},won(c.amount))),h('div',{cls:'bar'},h('i',{style:'width:'+Math.max(1,c.amount/mx*100)+'%'})))}),
     h('h2',{},'기록'),m.items.length?m.items.slice(0,S.more||15).map(function(e){return[h('div',{cls:'li'},h('button',{cls:'body',on:function(){e.locked?say(e.locked):open('exp',e.id)}},e.memo||e.category,h('div',{cls:'sub'},[md(e.date),e.category,e.kind==='income'?'입금':e.kind==='transfer'?'이체':'',e.locked?'앱에서만 수정':''].filter(Boolean).join(' · '))),h('span',{cls:'num'},(e.kind==='income'?'+':'')+won(e.amount))),is('exp',e.id)&&expForm(e)]}):none('이 달 기록이 없어요.'),
     m.items.length>(S.more||15)&&h('button',{on:function(){S.more=(S.more||15)+30;render()}},'더 보기'),m.cut>0&&none('최근 '+m.items.length+'건만 보여요. '+m.cut+'건이 더 있어요.')]},
 asset:function(){var t=total(),g={};D.assets.forEach(function(x){(g[x.type]=g[x.type]||[]).push(x)});function sum(a){return a.reduce(function(s,x){return s+(x.recorded_value||0)},0)}
-  return[head('자산 기록',null,null,'asset'),is('asset',null)&&assetForm(),h('div',{cls:'big'},won(t)),h('div',{cls:'sub'},'앱에 마지막으로 저장된 값이에요. 실시간 시세가 아니에요.'+(D.snapshot?' 앱이 '+D.snapshot.saved+'에 계산한 총자산은 '+won(D.snapshot.total)+'이에요.':'')),
+  return[head('총자산',null,null,'asset'),is('asset',null)&&assetForm(),h('div',{cls:'big'},won(t)),h('div',{cls:'sub'},(D.asset_as_of?'앱에서 '+D.asset_as_of+'에 받은 시세 기준이에요.':'앱을 한 번 열면 지금 시세로 바뀌어요.')+(D.asset_old?' '+D.asset_old+'개는 옛 금액이에요.':'')+(D.asset_debt?' 갚을 돈 '+won(D.asset_debt)+'은 빼지 않았어요.':''))),
     Object.keys(g).sort(function(a,b){return sum(g[b])-sum(g[a])}).map(function(k){return[h('h2',{},h('div',{cls:'row'},h('span',{cls:'sp'},k),h('span',{cls:'num sub'},t?Math.round(sum(g[k])/t*100)+'%':''))),g[k].map(function(x){return[h('div',{cls:'li'},h('button',{cls:'body',on:function(){open('asset',x.id)}},x.name,h('div',{cls:'sub'},[x.qty!=null?x.qty+'주':'',x.value_source,x.rate?'금리 '+x.rate+'%':'',x.maturity?'만기 '+x.maturity:''].filter(Boolean).join(' · '))),h('span',{cls:'num'},x.recorded_value?won(x.recorded_value):'금액 모름')),is('asset',x.id)&&assetForm(x)]})]})]},
 health:function(){var W={},Z={},d=S.hday||(S.month===D.today.slice(0,7)?D.today:S.month+'-01');S.hday=d;D.workouts.forEach(function(w){W[w.date]=w});D.sleep.forEach(function(s){Z[s.date]=s.hours});var w=W[d],fut=d>D.today;
   return[monthNav(null,' · 운동 '+D.workouts.length+'일'),days(month(),d,function(x){return!!W[x]},function(x){return W[x]?(W[x].minutes?W[x].minutes+'분':'완료'):''},function(x){S.hday=x;open(null)}),
