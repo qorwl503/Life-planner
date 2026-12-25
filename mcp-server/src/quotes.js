@@ -18,9 +18,9 @@ async function yahoo(sym, sec = 60) {
   return null;
 }
 async function gold() {
-  for (const host of ['api.stock.naver.com', 'm.stock.naver.com/api']) {
+  for (const url of ['https://api.stock.naver.com/marketindex/metals/M04020000', 'https://m.stock.naver.com/front-api/marketIndex/productDetail?category=metals&reutersCode=M04020000']) {
     try {
-      const j = await get(`https://${host}/marketindex/metals/M04020000/basic`, 300);
+      const j = await get(url, 300);
       for (const o of [j, j.result, j.exchangeInfo, j.marketindex]) {
         const p = Number(String((o && (o.closePrice ?? o.nowVal ?? o.price)) ?? '').replace(/,/g, ''));
         if (p > 50000 && p < 500000) return { price: p, currency: 'KRW', at: Date.now() };
