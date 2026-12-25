@@ -50,3 +50,26 @@ export function fillKind(x, s) {
   if (Number(s.dist) > 0) { o.dist = s.dist; o.unit = s.unit; }
   return o;
 }
+
+// 🤝 비서 여럿이 같은 운동을 말할 때 — 새로 넣을지(add), 있는 기록을 채울지(fill), 멈추고 물을지(same)
+export function planAdd(sessions, s, force, sameSport = (a, b) => a === b) {
+  const ss = Array.isArray(sessions) ? sessions : [];
+  const near = (x) => Math.abs((Number(x.minutes) || 0) - s.minutes) <= Math.max(5, s.minutes * 0.15);
+  const known = ss.map((x, i) => i).filter((i) => ss[i] && !isUnknown(ss[i]));
+  if (!force) {
+    const i = known.find((k) => sameSport(String(ss[k].sport || ''), s.sport) && near(ss[k]));
+    if (i !== undefined) {
+      const add = (Number(s.dist) > 0 && !(Number(ss[i].dist) > 0)) || (Number(s.kcal) > 0 && !(Number(ss[i].kcal) > 0));
+      return { do: add ? 'more' : 'same', i };   // 빠진 거리·칼로리만 보탠다
+    }
+  }
+  const u = matchUnknown(ss, s.minutes);
+  if (u >= 0) return { do: 'fill', i: u };
+  if (!force) {
+    const i = known.find((k) => sameSport(String(ss[k].sport || ''), s.sport));
+    if (i !== undefined) return { do: 'same', i };
+    const j = known.find((k) => ss[k].via === 'signal' && near(ss[k]));   // 워치가 잰 그 운동을 다른 비서가 이미 다른 종류로 적었다
+    if (j !== undefined) return { do: 'same', i: j, other: true };
+  }
+  return { do: 'add' };
+}
