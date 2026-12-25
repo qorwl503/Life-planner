@@ -1816,6 +1816,7 @@ async function checkAiChanges(force) {
     if (!list.length && !sig.length) { hideAiBar(); return; }
     const maxV = Math.max(...list.concat(sig).map(c => Number(c.dataVersion) || 0));
     if (maxV > (Number(window._dataVersion) || 0)) { _lastCloudCheckAt = 0; await refreshFromCloudIfStale(); }
+    if (Math.max(...list.concat(sig).map(c => Number(c.dataVersion) || 0)) <= (Number(window._dataVersion) || 0)) linkFromServer(list.concat(sig));   // 최신을 받은 뒤에만
     if (sig.length) kindSoon();
     if (list.length) showAiBar(list); else hideAiBar();
   } catch (e) { console.warn('AI 변경 확인 실패:', e.message); }
@@ -7258,11 +7259,12 @@ function toggleTodo(id, e, dayK) {
       if (!t.doneDates) t.doneDates = {};
       if (t.doneDates[dk]) {
         delete t.doneDates[dk];
+        linkTodoToWorkout(t, dk, false);
         showToast('미완료로 되돌림');
       } else {
         t.doneDates[dk] = Date.now();
         haptic();
-        showToast(`"${t.title}" 완료! 🔁`);
+        showToast(`"${t.title}" 완료! 🔁` + (linkTodoToWorkout(t, dk, true) ? ' 운동에도 표시했어요' : ''));
       }
       saveData();
       widgetRefreshSoon();
@@ -7281,6 +7283,61 @@ function toggleTodo(id, e, dayK) {
     showToast(t.done ? `"${t.title}" 완료!` : `미완료로 복구됨`);
   }
   renderTodo();
+}
+
+// 🔗 반복되는 운동 할 일 ↔ 운동 기록 — 한쪽만 하면 둘 다 표시된다
+//   · 분류가 '운동'이고 반복되는 것만 ('수영 추첨 확인' 같은 한 번짜리 일은 운동이 아니다)
+//   · 제목의 종목으로 맞춘다: '수영강습'은 수영을 했을 때만, '운동하기'처럼 종목이 없으면 아무 운동이나
+function workoutTodoSport(t) {
+  if (!t || !t.repeat || !t.repeat.type || catKey(t.tag) !== '운동') return '';
+  return sportMeta(t.title || '').key;
+}
+function workoutTodosOn(dateK) { return (todos || []).filter(t => workoutTodoSport(t) && todoRepeatsOn(t, dateK)); }
+// 운동 → 할 일. 바뀌면 true (저장은 부른 쪽이 한다)
+function linkWorkoutToTodos(dateK) {
+  if (dateK > todayKey() || !dayWorkedOut(dateK)) return false;
+  let changed = false;
+  for (const t of workoutTodosOn(dateK)) {
+    const sport = workoutTodoSport(t);
+    if (todoDoneOn(t, dateK) || todoSkippedOn(t, dateK)) continue;
+    if (sport !== '기타' && !planDayState(sport, dateK)) continue;
+    (t.doneDates = t.doneDates || {})[dateK] = Date.now();
+    changed = true;
+  }
+  return changed;
+}
+// 할 일 → 운동. 이미 운동 기록이 있으면 건드리지 않는다
+function linkTodoToWorkout(t, dateK, on) {
+  const sport = workoutTodoSport(t);
+  if (!sport || dateK > todayKey()) return false;
+  const log = (workoutLog || {})[dateK];
+  if (on) {
+    if (sport === '기타' ? dayWorkedOut(dateK) : planDayState(sport, dateK)) return false;
+    if (sport !== '기타') planTicks(dateK)[sport] = true;
+    if (!log || !log.done) workoutLog[dateK] = { ...(log || {}), done: true, marked: true };
+    return true;
+  }
+  let changed = false;
+  if (planTickedOn(sport, dateK)) { delete settings.planTicks[dateK][sport]; changed = true; }
+  if (settings.planTicks && settings.planTicks[dateK] && !Object.keys(settings.planTicks[dateK]).length) delete settings.planTicks[dateK];
+  if (log && log.marked && !workoutSessions(log).length && !dayTickSports(dateK).length) { log.done = false; log.marked = false; changed = true; }
+  return changed;
+}
+// 비서·워치 신호가 서버에서 바꾼 것도 이어 준다 (같은 변경은 한 번만)
+function linkFromServer(changes) {
+  const seen = window._linkSeen = window._linkSeen || new Set();
+  let changed = false;
+  for (const c of changes) {
+    if (!c || !c.target || seen.has(c.id)) continue;
+    seen.add(c.id);
+    if (c.target.kind === 'workout') changed = linkWorkoutToTodos(String(c.target.date)) || changed;
+    if (c.target.kind === 'todo' && c.after) {
+      const t = (todos || []).find(x => String(x.id) === String(c.target.id));
+      const was = (c.before && c.before.doneDates) || {};
+      for (const d of Object.keys(c.after.doneDates || {})) if (!was[d] && t && todoDoneOn(t, d)) changed = linkTodoToWorkout(t, d, true) || changed;
+    }
+  }
+  if (changed) { saveData(); try { render(); } catch (e) {} }
 }
 
 function delTodo(id, e) {
@@ -8538,6 +8595,7 @@ function togglePlanTick(sport, dateK) {
   // 빈 날은 통째로 치운다. 이 판정 뒤에 planTicks() 를 다시 부르면
   // 빈 객체가 되살아나므로, 아래에서는 on 값을 그대로 쓴다.
   if (Object.keys(day).length === 0) delete settings.planTicks[k];
+  if (on) linkWorkoutToTodos(k);
   saveData();
   showToast(on ? `${sport} 했어요 ✓` : `${sport} 해제`);
   if (currentTab === 'workout') renderWorkout();
@@ -8563,6 +8621,7 @@ function markAndPickWorkout(dateK) {
     if (!workoutLog[dateK]) workoutLog[dateK] = { done: false };
     workoutLog[dateK].done = true;
     workoutLog[dateK].marked = true;
+    linkWorkoutToTodos(dateK);
     haptic();
     saveData();
     if (currentTab === 'workout') renderWorkout();
@@ -10455,8 +10514,8 @@ function applyWidgetTodoOp(it) {
   const want = it.op === 'done';
   if (t.repeat && t.repeat.type) {
     if (!t.doneDates) t.doneDates = {};
-    if (want && !t.doneDates[date]) { t.doneDates[date] = Number(it.at) || Date.now(); return true; }
-    if (!want && t.doneDates[date]) { delete t.doneDates[date]; return true; }
+    if (want && !t.doneDates[date]) { t.doneDates[date] = Number(it.at) || Date.now(); linkTodoToWorkout(t, date, true); return true; }
+    if (!want && t.doneDates[date]) { delete t.doneDates[date]; linkTodoToWorkout(t, date, false); return true; }
     return false;
   }
   if (want && !t.done) { t.done = true; t.completedAt = Number(it.at) || Date.now(); return true; }
@@ -11537,7 +11596,7 @@ async function askWorkoutKind() {
       </div>
       <div style="padding:0 16px 20px;">
         <div style="font-size:13px; color:var(--text-secondary); margin-bottom:12px;">${end.getMonth() + 1}월 ${end.getDate()}일 ${end.getHours()}:${String(end.getMinutes()).padStart(2, '0')}에 끝난 <b>${w.minutes}분</b> 운동</div>
-        <div style="display:flex; flex-wrap:wrap; gap:8px;">${ASK_SPORTS.map(key => btn(key, sportMeta(key).emoji + ' ' + key)).join('')}${btn('기타', '💪 기타')}</div>
+        <div style="display:flex; flex-wrap:wrap; gap:8px;">${[...new Set(workoutTodosOn(w.dateK).map(workoutTodoSport).filter(s => s !== '기타').concat(ASK_SPORTS))].map(key => btn(key, sportMeta(key).emoji + ' ' + key)).join('')}${btn('기타', '💪 기타')}</div>
       </div>
     </div>`;
   modal.classList.add('show');
@@ -11663,6 +11722,7 @@ function recalcWorkoutDay(dateK) {
   log.kcal = list.reduce((s, x) => s + (Number(x.kcal) || 0), 0);
   log.note = list.map(x => formatWorkoutNote(x.sport, x.dist, x.unit)).join(' · ');
   log.done = true;
+  linkWorkoutToTodos(dateK);
 }
 
 // 칼로리 단위 보정. 지역/설정에 따라 건강 앱이 kJ(킬로줄)로 주는데
