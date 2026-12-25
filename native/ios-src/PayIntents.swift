@@ -36,6 +36,7 @@ enum PayLink {
 
     static func clear() { SecItemDelete(query as CFDictionary) }
 
+    @available(iOS 16.4, *)
     static func send(_ body: [String: String]) async throws -> String {
         guard let url = load() else { throw PayError.notLinked }
         var req = URLRequest(url: url, timeoutInterval: 20)
@@ -56,6 +57,7 @@ enum PayLink {
     }
 }
 
+@available(iOS 16.4, *)
 enum PayError: Error, CustomLocalizedStringResourceConvertible {
     case notLinked, noText, server(String)
     var localizedStringResource: LocalizedStringResource {
