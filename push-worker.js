@@ -40,7 +40,7 @@
 // CORS 헤더를 만들 때 쓰려고 이번 요청의 env 를 잠깐 들고 있는다.
 // ALLOWED_ORIGIN 은 배포마다 고정된 값이라, 요청이 겹쳐도 결과가 달라지지 않는다.
 // 배포가 실제로 반영됐는지 주소창에서 확인하려고 둔다. 코드를 고칠 때마다 올린다.
-const WORKER_VERSION = '2026-12-16.2';
+const WORKER_VERSION = '2026-12-25.1';
 const ROUTE_LIST = ['/push/subscribe', '/push/unsubscribe', '/push/test', '/push/send',
   '/push/plan', '/push/status', '/relay/workout', '/relay/expense', '/relay/ping', '/widget', '/version', '/keys/status', '/keys/issue', '/keys/revoke', '/account/delete', '/widget/todo', '/holidays', '/backup/now', '/backup/list', '/backup/get', '/backup/restore', '/backup/status'];
 
@@ -1189,7 +1189,18 @@ function cleanWidgetData(w) {
     d: str(u && u.d, 6), w: str(u && u.w, 2), at: /^\d{2}:\d{2}$/.test(String(u && u.at || '')) ? u.at : '', t: str(u && u.t, 60), n: num(u && u.n),
   })).filter(u => u.t);
   if (w.asset) out.asset = { net: num(w.asset.net), total: num(w.asset.total), debt: num(w.asset.debt), diff: w.asset.diff == null ? null : num(w.asset.diff),
-    hist: (Array.isArray(w.asset.hist) ? w.asset.hist : []).slice(-12).map(num) };
+    hist: (Array.isArray(w.asset.hist) ? w.asset.hist : []).slice(-12).map(num),
+    mix: (Array.isArray(w.asset.mix) ? w.asset.mix : []).slice(0, 14)
+      .filter(x => Array.isArray(x) && x[0]).map(x => [str(x[0], 12), num(x[1])]) };
+  // 🍩 이달 지출 — 분류별 합계·지난달 같은 날까지·최근 내역
+  if (w.spend) out.spend = {
+    total: num(w.spend.total), prev: num(w.spend.prev),
+    cats: (Array.isArray(w.spend.cats) ? w.spend.cats : []).slice(0, 10)
+      .filter(x => Array.isArray(x) && x[0]).map(x => [str(x[0], 12), str(x[1], 12), num(x[2])]),
+    recent: (Array.isArray(w.spend.recent) ? w.spend.recent : []).slice(0, 6).map(x => ({
+      d: str(x && x.d, 5), e: str(x && x.e, 12), t: str(x && x.t, 24), a: num(x && x.a), in: !!(x && x.in),
+    })).filter(x => x.t),
+  };
   out.ddays = (Array.isArray(w.ddays) ? w.ddays : []).slice(0, 8).map(x => ({
     t: str(x && x.t, 20), e: str(x && x.e, 4), date: /^\d{4}-\d{2}-\d{2}$/.test(String(x && x.date || '')) ? x.date : '',
   })).filter(x => x.t && x.date);
@@ -1256,7 +1267,7 @@ function widgetView(plan, date) {
   }
   return {
     todos, count: { done, total: todos.length },
-    workout: w.workout || null, spent: w.spent || 0, living: w.living || null, goals: w.goals || null,
+    workout: w.workout || null, spent: w.spent || 0, spend: w.spend || null, living: w.living || null, goals: w.goals || null,
     upcoming: w.upcoming || [], asset: w.asset || null, week: w.week || [], mon: w.mon || '', month, months, cats: w.cats || [],
     // 남은 날은 오늘(한국 시간) 기준으로 센다 — 지난 것은 음수(D+). 다가오는 것 가까운 순, 그다음 지난 것 최근 순
     ddays: (w.ddays || []).map(x => ({ t: x.t, e: x.e, n: Math.round((Date.parse(x.date + 'T00:00:00Z') - Date.parse(date + 'T00:00:00Z')) / 86400000) }))
