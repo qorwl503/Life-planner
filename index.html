@@ -3494,6 +3494,7 @@ function render() {
       try { drainExpenseInbox(true); } catch (e) { console.warn('가계부 수신함 처리 실패:', e); }
       try { drainTodoInbox(); } catch (e) { console.warn('위젯 수신함 처리 실패:', e); }
       try { setupInboxWatch(); } catch (e) {}
+      setTimeout(askWorkoutKind, 4000);
       try { clearSeenNotifications(); } catch (e) {}
       try { setupTodoAlarmWatch(); } catch (e) {}
 
@@ -10689,6 +10690,7 @@ function setupInboxWatch() {
     try { drainExpenseInbox(true); } catch (e) {}
     try { drainTodoInbox(); } catch (e) {}
     try { refreshSummaryPlan(why); } catch (e) {}
+    setTimeout(askWorkoutKind, 4000);   // 그 사이 서버가 적은 기록이 내려올 시간을 준다
     try { clearSeenNotifications(); } catch (e) {}
   };
 
@@ -11479,8 +11481,96 @@ async function testHealthWorkouts() {
   }
 }
 
-// 주소에 적는 종목 표시 — 서버(mcp-server/src/workout-signal.js)와 같아야 한다
-const SIGNAL_SPORTS = [['walk', '걷기'], ['run', '러닝'], ['bike', '자전거'], ['hike', '등산'], ['gym', '근력'], ['cardio', '유산소'], ['yoga', '요가'], ['ball', '구기'], ['swim', '수영']];
+const ASK_SPORTS = ['걷기', '러닝', '자전거', '등산', '근력', '유산소', '요가', '구기', '수영', '스트레칭'];
+
+// 🙋 '모두' 자동화는 시간만 온다 → 앱을 열면 무슨 운동이었는지 한 번 묻는다
+//   묻는 대상: 최근 7일의 신호 기록 중 종류를 모르는 것 (via 'signal' + '기타')
+function unknownWorkouts() {
+  const from = kstDateKeyAgo(7), out = [];
+  for (const k of Object.keys(workoutLog || {})) {
+    if (k < from) continue;
+    const ss = workoutLog[k] && workoutLog[k].sessions;
+    if (Array.isArray(ss)) for (const x of ss) if (x && x.via === 'signal' && x.sport === '기타') out.push({ dateK: k, at: x.at, minutes: Number(x.minutes) || 0 });
+  }
+  return out.sort((a, b) => b.at - a.at);
+}
+function kstDateKeyAgo(n) { return new Date(Date.now() + 9 * 3600000 - n * 86400000).toISOString().slice(0, 10); }
+async function askWorkoutKind() {
+  if (window._kindLater || document.hidden) return;
+  try { await waitForCloudLoad(); } catch (e) { return; }
+  if (modal.classList.contains('show')) return;   // 뭔가 떠 있으면 방해하지 않는다
+  const w = unknownWorkouts()[0];
+  if (!w) return;
+  const btn = (key, label) => `<button onclick="setWorkoutKind('${w.dateK}', ${Number(w.at) || 0}, '${key}')" style="padding:12px 15px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); color:var(--text-primary); border-radius:12px; font-size:13px; font-weight:700; cursor:pointer; font-family:inherit;">${label}</button>`;
+  const end = new Date(Number(w.at) || Date.now());
+  modal.innerHTML = `
+    <div class="modal">
+      <div class="modal-handle"></div>
+      <div class="modal-header">
+        <button class="modal-cancel" onclick="window._kindLater = true; closeModal()">나중에</button>
+        <h2 style="font-size:15px;">⌚ 무슨 운동이었어요?</h2>
+        <span style="width:44px;"></span>
+      </div>
+      <div style="padding:0 16px 20px;">
+        <div style="font-size:13px; color:var(--text-secondary); margin-bottom:12px;">${end.getMonth() + 1}월 ${end.getDate()}일 ${end.getHours()}:${String(end.getMinutes()).padStart(2, '0')}에 끝난 <b>${w.minutes}분</b> 운동</div>
+        <div style="display:flex; flex-wrap:wrap; gap:8px;">${ASK_SPORTS.map(key => btn(key, sportMeta(key).emoji + ' ' + key)).join('')}${btn('기타', '💪 기타')}</div>
+      </div>
+    </div>`;
+  modal.classList.add('show');
+}
+function setWorkoutKind(dateK, at, sport) {
+  const log = workoutLog[dateK];
+  const x = log && Array.isArray(log.sessions) && log.sessions.find(s => s && s.via === 'signal' && s.sport === '기타' && (Number(s.at) || 0) === at);
+  if (!x) { closeModal(); setTimeout(askWorkoutKind, 600); return; }
+  x.sport = sport;
+  if (sport === '기타') x.via = 'watch';   // 기타로 정한 것은 다시 묻지 않는다
+  saveWorkoutKind(dateK);
+  if (sportMeta(sport).unit === 'km') { askWorkoutDist(dateK, at, sport, x.minutes); return; }   // 걷기·러닝·자전거·등산은 거리도
+  finishWorkoutKind(x);
+}
+function saveWorkoutKind(dateK) {
+  recalcWorkoutDay(dateK);
+  saveData();
+  if (currentTab === 'workout') renderWorkout();
+  if (currentTab === 'calendar') renderCalendar();
+}
+function finishWorkoutKind(x) {
+  closeModal();
+  showToast(`${sportMeta(x.sport).emoji} ${formatWorkoutNote(x.sport, x.dist, x.unit)} · ${x.minutes}분으로 적었어요`);
+  setTimeout(askWorkoutKind, 600);
+}
+function askWorkoutDist(dateK, at, sport, minutes) {
+  modal.innerHTML = `
+    <div class="modal">
+      <div class="modal-handle"></div>
+      <div class="modal-header">
+        <button class="modal-cancel" onclick="setWorkoutDist('${dateK}', ${at}, '${sport}', true)">건너뛰기</button>
+        <h2 style="font-size:15px;">${sportMeta(sport).emoji} 몇 km 했어요?</h2>
+        <span style="width:60px;"></span>
+      </div>
+      <div style="padding:0 16px 20px;">
+        <div style="font-size:13px; color:var(--text-secondary); margin-bottom:12px;">${sport} <b>${minutes}분</b></div>
+        <div style="display:flex; gap:8px; align-items:center;">
+          <input type="number" id="kind-dist" inputmode="decimal" step="any" min="0" placeholder="3.2" onkeydown="if (event.key === 'Enter') setWorkoutDist('${dateK}', ${at}, '${sport}')" style="flex:1; min-width:0; font-size:18px;" />
+          <b>km</b>
+          <button onclick="setWorkoutDist('${dateK}', ${at}, '${sport}')" style="padding:12px 18px; border:none; background:var(--accent-tab, #6B5B96); color:#fff; border-radius:10px; font-size:13px; font-weight:700; cursor:pointer; font-family:inherit;">저장</button>
+        </div>
+      </div>
+    </div>`;
+  modal.classList.add('show');
+}
+function setWorkoutDist(dateK, at, sport, skip) {
+  const log = workoutLog[dateK];
+  const x = log && Array.isArray(log.sessions) && log.sessions.find(s => s && s.sport === sport && (Number(s.at) || 0) === at);
+  if (!x) { closeModal(); setTimeout(askWorkoutKind, 600); return; }
+  if (!skip) {
+    const d = Math.round(Number(document.getElementById('kind-dist')?.value) * 100) / 100;
+    if (!(d > 0 && d < 500)) { showToast('거리를 숫자로 적어 주세요 (예: 3.2)'); return; }
+    x.dist = d; x.unit = 'km';
+    saveWorkoutKind(dateK);
+  }
+  finishWorkoutKind(x);
+}
 async function openHealthSyncGuide() {
   let signalUrl = '';
   if (!isNativeApp()) {
@@ -11500,17 +11590,14 @@ async function openHealthSyncGuide() {
 
         ${isNativeApp() ? healthTestBlock() : signalUrl ? `
         <div style="font-size:12px; color:var(--text-secondary); line-height:1.7; margin-bottom:10px;">워치에서 운동을 시작하고 끝내면 <b>시간이 저절로 적혀요.</b> 한 번만 만들면 돼요.</div>
-        <div style="font-size:11.5px; font-weight:800; margin-bottom:6px;">1. 운동을 눌러 주소 복사</div>
-        <div style="display:flex; flex-wrap:wrap; gap:7px; margin-bottom:14px;">
-          ${SIGNAL_SPORTS.map(([code, key]) => `<button onclick="navigator.clipboard?.writeText(${escapeHTML(JSON.stringify(signalUrl + '&s=' + code))}).then(()=>showToast('📋 ${key} 주소를 복사했어요')).catch(()=>showToast('복사 실패'))" style="padding:9px 13px; border:none; background:var(--accent-tab, #6B5B96); color:#fff; border-radius:10px; font-size:12px; font-weight:700; cursor:pointer; font-family:inherit;">${sportMeta(key).emoji} ${key}</button>`).join('')}
-        </div>
-        ${guideFold('2. 단축어 만들기', '운동 종류마다 하나씩 · 주소만 붙여넣기', guideSteps([
+        <button onclick="navigator.clipboard?.writeText(${escapeHTML(JSON.stringify(signalUrl))}).then(()=>showToast('📋 복사했어요')).catch(()=>showToast('복사 실패'))" style="width:100%; margin-bottom:12px; padding:12px; border:none; background:var(--accent-tab, #6B5B96); color:#fff; border-radius:10px; font-size:13px; font-weight:700; cursor:pointer; font-family:inherit;">📋 주소 복사</button>
+        ${guideFold('단축어 하나 만들기', '모든 운동에 하나면 돼요', guideSteps([
           '<b>단축어</b> → <b>+</b> → 검색 칸 아래 <b>자동화</b> → <b>운동</b>',
-          '<b>모두</b>를 눌러 그 운동으로 바꾸고, <b>시작</b>과 <b>종료</b> 둘 다 고르기',
+          '<b>모두</b>는 그대로 두고, <b>시작</b>과 <b>종료</b> 둘 다 고르기',
           '검색 칸에 <b>URL</b> → <b>URL 콘텐츠 가져오기</b> → 흐린 <b>URL</b> 글자를 눌러 주소 붙여넣기',
-          '왼쪽 위 <b>&lt;</b>로 나오면 저장돼요. 다른 운동은 이 단축어를 <b>복제</b>해서 운동과 주소만 바꾸세요',
+          '왼쪽 위 <b>&lt;</b>로 나오면 저장돼요',
         ]), true)}
-        <div style="margin:4px 0 12px; font-size:11px; color:var(--text-tertiary); line-height:1.8;">종류와 시간이 적혀요. 칼로리와 거리는 오지 않아서, 필요할 때 캡처를 넣으면 같은 기록에 채워져요.<br>🔒 복사한 주소는 비밀번호처럼 다뤄 주세요.</div>` : `
+        <div style="margin:4px 0 12px; font-size:11px; color:var(--text-tertiary); line-height:1.8;">앱을 열 때 무슨 운동이었는지 한 번 물어요. 걷기·러닝·자전거·등산은 km도 적을 수 있어요.<br>🔒 복사한 주소는 비밀번호처럼 다뤄 주세요.</div>` : `
         <div style="padding:11px 12px; background:var(--bg-warning); color:var(--text-warning); border-radius:10px; font-size:12px; line-height:1.7;">서버에 연결이 안 돼서 주소를 못 만들었어요. 잠시 뒤 다시 열어 주세요.</div>`}
         <div style="margin-top:12px;">
         ${guideFold('📸 캡처로 넣기', '워치 캡처 · 런데이 · 나이키런', `

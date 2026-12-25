@@ -40,7 +40,7 @@
 // CORS 헤더를 만들 때 쓰려고 이번 요청의 env 를 잠깐 들고 있는다.
 // ALLOWED_ORIGIN 은 배포마다 고정된 값이라, 요청이 겹쳐도 결과가 달라지지 않는다.
 // 배포가 실제로 반영됐는지 주소창에서 확인하려고 둔다. 코드를 고칠 때마다 올린다.
-const WORKER_VERSION = '2026-12-25.6';
+const WORKER_VERSION = '2026-12-25.7';
 const ROUTE_LIST = ['/push/subscribe', '/push/unsubscribe', '/push/test', '/push/send',
   '/push/plan', '/push/status', '/relay/workout', '/relay/expense', '/relay/ping', '/widget', '/version', '/keys/status', '/keys/issue', '/keys/revoke', '/account/delete', '/widget/todo', '/holidays', '/backup/now', '/backup/list', '/backup/get', '/backup/restore', '/backup/status'];
 
@@ -940,10 +940,10 @@ async function handleWorkoutSignal(env, url) {
   } catch (e) {}
   if (!d) return json({ error: '지금은 기록하지 못했어요. 잠시 뒤 다시 해주세요' }, 503);
   await noteRelay(env, who.uid, 'workout', 'signal', d.state !== 'failed');
-  const msg = d.state === 'added' ? { title: '⌚ 운동을 기록했어요', body: `${d.sport} ${d.minutes}분` }
+  const msg = d.state === 'added' ? { title: '⌚ 운동을 기록했어요', body: d.sport === '기타' ? `${d.minutes}분 — 앱을 열어 무슨 운동인지 골라 주세요` : `${d.sport} ${d.minutes}분` }
     : d.state === 'pending' ? { title: '⏸️ 운동 기록 승인이 필요해요', body: `${d.sport} ${d.minutes}분 — 앱에서 승인해 주세요` }
     : d.state === 'failed' ? { title: '⚠️ 운동을 기록하지 못했어요', body: `${d.minutes}분 운동 — 앱에서 직접 적어 주세요` }
-    : d.first ? { title: `✅ ${d.sport} 자동 기록이 연결됐어요`, body: '시작 신호를 받았어요. 끝나면 시간을 적을게요' } : null;
+    : d.first ? { title: `✅ ${d.sport === '기타' ? '운동' : d.sport} 자동 기록이 연결됐어요`, body: '시작 신호를 받았어요. 끝나면 시간을 적을게요' } : null;
   if (msg) { try { await sendToUser(env, who.uid, { ...msg, tag: 'workout-' + Date.now() }); } catch (e) {} }
   return json({ ok: true, state: d.state, minutes: d.minutes });
 }
