@@ -26,7 +26,7 @@ import { learnAutoBuy } from './autobuy.js';
 import { todoSport, sportsOf, todoToFinish, dayAfterTodo } from './workout-link.js';
 import { step, SIGNAL_SPORTS, already, kstDate, sessionsOf, isUnknown, fillKind, planAdd } from './workout-signal.js';
 
-const VERSION = '2026-12-26.6';
+const VERSION = '2026-12-26.7';
 const enc = (s) => new TextEncoder().encode(s);
 const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';');
 
@@ -223,7 +223,7 @@ async function approvalReason(env, ctx, tool, args) {
     return `${over.toLocaleString('ko-KR')}원 이상 가계부 삭제`;
   }
   if (tool === 'broker_sync') return '';   // 이미 앱에서 승인한 종목만, 한 번에 몇 개까지만 (broker.js planSync)
-  if (args && args.cash !== undefined && ctx.app === '입출금 알림') return '입출금 알림에 적힌 잔액';   // 항상 물어보고 넣는다 (2026-12-26 사용자 결정)
+  if (args && args.cash !== undefined && ctx.app === '입출금 알림') return '';   // 바로 맞추고 알려 준다 (2026-12-26 사용자 결정). 앱과 많이 다른 잔액은 applyCash 가 막는다
   if (tool === 'link') return '';          // 방금 반영된 기록의 짝을 표시하는 것뿐
   if (tool === 'propose_life_changes') return '인생 계획은 항상 직접 확인';
   const burst = Number(cfg.burstMax) || BURST_MAX_DEFAULT;
@@ -1625,15 +1625,14 @@ async function recordCash(env, uid, c) {
     const list = Array.isArray(d.assets) ? d.assets.slice() : [], x = matchCash(list, c.names);
     if (!x) { out = { state: 'unknown' }; return { noop: true, summary: '' }; }
     const n = applyCash(x, c);
-    if (n.odd) { out = { state: 'odd', name: x.name }; return { noop: true, summary: '' }; }
-    out = { state: n.same ? 'same' : 'ask', name: x.name, amount: c.amount, balance: c.balance };
-    if (n.same) n.asset = x;   // 그대로여도 남긴다 — 아직 답하지 않은 옛 잔액 질문을 앱이 치울 수 있게 (넣었다 바로 뺀 경우)
+    if (n.same || n.odd) { out = { state: n.same ? 'same' : 'odd', name: x.name }; return { noop: true, summary: '' }; }
+    out = { state: 'updated', name: x.name, amount: c.amount, balance: c.balance };
     list[list.indexOf(x)] = n.asset;
     const won = (v) => v.toLocaleString('ko-KR') + '원';
     return { fields: { assets: list }, mask: ['assets'], target: { kind: 'asset', id: String(x.id) }, before: x, after: n.asset,
       summary: `${c.amount < 0 ? '출금' : '입금'} ${won(Math.abs(c.amount))} · ${x.name} 잔액 ${won(n.old)} → ${won(c.balance)}` };
   });
-  return (r.pending || r.noop) && out ? out : { state: 'failed' };
+  return (r.ok || r.noop) && out ? out : { state: 'failed' };
 }
 async function handlePay(request, env) {
   if (request.method !== 'POST' || request.headers.get('Origin')) return json({ error: 'not allowed' }, 405);

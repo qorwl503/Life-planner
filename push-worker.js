@@ -40,7 +40,7 @@
 // CORS 헤더를 만들 때 쓰려고 이번 요청의 env 를 잠깐 들고 있는다.
 // ALLOWED_ORIGIN 은 배포마다 고정된 값이라, 요청이 겹쳐도 결과가 달라지지 않는다.
 // 배포가 실제로 반영됐는지 주소창에서 확인하려고 둔다. 코드를 고칠 때마다 올린다.
-const WORKER_VERSION = '2026-12-26.1';
+const WORKER_VERSION = '2026-12-26.2';
 const ROUTE_LIST = ['/push/subscribe', '/push/unsubscribe', '/push/test', '/push/send',
   '/push/plan', '/push/status', '/relay/workout', '/relay/expense', '/relay/ping', '/widget', '/version', '/keys/status', '/keys/issue', '/keys/revoke', '/account/delete', '/widget/todo', '/holidays', '/backup/now', '/backup/list', '/backup/get', '/backup/restore', '/backup/status'];
 
@@ -805,7 +805,7 @@ function tradeNotice(x) {
 }
 function cashNotice(x) {
   const won = (n) => Math.abs(Number(n)).toLocaleString('ko-KR') + '원';
-  const n = { ask: [`💰 ${x.amount < 0 ? '출금' : '입금'} ${won(x.amount || 0)}`, `${x.name} 잔액을 ${won(x.balance || 0)}으로 변경할까요? 눌러서 골라 주세요`],
+  const n = { updated: [`💰 ${x.amount < 0 ? '출금' : '입금'} ${won(x.amount || 0)}`, `${x.name} 잔액을 ${won(x.balance || 0)}으로 바꿨어요. 틀리면 앱에서 되돌릴 수 있어요`],
     odd: ['⚠️ 잔액이 앱과 많이 달라요', `${x.name} 잔액을 바꾸지 않았어요. 앱에서 한 번 맞춰 주세요`],
     unknown: ['💰 어느 자산인지 몰라요', '앱에서 현금 자산 이름에 증권사 이름을 넣어 주세요'],
     failed: ['⚠️ 잔액을 맞추지 못했어요', '앱이나 AI 비서에서 직접 고쳐 주세요'] }[x.state];
