@@ -1890,6 +1890,42 @@ function aiLatestCash(pend) {
   pend.filter(c => !out.includes(c)).forEach(c => setDoc(doc(db, 'users', currentUser.uid, 'mcpPending', c.id), { status: 'rejected', decidedAt: Date.now() }, { merge: true }).catch(() => {}));
   return out;
 }
+// ↩️ 허락한 잔액 변경 되돌리기. 원래 잔액은 요청 기록(before)에 남아 있다. 그 사이 잔액이 또 바뀌었으면 한 번 더 묻는다
+const assetBal = (x) => Math.round((Number(x.qty) || 1) * (Number(x.price) || 0));
+async function aiCashUndo(id) {
+  try {
+    const { db, doc, getDoc, setDoc } = window._fb;
+    const ref = doc(db, 'users', currentUser.uid, 'mcpPending', id), snap = await getDoc(ref);
+    const c = snap.exists() ? { id, ...snap.data() } : null;
+    if (!c || !aiIsCash(c) || !c.before) { showToast('되돌릴 기록을 찾지 못했어요'); return; }
+    if (c.status !== 'approved') { showToast('이미 되돌렸거나 반영하지 않은 변경이에요'); return; }
+    _lastCloudCheckAt = 0; await refreshFromCloudIfStale();
+    const i = assets.findIndex(a => String(a.id) === String(c.target.id));
+    if (i < 0) { showToast('그 자산이 지워져서 되돌릴 수 없어요'); return; }
+    const old = assetBal(c.before), now = assetBal(assets[i]), won = (n) => n.toLocaleString('ko-KR') + '원';
+    if (now !== Math.round(Number(c.after.price) || 0) && !confirm(`이 변경 뒤에 잔액이 또 바뀌었어요 (지금 ${won(now)}).\n그래도 ${won(old)}으로 되돌릴까요?`)) return;
+    const x = { ...assets[i], qty: 1, price: old, editedAt: Date.now() };
+    if (c.before.initialBalance !== undefined) x.initialBalance = c.before.initialBalance; else delete x.initialBalance;
+    assets[i] = x;
+    saveData(true);
+    await setDoc(ref, { status: 'undone', decidedAt: Date.now() }, { merge: true });
+    hideAiBar();
+    try { render(); } catch (e) {}
+    showToast(`↩️ ${x.name} 잔액을 ${won(old)}으로 되돌렸어요`);
+    if (document.getElementById('ai-changes-list')) openAiChanges();
+  } catch (e) { showToast('되돌리기 실패: ' + e.message); }
+}
+function showCashDoneBar(c) {
+  hideAiBar();
+  const el = document.createElement('div');
+  el.id = 'ai-change-bar';
+  el.style.cssText = 'position:fixed;left:12px;right:12px;bottom:calc(env(safe-area-inset-bottom) + 84px);z-index:9000;max-width:520px;margin:0 auto;'
+    + 'background:var(--bg-primary);border:1px solid var(--border-tertiary);border-radius:14px;box-shadow:0 6px 24px rgba(0,0,0,.18);padding:11px 12px;font-size:12.5px;';
+  const b = 'flex:1; padding:8px; border:1px solid var(--border-tertiary); background:var(--bg-secondary); color:var(--text-primary); border-radius:9px; font-family:inherit; font-size:12.5px;';
+  el.innerHTML = `<div style="font-weight:700;">✅ 잔액을 변경했어요</div><div style="margin-top:3px; line-height:1.5;">${escapeHTML(c.summary || '')}</div>
+    <div style="display:flex; gap:6px; margin-top:9px;"><button onclick="aiCashUndo('${escapeHTML(c.id)}')" style="${b}">↩️ 되돌리기</button><button onclick="hideAiBar()" style="${b}">확인</button></div>`;
+  document.body.appendChild(el);
+}
 function showAiPendingBar(list) {
   hideAiBar();
   const c = list[0];
@@ -2059,6 +2095,7 @@ async function aiLifeDetail(id) {
 
 async function aiDecide(id, approve) {
   try {
+    let done = null;
     const { db, doc, getDoc, setDoc } = window._fb;
     const ref = doc(db, 'users', currentUser.uid, 'mcpPending', id);
     const snap = await getDoc(ref);
@@ -2081,12 +2118,13 @@ async function aiDecide(id, approve) {
         p.run();
         saveData(true);
         try { render(); } catch (e) {}
-        showToast('✅ 승인해서 반영했어요: ' + (c.summary || ''));
+        if (aiIsCash(c)) done = c; else showToast('✅ 승인해서 반영했어요: ' + (c.summary || ''));
       }
       await setDoc(ref, { status: 'approved', decidedAt: Date.now() }, { merge: true });
     }
     window._aiPending = (window._aiPending || []).filter(x => x.id !== id);
     if (window._aiPending.length) showAiPendingBar(window._aiPending);
+    else if (done) showCashDoneBar(done);
     else if ((window._aiUnseen || []).length) showAiBar(window._aiUnseen); else hideAiBar();
     if (document.getElementById('ai-changes-list')) openAiChanges();
   } catch (e) { showToast('처리 실패: ' + e.message); }
@@ -2220,13 +2258,15 @@ async function openAiChanges() {
   modal.innerHTML = `<div class="modal"><div class="modal-handle"></div><div style="padding:18px 16px 20px;">
     <h3 style="margin:0 0 6px; font-size:16px;">🤖 AI가 바꾼 기록</h3><div style="font-size:12.5px; color:var(--text-tertiary);">불러오는 중…</div></div></div>`;
   modal.classList.add('show');
-  let list = [], pend = [], err = '';
+  let list = [], pend = [], cash = [], err = '';
   try {
     const { db, collection, getDocs, query, orderBy, where, limit } = window._fb;
     const snap = await getDocs(query(collection(db, 'users', currentUser.uid, 'mcpChanges'), orderBy('at', 'desc'), limit(40)));
     list = snap.docs.map(d => ({ id: d.id, ...d.data() }));
     const ps = await getDocs(query(collection(db, 'users', currentUser.uid, 'mcpPending'), where('status', '==', 'pending'), limit(20)));
     pend = aiLatestCash(ps.docs.map(d => ({ id: d.id, ...d.data() })).filter(c => (c.expiresAt || 0) > Date.now()));
+    const cs = await getDocs(query(collection(db, 'users', currentUser.uid, 'mcpPending'), where('app', '==', '입출금 알림')));
+    cash = cs.docs.map(d => ({ id: d.id, ...d.data() })).filter(c => aiIsCash(c) && (c.status === 'approved' || c.status === 'undone')).sort((a, b) => (b.at || 0) - (a.at || 0)).slice(0, 10);
   } catch (e) { err = e.message; }
   modal.innerHTML = `<div class="modal"><div class="modal-handle"></div><div style="padding:18px 16px 20px;">
     <h3 style="margin:0 0 6px; font-size:16px;">🤖 AI가 바꾼 기록</h3>
@@ -2241,6 +2281,11 @@ async function openAiChanges() {
           <button onclick="aiDecide('${escapeHTML(c.id)}', false)" style="flex:1; padding:6px; border:1px solid var(--border-tertiary); background:var(--bg-secondary); border-radius:7px; font-size:12px; font-family:inherit;">거절</button>
           <button onclick="aiDecide('${escapeHTML(c.id)}', true)" style="flex:1; padding:6px; border:none; background:var(--accent-tab, #3D8168); color:#fff; font-weight:700; border-radius:7px; font-size:12px; font-family:inherit;">승인</button>
         </div>
+      </div>`).join('')}
+    ${cash.map(c => `
+      <div style="display:flex; align-items:center; gap:6px; padding:8px 10px; border:0.5px solid var(--border-tertiary); border-radius:9px; margin-bottom:6px; font-size:12px;${c.status === 'undone' ? ' opacity:.55;' : ''}">
+        <span style="flex:1; min-width:0;"><b>${escapeHTML(c.summary || '')}</b><br><span style="color:var(--text-tertiary);">${aiWhen(c.at)} · 입출금 알림${c.status === 'undone' ? ' · 되돌림' : ''}</span></span>
+        ${c.status === 'undone' ? '' : `<button onclick="aiCashUndo('${escapeHTML(c.id)}')" style="padding:5px 8px; border:1px solid var(--border-tertiary); background:var(--bg-secondary); border-radius:7px; font-size:11.5px; font-family:inherit; flex-shrink:0;">되돌리기</button>`}
       </div>`).join('')}
     ${list.map(c => `
       <div style="display:flex; align-items:center; gap:6px; padding:8px 10px; border:0.5px solid var(--border-tertiary); border-radius:9px; margin-bottom:6px; font-size:12px;${c.undone ? ' opacity:.55;' : ''}">
