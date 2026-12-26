@@ -59,3 +59,24 @@ test('금 계좌는 ISA 와 따로 읽고, 종목코드를 자산에 적지 않�
   const x = syncedAsset(a, r.changes[0].item, 0, '2026-12-26', 1);
   assert.equal(x.qty, 3); assert.equal(x.price, 100000); assert.equal(x.ticker, undefined); assert.match(x.lots[0].note, /^한국투자증권/);
 });
+
+test('산 날 환율: 원화 매입금액만 바로잡고, 이미 맞으면 그대로 둔다', () => {
+  const it = (sym, o = {}) => ({ src: 'kiwoom', acct: '1', symbol: sym, name: '가짜', country: 'US', currency: 'USD', qty: 2, avg: 50, cost: 100, value: 120, costKrw: 130000, costDay: true, ...o });
+  const pay = (items) => cleanPayload({ broker: 'multi', read: ['kiwoom'], usdKrw: 1400, items });
+  const own = (sym) => { const a = asset('kiwoom', sym, 2); a.brokerSnapshot = { ...a.brokerSnapshot, currency: 'USD', quantity: 2, avgNative: 50, purchaseAmountKrw: 140000 }; return a; };
+  const r = planSync([own('AAA')], pay([it('AAA')]));
+  assert.equal(r.changes.length, 1); assert.equal(r.changes[0].krwOnly, true); assert.equal(r.review.many, 0);
+  const x = syncedAsset(own('AAA'), r.changes[0].item, 1400, '2026-12-26', 1);
+  assert.equal(x.qty, 2); assert.equal(x.price, 65000); assert.equal(x.brokerSnapshot.buyRate, 1300); assert.equal(x.evalAmount, 168000);
+  assert.equal(planSync([x], pay([it('AAA')])).changes.length, 0);
+  assert.equal(planSync([x], pay([it('AAA', { costKrw: 130050 })])).changes.length, 0, '조금 움직인 환율로는 다시 적지 않는다');
+  // 환율을 못 받아 원화 금액 없이 온 날: 그대로 두고, 더 샀으면 늘어난 만큼만 지금 환율로
+  const none = (o) => { const y = it('AAA', o); delete y.costKrw; delete y.costDay; return y; };
+  assert.equal(planSync([x], pay([none()])).changes.length, 0);
+  assert.equal(syncedAsset(x, pay([none({ qty: 3, cost: 150 })]).items[0], 1400, '2026-12-26', 1).brokerSnapshot.purchaseAmountKrw, 200000);
+  // 6개가 한꺼번에 원화만 바뀌어도 멈추지 않고 5개씩
+  const six = ['A1', 'A2', 'A3', 'A4', 'A5', 'A6'], m = planSync(six.map(own), pay(six.map((s) => it(s))));
+  assert.equal(m.review.many, 0); assert.equal(m.changes.length, 5);
+  const q = planSync(six.map(own), pay(six.map((s) => it(s, { qty: 3 })))); assert.equal(q.review.many, 6); assert.equal(q.changes.length, 0);
+  for (const bad of [{ costKrw: 100 }, { costKrw: 1e9 }, { costDay: 'x' }, { currency: 'KRW' }]) assert.equal(pay([it('AAA', bad)]), null);
+});

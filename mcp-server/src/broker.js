@@ -32,8 +32,11 @@ export function cleanPayload(b) {
     const src = multi ? x.src : 'toss';
     if (!read.includes(src)) return null;
     const costKrw = x.costKrw === undefined ? 0 : num(x.costKrw, 1e13); if (costKrw === null) return null;
+    // costDay: 산 날 환율로 셈한 원화 매입금액. 환율로 말이 안 되는 값이면 쓰지 않는다
+    const day = x.costDay === true && x.currency === 'USD' && cost > 0 && costKrw / cost > 700 && costKrw / cost < 2500;
+    if (x.costDay !== undefined && !day) return null;
     const k = src + '|' + acct + '|' + symbol.toUpperCase(); if (seen.has(k)) return null; seen.add(k);
-    if (qty > 0) items.push({ src, acct, symbol, name: String(x.name || symbol).replace(/[<>\u0000-\u001f]/g, '').slice(0, 40), country: x.country === 'KR' ? 'KR' : String(x.country || '').replace(/[^A-Z]/g, '').slice(0, 3), currency: x.currency, qty, avg, cost, value, ...(costKrw ? { costKrw } : {}) });
+    if (qty > 0) items.push({ src, acct, symbol, name: String(x.name || symbol).replace(/[<>\u0000-\u001f]/g, '').slice(0, 40), country: x.country === 'KR' ? 'KR' : String(x.country || '').replace(/[^A-Z]/g, '').slice(0, 3), currency: x.currency, qty, avg, cost, value, ...(costKrw ? { costKrw } : {}), ...(day ? { costDay: true } : {}) });
   }
   return { broker: b.broker, read, usdKrw: fx || 0, items };
 }
@@ -62,11 +65,15 @@ export function planSync(assets, p) {
     used.add(k);
     const qtyDiff = !same(Number(a.qty) || 0, it.qty, 0.00011);
     const avgDiff = !same(Number(s.avgNative) || 0, it.avg, Math.max(0.005, it.avg * 1e-6)) || !same(Number(s.quantity) || 0, it.qty, 0.00000051);
-    if (qtyDiff || avgDiff) changes.push({ id: String(a.id), item: it });
+    // 수량은 그대로인데 원화 매입금액만 다르면(산 날 환율로 바로잡기) 따로 센다
+    const krwOnly = !qtyDiff && !avgDiff && it.costDay === true && !same(Number(s.purchaseAmountKrw) || 0, it.costKrw, Math.max(100, it.costKrw * 0.001));
+    if (qtyDiff || avgDiff || krwOnly) changes.push({ id: String(a.id), item: it, ...(krwOnly ? { krwOnly } : {}) });
   }
   const fresh = p.items.filter((it) => !used.has(key(srcOf(it), it.acct, it.symbol))).map((it) => it.name);
-  const review = { fresh, missing, many: changes.length > MAX_AUTO ? changes.length : 0 };
-  return { linked: linked.length, changes: review.many ? [] : changes, review };
+  const moved = changes.filter((c) => !c.krwOnly).length;
+  const review = { fresh, missing, many: moved > MAX_AUTO ? moved : 0 };
+  changes.sort((a, b) => (a.krwOnly ? 1 : 0) - (b.krwOnly ? 1 : 0));   // 한 번에 5개까지. 원화만 바로잡을 것은 남으면 다음 번에
+  return { linked: linked.length, changes: review.many ? [] : changes.slice(0, MAX_AUTO), review };
 }
 
 // 자산 1개를 증권사 잔고에 맞춘 새 기록 (앱 applyTossSync 와 같은 모양)
@@ -79,7 +86,8 @@ export function syncedAsset(a, it, fx, today, now) {
   x.evalAmount = value;
   x.ocrSnapshot = { date: today, evalAmount: value, profitPct: cost ? (value - cost) / cost * 100 : null, profitAmount: value - cost, source: src };
   x.brokerSnapshot = { source: src, auto: true, accountSeq: s.accountSeq, symbol: s.symbol, syncedAt: new Date(now).toISOString(), currency: it.currency, quantity: it.qty, avgNative: it.avg,
-    averagePurchasePriceKrw: avgKrw, purchaseAmountKrw: cost, krwValue: value, profitAmountKrw: value - cost, profitRate: cost ? (value - cost) / cost : 0 };
+    averagePurchasePriceKrw: avgKrw, purchaseAmountKrw: cost, krwValue: value, profitAmountKrw: value - cost, profitRate: cost ? (value - cost) / cost : 0,
+    ...(it.currency === 'USD' && it.cost > 0 && (it.costDay || s.costDay) ? { costDay: true, buyRate: Math.round(cost / it.cost * 10) / 10 } : {}) };
   return x;
 }
 

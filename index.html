@@ -24177,6 +24177,10 @@ function buildAssetDetailCard(a, live) {
         ${a.avgBuyRate ? `<div style="flex:1;">
           <div style="font-size:11px; color:var(--text-tertiary); margin-bottom:2px;">매입환율</div>
           <div style="font-size:13px; font-weight:700;">$1 = ₩${Number(a.avgBuyRate).toLocaleString()}</div>
+        </div>` : isUSD && a.brokerSnapshot?.costDay && Number(a.brokerSnapshot.buyRate) > 0 ? `<div style="flex:1;">
+          <div style="font-size:11px; color:var(--text-tertiary); margin-bottom:2px;">살 때 환율 (평균)</div>
+          <div style="font-size:13px; font-weight:700;">$1 = ₩${Math.round(a.brokerSnapshot.buyRate).toLocaleString()}</div>
+          <div style="font-size:11px; color:var(--text-tertiary);">산 날 환율 기준</div>
         </div>` : ''}
       </div>`;
   } else if (a.type === '금' && live?.hasLive) {
@@ -36342,6 +36346,7 @@ function buildTossDiff(items, usdKrw) {
       appQty, tossQty: h.qty, qtyDiff, currency: h.currency, avgNative: h.avg,
       avgKrw: h.qty > 0 ? Math.round(cost / h.qty) : 0, purchaseAmountKrw: cost, krwValue: value,
       profitAmountKrw: value - cost, profitRate: cost ? (value - cost) / cost : 0,
+      buyRate: h.costDay && h.cost > 0 ? Math.round(cost / h.cost * 10) / 10 : 0,   // 산 날 환율로 본 평균
       isNew: !matched,
       // 수량이 다르면 다른 증권사에 있는 같은 종목일 수 있다 → 사용자가 고를 때까지 비워 둔다
       _mode: linked ? 'match' : (!matched ? 'add' : (Math.abs(qtyDiff) < 0.00011 ? 'match' : '')),
@@ -36437,6 +36442,7 @@ function applyTossSync(diffRows) {
       krwValue: row.krwValue,
       profitAmountKrw: row.profitAmountKrw,
       profitRate: row.profitRate,
+      ...(row.buyRate ? { costDay: true, buyRate: row.buyRate } : {}),
     };
 
     recalcAssetFromLots(asset);
