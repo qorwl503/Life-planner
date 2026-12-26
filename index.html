@@ -32025,7 +32025,7 @@ function assetKrwValue(a) {
 
   // 시세가 없을 때만: 증권사 스냅샷 평가금액 폴백
   const brokerSnap = a.brokerSnapshot;
-  if (['toss', 'kiwoom', 'kis'].includes(brokerSnap?.source) && Number(brokerSnap.krwValue) > 0) {
+  if (['toss', 'kiwoom', 'kis', 'kisgold'].includes(brokerSnap?.source) && Number(brokerSnap.krwValue) > 0) {
     return Number(brokerSnap.krwValue);
   }
 
@@ -36198,9 +36198,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
 // ===== 증권사 잔고 자동 연동 (토스·키움·한국투자) =====
 // 증권사 키는 앱·서버에 없다. 집 PC 프로그램(toss-pc, broker-pc)이 조회한 '보유 종목'만 비서 서버를 거쳐 온다.
-const BROKER_SRC = { toss: '토스', kiwoom: '키움', kis: '한국투자' };
+const BROKER_SRC = { toss: '토스', kiwoom: '키움', kis: '한국투자', kisgold: '한투 금' };
 const brokerSrc = (v) => Object.hasOwn(BROKER_SRC, v) ? v : 'toss';
-const brokerFull = (v) => brokerSrc(v) === 'kis' ? '한국투자증권' : BROKER_SRC[brokerSrc(v)] + '증권';
+const brokerFull = (v) => brokerSrc(v) === 'kisgold' ? '한국투자증권 금' : brokerSrc(v) === 'kis' ? '한국투자증권' : BROKER_SRC[brokerSrc(v)] + '증권';
 async function fetchTossState() {
   if (!currentUser || !currentUser.getIdToken) throw new Error('로그인 후 쓸 수 있어요');
   return mcpApi('/app/broker/status');
@@ -36315,13 +36315,15 @@ function tossInferType(h) {
 
 function buildTossDiff(items, usdKrw) {
   return (items || []).map(h => {
-    const type = tossInferType({ symbol: h.symbol, name: h.name, marketCountry: h.country });
+    const gold = h.src === 'kisgold';   // 금현물 — 종목코드가 없고 단위는 g
+    const type = gold ? '금' : tossInferType({ symbol: h.symbol, name: h.name, marketCountry: h.country });
     const sym = String(h.symbol).toUpperCase();
     const src = brokerSrc(h.src);
     // 이미 이 증권사로 연결한 자산이 있으면 그것만. 없을 때만 이름·종목코드가 같은 자산을 '후보'로 보여준다
     const linked = assets.find(a => a.brokerSnapshot?.source === src && String(a.brokerSnapshot.symbol).toUpperCase() === sym
       && String(a.brokerSnapshot.accountSeq) === String(h.acct));
-    const cand = linked || findMatchingAsset({ name: h.name, type, ticker: h.symbol });
+    const golds = gold ? assets.filter(a => a.type === '금' && !a.ticker) : [];
+    const cand = linked || (gold ? (golds.length === 1 ? golds[0] : golds.find(a => a.name === h.name) || null) : findMatchingAsset({ name: h.name, type, ticker: h.symbol }));
     const matched = cand && !linked && cand.brokerSnapshot?.auto ? null : cand;   // 다른 계좌에 연결된 자산은 후보에서 뺀다
     const isUsd = h.currency === 'USD';
     const cost = Math.round(h.costKrw > 0 ? h.costKrw : isUsd ? h.cost * usdKrw : h.cost), value = Math.round(isUsd ? h.value * usdKrw : h.value);
@@ -36359,7 +36361,7 @@ function applyTossSync(diffRows) {
         id: Date.now() + Math.random(),
         type: row.type,
         name: row.matchedId ? `${row.name} (${BROKER_SRC[row.src]})` : row.name,   // 다른 증권사의 같은 종목과 구분
-        ticker: row.symbol || '',
+        ticker: row.type === '금' ? '' : row.symbol || '',
         qty: 0,
         price: 0,
         memo: '',
@@ -36390,7 +36392,7 @@ function applyTossSync(diffRows) {
 
     asset.type = asset.type || row.type;
     asset.name = asset.name || row.name;
-    asset.ticker = row.symbol || asset.ticker || '';
+    if (row.type !== '금') asset.ticker = row.symbol || asset.ticker || '';   // 금은 종목코드를 넣으면 금 시세가 안 붙는다
     asset.priceCurrency = 'KRW';
     if (asset.avgBuyRate) delete asset.avgBuyRate;
 
@@ -36559,9 +36561,9 @@ function renderTossSyncPreview(diff, usdKrw) {
       <div style="display:flex; align-items:flex-start; gap:10px; padding:12px 8px; border-bottom:0.5px solid var(--border-tertiary);">
         <input type="checkbox" id="toss-ck-${i}" aria-label="${escapeAttr(r.name)} 반영" ${r._approved ? 'checked' : ''} ${r._mode ? '' : 'disabled'} onchange="window._tossDiff[${i}]._approved = this.checked" style="width:20px; height:20px; flex-shrink:0; margin-top:1px;" />
         <div style="flex:1; min-width:0;">
-          <div style="font-size:14px; font-weight:700;">${escapeHTML(r.name)} <span style="font-size:11px; font-weight:400; color:var(--text-tertiary);">${escapeHTML(r.symbol)}${r.linked ? ' · 자동 연동 중' : r.isNew ? ' · 앱에 없음' : ''}</span></div>
-          <div style="font-size:12px; color:var(--text-secondary); margin-top:3px;">${BROKER_SRC[r.src]} ${q(r.tossQty)}주 · 평단 ${won(r.avgKrw)} · 평가 ${won(r.krwValue)}</div>
-          ${r.matchedId ? `<div style="font-size:12px; color:var(--text-secondary); margin-top:2px;">앱 '${escapeHTML(r.matchedName)}' ${q(r.appQty)}주</div>` : ''}
+          <div style="font-size:14px; font-weight:700;">${escapeHTML(r.name)} <span style="font-size:11px; font-weight:400; color:var(--text-tertiary);">${r.type === '금' ? '' : escapeHTML(r.symbol)}${r.linked ? ' · 자동 연동 중' : r.isNew ? ' · 앱에 없음' : ''}</span></div>
+          <div style="font-size:12px; color:var(--text-secondary); margin-top:3px;">${BROKER_SRC[r.src]} ${q(r.tossQty)}${r.type === '금' ? 'g' : '주'} · 평단 ${won(r.avgKrw)} · 평가 ${won(r.krwValue)}</div>
+          ${r.matchedId ? `<div style="font-size:12px; color:var(--text-secondary); margin-top:2px;">앱 '${escapeHTML(r.matchedName)}' ${q(r.appQty)}${r.type === '금' ? 'g' : '주'}</div>` : ''}
           ${ask ? `<select onchange="tossSetMode(${i}, this.value)" aria-label="같은 자산인지 고르기" style="width:100%; margin-top:7px; padding:9px; border:0.5px solid var(--border-secondary); border-radius:8px; background:var(--bg-primary); color:var(--text-primary); font-size:13px; font-family:inherit;">
             <option value="" ${r._mode ? '' : 'selected'}>골라 주세요 — 수량이 달라요</option>
             <option value="match" ${r._mode === 'match' ? 'selected' : ''}>같은 자산이에요 (${BROKER_SRC[r.src]} 수량으로 맞추기)</option>

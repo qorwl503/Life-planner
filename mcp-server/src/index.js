@@ -25,7 +25,7 @@ import { learnAutoBuy } from './autobuy.js';
 import { todoSport, sportsOf, todoToFinish, dayAfterTodo } from './workout-link.js';
 import { step, SIGNAL_SPORTS, already, kstDate, sessionsOf, isUnknown, fillKind, planAdd } from './workout-signal.js';
 
-const VERSION = '2026-12-26.2';
+const VERSION = '2026-12-26.3';
 const enc = (s) => new TextEncoder().encode(s);
 const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';');
 
@@ -1552,7 +1552,7 @@ async function handleBrokerSync(request, env) {
       const x = syncedAsset(before, c.item, p.usdKrw, kstToday(), Date.now());
       list[i] = x;
       return { fields: { assets: list }, mask: ['assets'], target: { kind: 'asset', id: c.id }, before, after: x,
-        summary: `${SRC[x.brokerSnapshot.source]} 잔고 반영: ${x.name} ${Number(before.qty) || 0}주 → ${x.qty}주 (평단 ${x.price.toLocaleString('ko-KR')}원)` };
+        summary: `${SRC[x.brokerSnapshot.source]} 잔고 반영: ${x.name} ${Number(before.qty) || 0}${x.type === '금' ? 'g' : '주'} → ${x.qty}${x.type === '금' ? 'g' : '주'} (평단 ${x.price.toLocaleString('ko-KR')}원)` };
     });
     if (r.ok) applied++; else if (r.error) failed.push(c.id);
   }

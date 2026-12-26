@@ -8,7 +8,7 @@ const sha = async (s) => new Uint8Array(await crypto.subtle.digest('SHA-256', en
 export const MAX_AUTO = 5;          // 한 번에 이보다 많이 바뀌면 자동 반영을 멈춘다
 const DAY = 86400;
 // 증권사 이름표. PC 프로그램은 토스용(toss-pc)과 키움·한투용(broker-pc, broker:'multi') 두 가지가 있다
-export const SRC = { toss: '토스', kiwoom: '키움', kis: '한국투자' };
+export const SRC = { toss: '토스', kiwoom: '키움', kis: '한국투자', kisgold: '한투 금' };
 const srcOf = (x) => (x && Object.hasOwn(SRC, x.src) ? x.src : 'toss');
 
 // ── 받은 값 검사: 모양이 조금이라도 이상하면 통째로 거절 ──
@@ -18,7 +18,7 @@ export function cleanPayload(b) {
   const multi = b.broker === 'multi';
   // 이번에 끝까지 읽은 증권사만 — 못 읽은 곳의 종목을 '사라졌다'고 보지 않게
   const read = multi ? [...new Set(Array.isArray(b.read) ? b.read : [])] : ['toss'];
-  if (!read.length || read.some((r) => !['toss', 'kiwoom', 'kis'].includes(r)) || (multi && read.includes('toss'))) return null;
+  if (!read.length || read.some((r) => !['toss', 'kiwoom', 'kis', 'kisgold'].includes(r)) || (multi && read.includes('toss'))) return null;
   const fx = num(b.usdKrw, 5000);
   const items = [], seen = new Set();
   for (const x of b.items) {
@@ -71,7 +71,7 @@ export function planSync(assets, p) {
 
 // 자산 1개를 증권사 잔고에 맞춘 새 기록 (앱 applyTossSync 와 같은 모양)
 export function syncedAsset(a, it, fx, today, now) {
-  const x = JSON.parse(JSON.stringify(a)), s = x.brokerSnapshot, src = srcOf(it), label = src === 'kis' ? '한국투자증권' : SRC[src] + '증권';
+  const x = JSON.parse(JSON.stringify(a)), s = x.brokerSnapshot, src = srcOf(it), label = src.startsWith('kis') ? '한국투자증권' : SRC[src] + '증권';
   const cost = it.costKrw > 0 ? Math.round(it.costKrw) : nextCostKrw(s, it, fx), avgKrw = it.qty > 0 ? Math.round(cost / it.qty) : 0, value = krw(it, it.value, fx);
   x.qty = parseFloat(it.qty.toFixed(4)); x.price = avgKrw; x.priceCurrency = 'KRW'; delete x.avgBuyRate;
   x.lots = [{ id: now, source: `${SRC[src]} 자동 연동 ${today}`, qty: it.qty, price: avgKrw, date: today, autoBuy: false, fixedId: null, exactAmount: cost, isCaptureBase: true, note: `${label} 잔고 기준 확정 (${today})` }];

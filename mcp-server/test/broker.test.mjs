@@ -50,3 +50,12 @@ test('비서가 보는 목록에 어느 증권사 잔고인지 적는다', () =>
   const p = cleanPayload(body()), st = mergeState(null, p, { linked: 1, review: {} }, Date.now());
   assert.match(overlay([{ id: 'kis' }], [asset('kis', '000000', 7)], st)[0].value_source, /^한국투자 잔고/);
 });
+
+test('금 계좌는 ISA 와 따로 읽고, 종목코드를 자산에 적지 않는다', () => {
+  const g = { src: 'kisgold', acct: '1', symbol: 'KRXGOLD', name: '가짜 금', country: 'KR', currency: 'KRW', qty: 3, avg: 100000, cost: 300000, value: 330000 };
+  const p = cleanPayload({ broker: 'multi', read: ['kisgold'], usdKrw: 0, items: [g] }), a = { ...asset('kisgold', 'KRXGOLD', 2), type: '금' };
+  const r = planSync([a, asset('kis', '000000', 7)], p);
+  assert.equal(r.changes.length, 1); assert.deepEqual(r.review.missing, []);
+  const x = syncedAsset(a, r.changes[0].item, 0, '2026-12-26', 1);
+  assert.equal(x.qty, 3); assert.equal(x.price, 100000); assert.equal(x.ticker, undefined); assert.match(x.lots[0].note, /^한국투자증권/);
+});
