@@ -1891,6 +1891,25 @@ function aiLatestCash(pend) {
   return out;
 }
 // ↩️ 허락한 잔액 변경 되돌리기. 원래 잔액은 요청 기록(before)에 남아 있다. 그 사이 잔액이 또 바뀌었으면 한 번 더 묻는다
+const _cashSet = {};   // 이번에 실제로 넣은 잔액 (직접 고친 값일 수 있다)
+const readWon = (v) => { const t = String(v == null ? '' : v).replace(/[,\s원]/g, ''); return /^\d{1,12}$/.test(t) ? Number(t) : null; };
+// 내역에서 지금 잔액을 직접 고친다
+async function aiCashEdit(assetId) {
+  _lastCloudCheckAt = 0; await refreshFromCloudIfStale();
+  const i = assets.findIndex(a => String(a.id) === String(assetId));
+  if (i < 0) { showToast('그 자산을 찾지 못했어요'); return; }
+  const now = assetBal(assets[i]), t = prompt(`${assets[i].name}의 지금 잔액이에요. 맞는 금액으로 고쳐 주세요.`, now.toLocaleString('ko-KR'));
+  if (t === null) return;
+  const v = readWon(t);
+  if (v === null) { showToast('잔액을 숫자로 적어 주세요'); return; }
+  if (v === now) return;
+  const x = { ...assets[i], qty: 1, price: v, editedAt: Date.now() };
+  if (x.initialBalance !== undefined) x.initialBalance += v - now;
+  assets[i] = x;
+  saveData(true);
+  try { render(); } catch (e) {}
+  showToast(`✏️ ${x.name} 잔액을 ${v.toLocaleString('ko-KR')}원으로 고쳤어요`);
+}
 const assetBal = (x) => Math.round((Number(x.qty) || 1) * (Number(x.price) || 0));
 async function aiCashUndo(id) {
   try {
@@ -1903,7 +1922,7 @@ async function aiCashUndo(id) {
     const i = assets.findIndex(a => String(a.id) === String(c.target.id));
     if (i < 0) { showToast('그 자산이 지워져서 되돌릴 수 없어요'); return; }
     const old = assetBal(c.before), now = assetBal(assets[i]), won = (n) => n.toLocaleString('ko-KR') + '원';
-    if (now !== Math.round(Number(c.after.price) || 0) && !confirm(`이 변경 뒤에 잔액이 또 바뀌었어요 (지금 ${won(now)}).\n그래도 ${won(old)}으로 되돌릴까요?`)) return;
+    if (now !== (_cashSet[id] ?? Math.round(Number(c.after.price) || 0)) && !confirm(`이 변경 뒤에 잔액이 또 바뀌었어요 (지금 ${won(now)}).\n그래도 ${won(old)}으로 되돌릴까요?`)) return;
     const x = { ...assets[i], qty: 1, price: old, editedAt: Date.now() };
     if (c.before.initialBalance !== undefined) x.initialBalance = c.before.initialBalance; else delete x.initialBalance;
     assets[i] = x;
@@ -1927,8 +1946,9 @@ function showCashDoneBar(c) {
   document.body.appendChild(el);
 }
 function showAiPendingBar(list) {
+  const c = list[0], ed = document.getElementById('cash-edit');
+  if (ed && ed.dataset.id === String(c.id) && (document.activeElement === ed || ed.value !== ed.defaultValue)) return;   // 금액을 고치는 중이면 다시 그리지 않는다
   hideAiBar();
-  const c = list[0];
   const el = document.createElement('div');
   el.id = 'ai-change-bar';
   el.style.cssText = 'position:fixed;left:12px;right:12px;bottom:calc(env(safe-area-inset-bottom) + 84px);z-index:9000;max-width:520px;margin:0 auto;'
@@ -1940,12 +1960,13 @@ function showAiPendingBar(list) {
         <div style="font-weight:700;">${aiIsCash(c) ? '💰 잔액을 변경할까요?' : escapeHTML(aiWho(c.via, c.by, c.app)) + '가 승인을 기다려요'}${list.length > 1 ? ' (' + list.length + '건)' : ''}</div>
         <div style="margin-top:3px; line-height:1.5;">${escapeHTML(c.summary || '')}</div>
         <div style="color:var(--text-tertiary); font-size:11.5px; margin-top:2px;">${aiIsCash(c) ? '[변경]을 눌러야 바뀌어요' : '이유: ' + escapeHTML(c.reason || '') + ' · 승인해야 반영돼요'}</div>
+        ${aiIsCash(c) ? `<label style="display:flex; align-items:center; gap:6px; margin-top:7px;">바꿀 잔액 <input id="cash-edit" data-id="${escapeHTML(c.id)}" inputmode="numeric" value="${Math.round(Number(c.after.price) || 0).toLocaleString('ko-KR')}" style="flex:1; min-width:0; padding:7px 9px; font-size:16px; text-align:right; border:1px solid var(--border-tertiary); background:var(--bg-secondary); color:var(--text-primary); border-radius:8px; font-family:inherit;"> 원</label>` : ''}
       </div>
     </div>
     <div style="display:flex; gap:6px; margin-top:9px;">
       <button onclick="aiDecide('${escapeHTML(c.id)}', false)" style="flex:1; padding:8px; border:1px solid var(--border-tertiary); background:var(--bg-secondary); border-radius:9px; font-family:inherit; font-size:12.5px;">${aiIsCash(c) ? '그대로 두기' : '거절'}</button>
       ${c.target && c.target.kind === 'life' ? `<button onclick="aiLifeDetail('${escapeHTML(c.id)}')" style="flex:1; padding:8px; border:1px solid var(--border-tertiary); background:var(--bg-secondary); border-radius:9px; font-family:inherit; font-size:12.5px;">자세히</button>` : `<button onclick="hideAiBar()" style="flex:1; padding:8px; border:1px solid var(--border-tertiary); background:var(--bg-secondary); border-radius:9px; font-family:inherit; font-size:12.5px;">나중에</button>`}
-      <button onclick="aiDecide('${escapeHTML(c.id)}', true)" style="flex:1; padding:8px; border:none; background:var(--accent-tab, #3D8168); color:#fff; font-weight:700; border-radius:9px; font-family:inherit; font-size:12.5px;">${aiIsCash(c) ? '변경' : '승인'}</button>
+      <button onclick="aiDecide('${escapeHTML(c.id)}', true${aiIsCash(c) ? ", document.getElementById('cash-edit').value" : ''})" style="flex:1; padding:8px; border:none; background:var(--accent-tab, #3D8168); color:#fff; font-weight:700; border-radius:9px; font-family:inherit; font-size:12.5px;">${aiIsCash(c) ? '변경' : '승인'}</button>
     </div>`;
   document.body.appendChild(el);
 }
@@ -2093,7 +2114,7 @@ async function aiLifeDetail(id) {
   modal.classList.add('show');
 }
 
-async function aiDecide(id, approve) {
+async function aiDecide(id, approve, typed) {
   try {
     let done = null;
     const { db, doc, getDoc, setDoc } = window._fb;
@@ -2101,6 +2122,12 @@ async function aiDecide(id, approve) {
     const snap = await getDoc(ref);
     if (!snap.exists()) { showToast('승인 요청을 찾지 못했어요'); return; }
     const c = { id, ...snap.data() };
+    if (approve && aiIsCash(c) && typed !== undefined) {   // 사용자가 고친 금액이 있으면 그 값으로
+      const v = readWon(typed);
+      if (v === null) { showToast('잔액을 숫자로 적어 주세요'); return; }
+      const diff = v - Math.round(Number(c.after.price) || 0);
+      if (diff) { c.after = { ...c.after, price: v }; if (c.after.initialBalance !== undefined) c.after.initialBalance += diff; c.summary = `${(c.target.name || c.after.name || '')} 잔액 ${v.toLocaleString('ko-KR')}원 (직접 고침)`.trim(); }
+    }
     if (c.status !== 'pending') { showToast('이미 처리한 요청이에요'); }
     else if (!approve) {
       await setDoc(ref, { status: 'rejected', decidedAt: Date.now() }, { merge: true });
@@ -2118,7 +2145,7 @@ async function aiDecide(id, approve) {
         p.run();
         saveData(true);
         try { render(); } catch (e) {}
-        if (aiIsCash(c)) done = c; else showToast('✅ 승인해서 반영했어요: ' + (c.summary || ''));
+        if (aiIsCash(c)) { done = c; _cashSet[c.id] = c.after.price; } else showToast('✅ 승인해서 반영했어요: ' + (c.summary || ''));
       }
       await setDoc(ref, { status: 'approved', decidedAt: Date.now() }, { merge: true });
     }
@@ -2285,7 +2312,7 @@ async function openAiChanges() {
     ${cash.map(c => `
       <div style="display:flex; align-items:center; gap:6px; padding:8px 10px; border:0.5px solid var(--border-tertiary); border-radius:9px; margin-bottom:6px; font-size:12px;${c.status === 'undone' ? ' opacity:.55;' : ''}">
         <span style="flex:1; min-width:0;"><b>${escapeHTML(c.summary || '')}</b><br><span style="color:var(--text-tertiary);">${aiWhen(c.at)} · 입출금 알림${c.status === 'undone' ? ' · 되돌림' : ''}</span></span>
-        ${c.status === 'undone' ? '' : `<button onclick="aiCashUndo('${escapeHTML(c.id)}')" style="padding:5px 8px; border:1px solid var(--border-tertiary); background:var(--bg-secondary); border-radius:7px; font-size:11.5px; font-family:inherit; flex-shrink:0;">되돌리기</button>`}
+        ${c.status === 'undone' ? '' : `<button onclick="aiCashEdit('${escapeHTML(String(c.target.id))}')" style="padding:5px 8px; border:1px solid var(--border-tertiary); background:var(--bg-secondary); border-radius:7px; font-size:11.5px; font-family:inherit; flex-shrink:0;">고치기</button><button onclick="aiCashUndo('${escapeHTML(c.id)}')" style="padding:5px 8px; border:1px solid var(--border-tertiary); background:var(--bg-secondary); border-radius:7px; font-size:11.5px; font-family:inherit; flex-shrink:0;">되돌리기</button>`}
       </div>`).join('')}
     ${list.map(c => `
       <div style="display:flex; align-items:center; gap:6px; padding:8px 10px; border:0.5px solid var(--border-tertiary); border-radius:9px; margin-bottom:6px; font-size:12px;${c.undone ? ' opacity:.55;' : ''}">
