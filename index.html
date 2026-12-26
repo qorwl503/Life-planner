@@ -1811,6 +1811,7 @@ async function checkAiChanges(force) {
       const ps = await getDocs(query(collection(db, 'users', currentUser.uid, 'mcpPending'), where('status', '==', 'pending'), limit(20)));
       pend = ps.docs.map(d => ({ id: d.id, ...d.data() })).filter(c => (c.expiresAt || 0) > Date.now()).sort((a, b) => (a.at || 0) - (b.at || 0));
     } catch (e) { console.warn('승인 대기 확인 실패:', e.message); }
+    pend = aiLatestCash(pend);
     window._aiPending = pend;
     if (pend.length) { showAiPendingBar(pend); return; }
     if (!list.length && !sig.length) { hideAiBar(); return; }
@@ -1873,6 +1874,22 @@ function showAiBar(list) {
   document.body.appendChild(el);
 }
 
+// 💰 입출금 알림의 잔액은 자산마다 가장 최근 것만 묻는다. 옛 질문과 '이미 그 잔액'인 것은 조용히 치운다
+const aiIsCash = (c) => c.app === '입출금 알림' && !!(c.target && c.target.kind === 'asset' && c.after);
+function aiLatestCash(pend) {
+  const last = {};
+  pend.filter(aiIsCash).forEach(c => { const k = String(c.target.id); if (!last[k] || (c.at || 0) >= (last[k].at || 0)) last[k] = c; });
+  const keep = (c) => {
+    if (!aiIsCash(c)) return true;
+    if (last[String(c.target.id)] !== c) return false;
+    const x = (assets || []).find(a => String(a.id) === String(c.target.id));
+    return !!x && Math.round((Number(x.qty) || 1) * (Number(x.price) || 0)) !== Math.round(Number(c.after.price) || 0);
+  };
+  const out = pend.filter(keep);
+  const { db, doc, setDoc } = window._fb;
+  pend.filter(c => !out.includes(c)).forEach(c => setDoc(doc(db, 'users', currentUser.uid, 'mcpPending', c.id), { status: 'rejected', decidedAt: Date.now() }, { merge: true }).catch(() => {}));
+  return out;
+}
 function showAiPendingBar(list) {
   hideAiBar();
   const c = list[0];
@@ -1884,15 +1901,15 @@ function showAiPendingBar(list) {
     <div style="display:flex; align-items:flex-start; gap:8px;">
       <span style="font-size:18px; line-height:1.2;">⏸️</span>
       <div style="flex:1; min-width:0;">
-        <div style="font-weight:700;">${escapeHTML(aiWho(c.via, c.by, c.app))}가 승인을 기다려요${list.length > 1 ? ' (' + list.length + '건)' : ''}</div>
+        <div style="font-weight:700;">${aiIsCash(c) ? '💰 잔액을 변경할까요?' : escapeHTML(aiWho(c.via, c.by, c.app)) + '가 승인을 기다려요'}${list.length > 1 ? ' (' + list.length + '건)' : ''}</div>
         <div style="margin-top:3px; line-height:1.5;">${escapeHTML(c.summary || '')}</div>
-        <div style="color:var(--text-tertiary); font-size:11.5px; margin-top:2px;">이유: ${escapeHTML(c.reason || '')} · 승인해야 반영돼요</div>
+        <div style="color:var(--text-tertiary); font-size:11.5px; margin-top:2px;">${aiIsCash(c) ? '[변경]을 눌러야 바뀌어요' : '이유: ' + escapeHTML(c.reason || '') + ' · 승인해야 반영돼요'}</div>
       </div>
     </div>
     <div style="display:flex; gap:6px; margin-top:9px;">
-      <button onclick="aiDecide('${escapeHTML(c.id)}', false)" style="flex:1; padding:8px; border:1px solid var(--border-tertiary); background:var(--bg-secondary); border-radius:9px; font-family:inherit; font-size:12.5px;">거절</button>
+      <button onclick="aiDecide('${escapeHTML(c.id)}', false)" style="flex:1; padding:8px; border:1px solid var(--border-tertiary); background:var(--bg-secondary); border-radius:9px; font-family:inherit; font-size:12.5px;">${aiIsCash(c) ? '그대로 두기' : '거절'}</button>
       ${c.target && c.target.kind === 'life' ? `<button onclick="aiLifeDetail('${escapeHTML(c.id)}')" style="flex:1; padding:8px; border:1px solid var(--border-tertiary); background:var(--bg-secondary); border-radius:9px; font-family:inherit; font-size:12.5px;">자세히</button>` : `<button onclick="hideAiBar()" style="flex:1; padding:8px; border:1px solid var(--border-tertiary); background:var(--bg-secondary); border-radius:9px; font-family:inherit; font-size:12.5px;">나중에</button>`}
-      <button onclick="aiDecide('${escapeHTML(c.id)}', true)" style="flex:1; padding:8px; border:none; background:var(--accent-tab, #3D8168); color:#fff; font-weight:700; border-radius:9px; font-family:inherit; font-size:12.5px;">승인</button>
+      <button onclick="aiDecide('${escapeHTML(c.id)}', true)" style="flex:1; padding:8px; border:none; background:var(--accent-tab, #3D8168); color:#fff; font-weight:700; border-radius:9px; font-family:inherit; font-size:12.5px;">${aiIsCash(c) ? '변경' : '승인'}</button>
     </div>`;
   document.body.appendChild(el);
 }
@@ -1944,6 +1961,7 @@ function aiApplyPlan(c) {
       return { changed: !aiSame(assets[i], before), run: () => { assets.splice(i, 1); } };
     }
     if (i < 0) return { error: '그 자산이 지워져서 반영할 수 없어요' };
+    if (aiIsCash(c)) return { run: () => { const x = { ...assets[i], qty: 1, price: after.price, editedAt: Date.now() }; if (after.initialBalance !== undefined) x.initialBalance = after.initialBalance; assets[i] = x; } };   // 잔액만 바꾼다
     return { changed: !aiSame(assets[i], before), run: () => { assets[i] = after; } };
   }
   if (after === null) return { error: '반영할 내용이 비어 있어요' };
@@ -2208,7 +2226,7 @@ async function openAiChanges() {
     const snap = await getDocs(query(collection(db, 'users', currentUser.uid, 'mcpChanges'), orderBy('at', 'desc'), limit(40)));
     list = snap.docs.map(d => ({ id: d.id, ...d.data() }));
     const ps = await getDocs(query(collection(db, 'users', currentUser.uid, 'mcpPending'), where('status', '==', 'pending'), limit(20)));
-    pend = ps.docs.map(d => ({ id: d.id, ...d.data() })).filter(c => (c.expiresAt || 0) > Date.now());
+    pend = aiLatestCash(ps.docs.map(d => ({ id: d.id, ...d.data() })).filter(c => (c.expiresAt || 0) > Date.now()));
   } catch (e) { err = e.message; }
   modal.innerHTML = `<div class="modal"><div class="modal-handle"></div><div style="padding:18px 16px 20px;">
     <h3 style="margin:0 0 6px; font-size:16px;">🤖 AI가 바꾼 기록</h3>

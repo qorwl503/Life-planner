@@ -40,7 +40,7 @@
 // CORS 헤더를 만들 때 쓰려고 이번 요청의 env 를 잠깐 들고 있는다.
 // ALLOWED_ORIGIN 은 배포마다 고정된 값이라, 요청이 겹쳐도 결과가 달라지지 않는다.
 // 배포가 실제로 반영됐는지 주소창에서 확인하려고 둔다. 코드를 고칠 때마다 올린다.
-const WORKER_VERSION = '2026-12-25.13';
+const WORKER_VERSION = '2026-12-26.1';
 const ROUTE_LIST = ['/push/subscribe', '/push/unsubscribe', '/push/test', '/push/send',
   '/push/plan', '/push/status', '/relay/workout', '/relay/expense', '/relay/ping', '/widget', '/version', '/keys/status', '/keys/issue', '/keys/revoke', '/account/delete', '/widget/todo', '/holidays', '/backup/now', '/backup/list', '/backup/get', '/backup/restore', '/backup/status'];
 
@@ -790,7 +790,7 @@ async function recordPayNow(env, token, pay) {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Relay-Token': token }, body: JSON.stringify(pay),
     });
     const d = await res.json().catch(() => null);
-    return res.ok && d && d.handled ? { skipped: d.skipped || '', results: Array.isArray(d.results) ? d.results : [], trade: d.trade || null } : null;
+    return res.ok && d && d.handled ? { skipped: d.skipped || '', results: Array.isArray(d.results) ? d.results : [], trade: d.trade || null, cash: d.cash || null } : null;
   } catch (e) { return null; }
 }
 
@@ -803,7 +803,16 @@ function tradeNotice(x) {
     failed: ['⚠️ 매수를 기록하지 못했어요', '앱이나 AI 비서에서 직접 고쳐 주세요'] }[x.state];
   return n ? { title: n[0], body: n[1], tag: 'trade-' + Date.now() } : null;   // 이미 있던 것·수량 없는 안내는 조용히
 }
+function cashNotice(x) {
+  const won = (n) => Math.abs(Number(n)).toLocaleString('ko-KR') + '원';
+  const n = { ask: [`💰 ${x.amount < 0 ? '출금' : '입금'} ${won(x.amount || 0)}`, `${x.name} 잔액을 ${won(x.balance || 0)}으로 변경할까요? 눌러서 골라 주세요`],
+    odd: ['⚠️ 잔액이 앱과 많이 달라요', `${x.name} 잔액을 바꾸지 않았어요. 앱에서 한 번 맞춰 주세요`],
+    unknown: ['💰 어느 자산인지 몰라요', '앱에서 현금 자산 이름에 증권사 이름을 넣어 주세요'],
+    failed: ['⚠️ 잔액을 맞추지 못했어요', '앱이나 AI 비서에서 직접 고쳐 주세요'] }[x.state];
+  return n ? { title: n[0], body: n[1], tag: 'cash-' + Date.now() } : null;
+}
 function payNotice(done) {
+  if (done.cash) return cashNotice(done.cash);
   if (done.trade) return tradeNotice(done.trade);
   const won = (n) => Number(n).toLocaleString('ko-KR') + '원';
   const line = (x) => `${x.store || '가맹점 모름'} ${x.kind === 'income' ? '+' : ''}${won(x.amount)} · ${x.category}`;
@@ -863,7 +872,7 @@ async function handleRelayExpense(request, env, url) {
   if (viaToken) {
     const done = await recordPayNow(env, relayTok, { via: wallet ? 'wallet' : (src || (noti ? 'noti' : 'sms')), text, amount: payAmount, store: payStore });
     if (done) {
-      await noteRelay(env, uid, 'expense', 'direct', true, done.trade ? { trade: done.trade.state } : undefined);
+      await noteRelay(env, uid, 'expense', 'direct', true, done.trade ? { trade: done.trade.state } : done.cash ? { cash: done.cash.state } : undefined);
       let pushed = { sent: 0 };
       const msg = payNotice(done);
       if (msg) { try { pushed = await sendToUser(env, uid, msg); } catch (e) {} }

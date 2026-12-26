@@ -21,11 +21,12 @@ import { widgetCore } from './widget-core.js';
 import { widgetBrief } from './widget-tool.js';
 import { liveValues, usdKrw } from './quotes.js';
 import { readTrade, matchAsset, applyTrade } from './trade.js';
+import { readCash, matchCash, applyCash } from './cash.js';
 import { learnAutoBuy } from './autobuy.js';
 import { todoSport, sportsOf, todoToFinish, dayAfterTodo } from './workout-link.js';
 import { step, SIGNAL_SPORTS, already, kstDate, sessionsOf, isUnknown, fillKind, planAdd } from './workout-signal.js';
 
-const VERSION = '2026-12-26.5';
+const VERSION = '2026-12-26.6';
 const enc = (s) => new TextEncoder().encode(s);
 const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';');
 
@@ -222,6 +223,7 @@ async function approvalReason(env, ctx, tool, args) {
     return `${over.toLocaleString('ko-KR')}원 이상 가계부 삭제`;
   }
   if (tool === 'broker_sync') return '';   // 이미 앱에서 승인한 종목만, 한 번에 몇 개까지만 (broker.js planSync)
+  if (args && args.cash !== undefined && ctx.app === '입출금 알림') return '입출금 알림에 적힌 잔액';   // 항상 물어보고 넣는다 (2026-12-26 사용자 결정)
   if (tool === 'link') return '';          // 방금 반영된 기록의 짝을 표시하는 것뿐
   if (tool === 'propose_life_changes') return '인생 계획은 항상 직접 확인';
   const burst = Number(cfg.burstMax) || BURST_MAX_DEFAULT;
@@ -1613,6 +1615,26 @@ async function recordTrade(env, uid, tr) {
   });
   return r.ok || (r.noop && out) ? out : r.pending ? { ...out, state: 'pending' } : r.duplicate ? { ...out, state: 'duplicate' } : { ...out, state: 'failed' };
 }
+// 💰 입출금 안내의 잔액 → 현금·CMA 자산. 가계부에는 적지 않는다 (내 계좌끼리 옮긴 돈일 수 있다)
+async function recordCash(env, uid, c) {
+  const token = await userIdToken(env, uid, 'assistant'), cfg = await assertEnabled(env, token, uid);
+  const ctx = { uid, profile: 'assistant', app: '입출금 알림', token, cfg };
+  let out = null;
+  const r = await writeChange(env, ctx, 'update_asset', { cash: c.balance, amount: c.amount }, ['assets'], (d) => {
+    out = null;
+    const list = Array.isArray(d.assets) ? d.assets.slice() : [], x = matchCash(list, c.names);
+    if (!x) { out = { state: 'unknown' }; return { noop: true, summary: '' }; }
+    const n = applyCash(x, c);
+    if (n.odd) { out = { state: 'odd', name: x.name }; return { noop: true, summary: '' }; }
+    out = { state: n.same ? 'same' : 'ask', name: x.name, amount: c.amount, balance: c.balance };
+    if (n.same) n.asset = x;   // 그대로여도 남긴다 — 아직 답하지 않은 옛 잔액 질문을 앱이 치울 수 있게 (넣었다 바로 뺀 경우)
+    list[list.indexOf(x)] = n.asset;
+    const won = (v) => v.toLocaleString('ko-KR') + '원';
+    return { fields: { assets: list }, mask: ['assets'], target: { kind: 'asset', id: String(x.id) }, before: x, after: n.asset,
+      summary: `${c.amount < 0 ? '출금' : '입금'} ${won(Math.abs(c.amount))} · ${x.name} 잔액 ${won(n.old)} → ${won(c.balance)}` };
+  });
+  return (r.pending || r.noop) && out ? out : { state: 'failed' };
+}
 async function handlePay(request, env) {
   if (request.method !== 'POST' || request.headers.get('Origin')) return json({ error: 'not allowed' }, 405);
   const uid = await payUid(env, request.headers.get('X-Relay-Token'));
@@ -1623,6 +1645,8 @@ async function handlePay(request, env) {
   const now = Date.now();
   const tr = ['noti', 'sms'].includes(p.via) ? readTrade(str(p.text, 4000), now) : null;
   if (tr) return json({ handled: true, results: [], trade: await recordTrade(env, uid, tr).catch(() => ({ state: 'failed' })) });   // 못 읽어도 수신함에 쌓지 않는다 (계좌번호·이름이 들어 있다)
+  const cash = ['noti', 'sms'].includes(p.via) ? readCash(str(p.text, 4000)) : null;
+  if (cash) return json({ handled: true, results: [], cash: await recordCash(env, uid, cash).catch(() => ({ state: 'failed' })) });
   const read = readPay({ via: p.via, text: str(p.text, 4000), amount: str(p.amount, 40), store: str(p.store, 60) }, now);
   if (read.skip) return json({ handled: true, skipped: read.skip, results: [] });
   if (read.defer) return json({ handled: false, reason: read.defer });
