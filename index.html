@@ -36203,7 +36203,14 @@ const brokerSrc = (v) => Object.hasOwn(BROKER_SRC, v) ? v : 'toss';
 const brokerFull = (v) => brokerSrc(v) === 'kisgold' ? '한국투자증권 금' : brokerSrc(v) === 'kis' ? '한국투자증권' : BROKER_SRC[brokerSrc(v)] + '증권';
 async function fetchTossState() {
   if (!currentUser || !currentUser.getIdToken) throw new Error('로그인 후 쓸 수 있어요');
-  return mcpApi('/app/broker/status');
+  // 폰 인터넷이 잠깐 끊기면(Load failed) 두 번 더 해 본다. 읽기만 하는 요청이라 다시 보내도 안전하다
+  for (let i = 0; ; i++) {
+    try { return await mcpApi('/app/broker/status'); } catch (e) {
+      if (!(e instanceof TypeError)) throw e;
+      if (i >= 2) throw new Error('인터넷 연결이 잠깐 끊겼어요. 닫고 다시 눌러 주세요');
+      await new Promise(r => setTimeout(r, 700 * (i + 1)));
+    }
+  }
 }
 
 function getTossSyncedAssets() {
