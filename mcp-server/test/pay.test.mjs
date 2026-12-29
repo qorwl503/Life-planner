@@ -1,7 +1,7 @@
 // 실행: cd mcp-server && node --test test/*.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readPay, findSamePay, guessCat } from '../src/pay.js';
+import { readPay, findSamePay, guessCat, learnedCat, pickCat, askCat } from '../src/pay.js';
 const NOW = Date.parse('2026-12-22T14:35:00+09:00');
 const sms = (text) => readPay({ via: 'sms', text }, NOW);
 const one = (r) => { assert.equal(r.items?.length, 1, JSON.stringify(r)); return r.items[0]; };
@@ -59,6 +59,26 @@ test('분류', () => {
   for (const [k, v] of Object.entries(m)) assert.equal(guessCat(k), v, k);
 });
 
+test('고쳐 준 분류를 기억한다', async () => {
+  const cats = ['식비', '카페·간식', '운동', '쇼핑·의류', '마트·생필품', '반려동물', '기타'];
+  const e = (id, cat, x) => ({ id, dateKey: '2026-12-' + id, cat, type: 'expense', ...x });
+  let asked = [];
+  const ai = (response) => ({ run: async (m, q) => { asked.push(q.messages[1].content); return { response }; } });
+  const rows = [e(10, '운동', { memo: '수영장 월회비', payStore: '가나시설관리공단' }), e(11, '기타', { payStore: '모르는집' }), e(12, '마트·생필품', { memo: '쿠팡 배터리' })];
+  assert.equal(await pickCat(ai('식비'), rows, '가맹점명: 가나시설관리공단', cats), '운동', '메모를 바꿔도 처음 가게 이름으로 알아본다');
+  assert.equal(await pickCat(ai('식비'), rows, '다라광역시 가나시설관리공단', cats), '운동', '이름이 조금 달라도');
+  assert.equal(await pickCat(ai('식비'), rows, '쿠팡', cats), '쇼핑·의류', '비슷할 뿐인 기록보다 낱말 표가 먼저');
+  assert.equal(await pickCat(ai('식비'), [e(13, '식비', { payStore: '스타벅스' })], '스타벅스', cats), '식비', '직접 고친 것이 낱말 표보다 먼저');
+  assert.equal(learnedCat([e(10, '운동', { memo: '가게' }), e(11, '운동', { memo: '가게' }), e(12, '식비', { memo: '가게' })], '가게', cats), '운동', '한 번 다르게 적어도 안 바뀐다');
+  assert.equal(asked.length, 0);
+  assert.equal(await pickCat(ai('반려동물'), rows, '(주)모르는집', cats), '반려동물');
+  assert.deepEqual(asked, ['가게 이름: 모르는집']);
+  for (const bad of ['없는분류', '', null]) assert.equal(await pickCat(ai(bad), [], '처음본집', cats), '기타');
+  assert.equal(await pickCat({ run: async () => { throw new Error('x'); } }, [], '처음본집', cats), '기타');
+  assert.equal(await pickCat(undefined, [], '처음본집', cats), '기타');
+  assert.equal(await askCat({ run: () => new Promise(() => {}) }, '처음본집', cats, 20), '');
+  assert.equal(readPay({ via: 'noti', text: '신한카드\n결제 9,900원 승인\n가맹점명: 주식회사 가나다' }, NOW).items[0].store, '가나다');
+});
 test('인증번호·할인 광고 문자는 지출로 적지 않는다', () => {
   for (const text of ['인증번호 [482910] 결제 35,000원 타인에게 알려주지 마세요', '(이벤트) 지금 결제하면 10,000원 할인 쿠폰 사용하세요', '[Web발신] 결제 시 5,000원 할인'])
     assert.ok(readPay({ via: 'sms', text }).skip, text);

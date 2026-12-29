@@ -10674,7 +10674,7 @@ function dueTodosNow() {
   return (todos || []).filter(t => {
     if (!t || !t.time || !/^\d{2}:\d{2}$/.test(String(t.time))) return false;
     if (!todoAlarmOn(t)) return false;              // 알림 '안 함' 으로 둔 것
-    if (!todoOnDay(t, tk) || todoDoneOn(t, tk)) return false;
+    if (!todoOnDay(t, tk) || !todoOpenOn(t, tk)) return false;   // 끝낸 것·'안 함'은 뺀다
     // 고른 '미리 알림' 만큼 당긴 시각에 띄운다 (서버 알림과 같은 기준)
     const when = todoAlarmAt(t, tk);
     if (!when || when.on !== tk) return false;
@@ -33533,7 +33533,7 @@ function timedTodoAlerts() {
       // 반복은 끝이 없을 수 있다 — 앞으로 2주치만 펼친다 (앱을 열 때마다 다시 채워진다)
       for (let i = 0; i < TODO_ALERT_DAYS; i++) {
         const dayK = i === 0 ? tk : dayAfter(tk, i);
-        if (todoOnDay(t, dayK) && !todoDoneOn(t, dayK)) add(t, dayK);
+        if (todoOnDay(t, dayK) && todoOpenOn(t, dayK)) add(t, dayK);   // '안 함'으로 넘긴 날은 울리지 않는다
       }
       return;
     }
@@ -33542,7 +33542,7 @@ function timedTodoAlerts() {
     // (2주치만 올리면 그 뒤로 적어둔 것은 그날까지 앱을 안 열면 알림이 안 온다)
     const dayK = t.dateKey || '';
     if (!dayK || dayK < tk) return;
-    if (t.done || todoDoneOn(t, dayK)) return;
+    if (t.done || !todoOpenOn(t, dayK)) return;
     add(t, dayK);
   });
 

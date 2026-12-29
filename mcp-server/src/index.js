@@ -14,7 +14,7 @@
 
 import { OAuthProvider, AuthorizationError, CimdFetchError } from '@cloudflare/workers-oauth-provider';
 import DASHBOARD_HTML from './dashboard.html';
-import { readPay, findSamePay, guessCat } from './pay.js';
+import { readPay, findSamePay, pickCat } from './pay.js';
 import { cleanPayload, planSync, syncedAsset, putState, getState, pairDevice, unpairDevice, isPaired, deviceUid, overlay, mergeState, coveredBySync, SRC } from './broker.js';
 import { widgetAsset } from './widget-asset.js';
 import { widgetCore } from './widget-core.js';
@@ -26,7 +26,7 @@ import { learnAutoBuy } from './autobuy.js';
 import { todoSport, sportsOf, todoToFinish, dayAfterTodo } from './workout-link.js';
 import { step, SIGNAL_SPORTS, already, kstDate, sessionsOf, isUnknown, fillKind, planAdd } from './workout-signal.js';
 
-const VERSION = '2026-12-29.1';
+const VERSION = '2026-12-29.2';
 const enc = (s) => new TextEncoder().encode(s);
 const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';');
 
@@ -1681,8 +1681,11 @@ async function handlePay(request, env) {
   const cfg = await assertEnabled(env, token, uid);
   const ctx = { uid, profile: 'assistant', app: '결제 알림', token, cfg };
   const results = [];
-  for (const it of read.items) {
-    const row = { id: now + Math.random(), dateKey: it.date, amt: it.amount, cat: it.income ? '기타입금' : guessCat(it.store), memo: it.store,
+  // 분류는 저장 전에 정한다: 전에 고쳐 준 것 → 낱말 표 → AI. 이미 적힌 결제는 AI 에게 묻지 않는다
+  const rows = await fsGet(env, token, uid, [fpath('budget', 'expenses')]).then((x) => (x.data.budget && x.data.budget.expenses) || []).catch(() => []);
+  const cats = await Promise.all(read.items.map((it) => (it.income ? '기타입금' : findSamePay(rows, it, p.via, now) ? '기타' : pickCat(env.AI, rows, it.store, EXP_CATS))));
+  for (const [i, it] of read.items.entries()) {
+    const row = { id: now + Math.random(), dateKey: it.date, amt: it.amount, cat: cats[i], memo: it.store, payStore: it.store,
       type: it.income ? 'income' : 'expense', src: p.via === 'shot' ? 'shot' : 'sms', fromSms: true, payVia: p.via, payAt: now };
     const brief = { date: row.dateKey, amount: row.amt, store: row.memo, category: row.cat, kind: row.type };
     let r;
