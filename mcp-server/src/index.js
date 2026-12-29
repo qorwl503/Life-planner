@@ -23,10 +23,10 @@ import { liveValues, usdKrw } from './quotes.js';
 import { readTrade, matchAsset, applyTrade } from './trade.js';
 import { readCash, matchCash, applyCash } from './cash.js';
 import { learnAutoBuy } from './autobuy.js';
-import { todoSport, sportsOf, todoToFinish, dayAfterTodo } from './workout-link.js';
+import { todoSport, sportsOf, todoToFinish, applyLink, autoLinked, setAuto, dayAfterTodo } from './workout-link.js';
 import { step, SIGNAL_SPORTS, already, kstDate, sessionsOf, isUnknown, fillKind, planAdd } from './workout-signal.js';
 
-const VERSION = '2026-12-29.2';
+const VERSION = '2026-12-29.3';
 const enc = (s) => new TextEncoder().encode(s);
 const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';');
 
@@ -953,23 +953,24 @@ function dashboardResult(env, d) {
 }
 
 // 🔗 운동을 기록하면 그날 운동 할 일을, 운동 할 일을 완료하면 그날 운동을 함께 표시한다. 실패해도 원래 기록은 그대로 둔다 (앱을 열 때 앱이 다시 잇는다)
+//    종목을 모르는데 할 일이 하나뿐이라 짐작으로 완료한 것은, 다른 종목이 적히거나 운동 기록이 지워지면 되돌린다
 async function linkWorkout(env, ctx, date) {
-  const paths = ['todos', fpath('workoutLog', date), fpath('settings', 'planTicks', date)], names = [];
-  if (date > kstToday()) return names;
-  for (let k = 0; k < 4; k++) {
-    let title = '';
+  const paths = ['todos', fpath('workoutLog', date), fpath('settings', 'planTicks', date)], names = [], undone = [];
+  if (date > kstToday()) return { names, undone };
+  for (let k = 0; k < 6; k++) {
+    let title = '', act = '';
     const r = await writeChange(env, ctx, 'link', { date }, paths, (d) => {
-      const todos = d.todos || [], i = todoToFinish(todos, date, d.workoutLog && d.workoutLog[date], d.settings && d.settings.planTicks && d.settings.planTicks[date], repeatsOn);
-      if (i < 0) return { noop: true, summary: '' };
-      const before = todos[i], t = JSON.parse(JSON.stringify(before)); title = t.title;
-      if (t.repeat && t.repeat.type) (t.doneDates = t.doneDates || {})[date] = Date.now(); else { t.done = true; t.completedAt = Date.now(); }
+      const todos = d.todos || [], hit = todoToFinish(todos, date, d.workoutLog && d.workoutLog[date], d.settings && d.settings.planTicks && d.settings.planTicks[date], repeatsOn);
+      if (!hit) return { noop: true, summary: '' };
+      const i = hit.i, before = todos[i], t = JSON.parse(JSON.stringify(before)); title = t.title; act = hit.act;
+      applyLink(t, date, act, Date.now());
       const next = todos.slice(); next[i] = t;
-      return { fields: { todos: next }, mask: ['todos'], summary: `운동을 해서 할 일도 완료: ${t.title}`, target: { kind: 'todo', id: String(t.id) }, before, after: t };
+      return { fields: { todos: next }, mask: ['todos'], summary: `${act === 'undo' ? '운동이 바뀌어 자동 완료를 되돌림' : act === 'auto' ? '운동을 해서 할 일도 완료(종목은 짐작)' : '운동을 해서 할 일도 완료'}: ${t.title}`, target: { kind: 'todo', id: String(t.id) }, before, after: t };
     });
     if (!r || !r.ok) break;
-    names.push(title);
+    (act === 'undo' ? undone : names).push(title);
   }
-  return names;
+  return { names, undone };
 }
 async function linkTodo(env, ctx, id, dateIn) {
   const { data } = await fsGet(env, ctx.token, ctx.uid, ['todos']);
@@ -980,6 +981,8 @@ async function linkTodo(env, ctx, id, dateIn) {
   const path = fpath('workoutLog', date);
   const r = await writeChange(env, ctx, 'link', { date }, [path, fpath('settings', 'planTicks', date)], (d) => {
     const old = (d.workoutLog && d.workoutLog[date]) || null;
+    // 짐작으로 완료한 것을 푼 것 → '운동했음'은 그대로 둔다
+    if (!on && t.autoDone && t.autoDone[date] === 0 && !sportsOf(old, d.settings && d.settings.planTicks && d.settings.planTicks[date]).has(sport)) return { noop: true, summary: '' };
     const day = dayAfterTodo(old, d.settings && d.settings.planTicks && d.settings.planTicks[date], sport, on);
     if (!day) return { noop: true, summary: '' };
     return { fields: { workoutLog: { [date]: day } }, mask: [path], summary: `할 일을 ${on ? '완료해서 운동도 표시' : '취소해서 운동 표시도 지움'}: ${date} ${sport === '기타' ? '운동' : sport}`, target: { kind: 'workout', date }, before: old, after: day };
@@ -989,7 +992,11 @@ async function linkTodo(env, ctx, id, dateIn) {
 async function callLinked(env, ctx, name, a) {
   const r = await callTool(env, ctx, name, a);
   try {
-    if (r && r.ok && name === 'add_workout') { const n = await linkWorkout(env, ctx, dateArg(a && a.date)); if (n.length) r.result = { ...r.result, todos_done: n }; }
+    if (r && r.ok && (name === 'add_workout' || name === 'delete_workout')) {
+      const n = await linkWorkout(env, ctx, dateArg(a && a.date));
+      if (n.names.length) r.result = { ...r.result, todos_done: n.names };
+      if (n.undone.length) r.result = { ...r.result, todos_undone: n.undone };
+    }
     if (r && r.ok && name === 'complete_todo') { const w = await linkTodo(env, ctx, str(a.todo_id, 40), a.date); if (w) r.result = { ...r.result, workout: w }; }
   } catch (e) {}
   return r;
@@ -1104,10 +1111,14 @@ async function callTool(env, ctx, name, a) {
           const d = dateArg(a.date);
           t.doneDates = t.doneDates || {};
           if (!!t.doneDates[d] === want) return { noop: true, summary: '이미 그 상태예요' };
+          const auto = !want && autoLinked(t, d) && todoSport(t) !== '기타';   // 짐작 완료를 직접 풀면 그날은 다시 짐작하지 않는다
           if (want) t.doneDates[d] = Date.now(); else delete t.doneDates[d];
+          setAuto(t, d, auto ? 0 : undefined);
           what = (want ? '완료' : '완료 취소') + ` (${d})`;
         } else {
           if (!!t.done === want) return { noop: true, summary: '이미 그 상태예요' };
+          const auto = !want && autoLinked(t, t.dateKey) && todoSport(t) !== '기타';
+          setAuto(t, t.dateKey, auto ? 0 : undefined);
           t.done = want; if (want) t.completedAt = Date.now(); else delete t.completedAt;
           what = want ? '완료' : '완료 취소';
         }

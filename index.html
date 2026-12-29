@@ -1978,7 +1978,7 @@ function aiApplyPlan(c) {
     if (budget.expenses.some(x => String(x.id) === String(t.id))) return { gone: true };
     return { run: () => { budget.expenses.push(after); } };
   }
-  if (t.kind === 'workout') return { changed: !aiSame(workoutLog[t.date], before), run: () => { workoutLog[t.date] = after; } };
+  if (t.kind === 'workout') return { changed: !aiSame(workoutLog[t.date], before), run: () => { workoutLog[t.date] = after; linkWorkoutToTodos(t.date); } };
   if (t.kind === 'sleep') {
     if (!settings.condition || typeof settings.condition !== 'object') settings.condition = {};
     const day = settings.condition[t.date] || {};
@@ -2112,7 +2112,11 @@ function aiUndoPlan(c) {
       return { changed: !aiSame(todos[i], after), run: () => { todos.splice(i, 1); } };
     }
     if (i < 0) return { error: '그 할 일이 이미 지워져서 되돌릴 수 없어요' };
-    return { changed: !aiSame(todos[i], after), run: () => { todos[i] = before; } };
+    return { changed: !aiSame(todos[i], after), run: () => {
+      todos[i] = before;
+      // 운동했음을 보고 짐작으로 완료한 것을 되돌렸다 → 그날은 다시 짐작하지 않는다
+      for (const d of Object.keys((after && after.autoDone) || {})) if (after.autoDone[d] && !(before.autoDone && d in before.autoDone)) (before.autoDone = before.autoDone || {})[d] = 0;
+    } };
   }
   if (t.kind === 'expense') {
     const ex = (budget && budget.expenses) || [];
@@ -2165,6 +2169,7 @@ function aiUndoPlan(c) {
       if (before === null) delete workoutLog[t.date]; else workoutLog[t.date] = before;
       const tk = settings.planTicks && settings.planTicks[t.date];
       if (tk && after) for (const s of Object.keys(after.checked || {})) if (!(before && before.checked && before.checked[s])) delete tk[s];
+      linkWorkoutToTodos(t.date);
     } };
   }
   if (t.kind === 'sleep') {
@@ -7325,18 +7330,46 @@ const NOT_WORKOUT = /추첨|당첨|접수|확인|등록|신청|예약|결제|입
 function workoutTodosOn(dateK) {
   return (todos || []).filter(t => workoutTodoSport(t) && (t.repeat && t.repeat.type ? todoRepeatsOn(t, dateK) : t.dateKey === dateK));
 }
-// 운동 → 할 일. 바뀌면 true (저장은 부른 쪽이 한다)
+// 📋 그날 운동 할 일마다 무엇을 할까 — 앱(index.html)과 비서 서버(workout-link.js)가 글자까지 같은 함수를 쓴다 (시험이 확인)
+//   items: '안 함'을 뺀 그날 운동 할 일 [{ sport, done, auto, no }]  did: 그날 한 종목들  any: 운동한 날인가
+//   'do'   종목이 맞아 완료          'auto' 종목을 모르는데 할 일이 하나뿐이라 짐작으로 완료 (표시를 남긴다)
+//   'undo' 짐작이 틀렸거나 운동을 취소함 → 짐작으로 완료한 것만 되돌린다.  no: 짐작 완료를 사용자가 직접 푼 날
+function workoutLinkPlan(items, did, any) {
+  const known = [...did].some(s => s !== '기타'), only = items.length === 1;
+  return items.map(x => {
+    const fit = any && (x.sport === '기타' || did.has(x.sport));
+    const guess = any && !known && only;   // 무슨 운동인지 모르는 날 + 운동 할 일이 하나뿐
+    if (!x.done) return guess ? (x.no ? '' : 'auto') : fit ? 'do' : '';
+    return x.auto && !fit && (known || !any) ? 'undo' : '';
+  });
+}
+// 짐작으로 완료한 것인가 — 완료 시각까지 같아야 한다 (직접 다시 완료한 것은 시각이 다르다)
+function autoLinked(t, dateK) {
+  const v = t.autoDone && t.autoDone[dateK];
+  return !!v && v === (t.repeat && t.repeat.type ? t.doneDates && t.doneDates[dateK] : t.done && t.completedAt);
+}
+function dropAuto(t, dateK) {
+  if (!t.autoDone) return;
+  delete t.autoDone[dateK];
+  if (!Object.keys(t.autoDone).length) delete t.autoDone;
+}
+// 운동 → 할 일. 바뀌면 true (저장은 부른 쪽이 한다). 운동을 지우거나 종목을 바꾼 뒤에도 부른다
 function linkWorkoutToTodos(dateK) {
-  if (dateK > todayKey() || !dayWorkedOut(dateK)) return false;
+  if (dateK > todayKey()) return false;
+  const list = workoutTodosOn(dateK).filter(t => !todoSkippedOn(t, dateK)), any = dayWorkedOut(dateK);
+  const did = new Set(dayTickSports(dateK));
+  for (const s of workoutSessions((workoutLog || {})[dateK])) did.add((sportMeta(s.sport) || {}).key || '기타');
+  const acts = workoutLinkPlan(list.map(t => ({ sport: workoutTodoSport(t), done: todoDoneOn(t, dateK), auto: autoLinked(t, dateK), no: !!t.autoDone && t.autoDone[dateK] === 0 })), did, any);
   let changed = false;
-  for (const t of workoutTodosOn(dateK)) {
-    const sport = workoutTodoSport(t);
-    if (todoDoneOn(t, dateK) || todoSkippedOn(t, dateK)) continue;
-    if (sport !== '기타' && !planDayState(sport, dateK)) continue;
-    if (t.repeat && t.repeat.type) (t.doneDates = t.doneDates || {})[dateK] = Date.now();
-    else { t.done = true; t.completedAt = Date.now(); }
+  list.forEach((t, i) => {
+    const act = acts[i], rep = t.repeat && t.repeat.type, now = Date.now();
+    if (!any && t.autoDone && t.autoDone[dateK] === 0) { dropAuto(t, dateK); changed = true; }   // 운동을 취소하면 '짐작 안 함'도 푼다
+    if (!act) return;
     changed = true;
-  }
+    if (act === 'undo') { if (rep) delete t.doneDates[dateK]; else { t.done = false; delete t.completedAt; } dropAuto(t, dateK); return; }
+    if (rep) (t.doneDates = t.doneDates || {})[dateK] = now; else { t.done = true; t.completedAt = now; }
+    if (act === 'auto') (t.autoDone = t.autoDone || {})[dateK] = now; else dropAuto(t, dateK);
+  });
   return changed;
 }
 // 할 일 → 운동. 이미 운동 기록이 있으면 건드리지 않는다
@@ -7344,6 +7377,12 @@ function linkTodoToWorkout(t, dateK, on) {
   const sport = workoutTodoSport(t);
   if (!sport || !dateK || dateK > todayKey()) return false;
   const log = (workoutLog || {})[dateK];
+  if (on && autoLinked(t, dateK)) return false;      // 짐작으로 완료한 것 — 그 종목을 했다고 적지 않는다
+  if (!on && sport !== '기타' && t.autoDone && t.autoDone[dateK] !== undefined && !planDayState(sport, dateK)) {
+    t.autoDone[dateK] = 0;                            // 짐작을 직접 풀었다 → '운동했음'은 두고, 그날은 다시 짐작하지 않는다
+    return false;
+  }
+  dropAuto(t, dateK);
   if (on) {
     if (sport === '기타' ? dayWorkedOut(dateK) : planDayState(sport, dateK)) return false;
     if (sport !== '기타') planTicks(dateK)[sport] = true;
@@ -8639,7 +8678,7 @@ function togglePlanTick(sport, dateK) {
   // 빈 날은 통째로 치운다. 이 판정 뒤에 planTicks() 를 다시 부르면
   // 빈 객체가 되살아나므로, 아래에서는 on 값을 그대로 쓴다.
   if (Object.keys(day).length === 0) delete settings.planTicks[k];
-  if (on) linkWorkoutToTodos(k);
+  linkWorkoutToTodos(k);
   saveData();
   showToast(on ? `${sport} 했어요 ✓` : `${sport} 해제`);
   if (currentTab === 'workout') renderWorkout();
@@ -8661,17 +8700,23 @@ function workoutPickSports() {
 // 달력에서 누르면: 바로 '했음' 으로 칠하고, 무슨 운동인지 고르는 창을 띄운다
 function markAndPickWorkout(dateK) {
   if (dateK > todayKey()) { showToast('아직 오지 않은 날이에요'); return; }
+  let fresh = false;
   if (!dayWorkedOut(dateK)) {
     if (!workoutLog[dateK]) workoutLog[dateK] = { done: false };
     workoutLog[dateK].done = true;
     workoutLog[dateK].marked = true;
-    linkWorkoutToTodos(dateK);
     haptic();
+    fresh = true;
+  }
+  const linked = linkWorkoutToTodos(dateK);   // 이미 '했음'인 날을 다시 눌러도 이어 준다
+  if (fresh || linked) {
     saveData();
     if (currentTab === 'workout') renderWorkout();
     if (currentTab === 'calendar' && typeof renderCalendar === 'function') { try { renderCalendar(); } catch (e) {} }
   }
   openWorkoutPick(dateK);
+  const g = linked && workoutTodosOn(dateK).find(t => autoLinked(t, dateK));
+  if (g) showToast(`할 일 "${g.title}"도 완료했어요. 다른 운동이면 종목을 골라 주세요`);
 }
 // '안 했어요' — 그날 표시(했음·종목 체크)만 지운다. 시간·거리까지 적은 운동 기록은 건드리지 않는다.
 function unmarkWorkoutDay(dateK) {
@@ -8681,6 +8726,7 @@ function unmarkWorkoutDay(dateK) {
     delete log.kcal; delete log.minutes; delete log.dist; delete log.unit;
   }
   if (settings.planTicks) delete settings.planTicks[dateK];
+  linkWorkoutToTodos(dateK);
   saveData();
   closeModal();
   showToast('운동 표시를 지웠어요');
@@ -11897,6 +11943,7 @@ function deleteWorkoutSession(dateK, idx) {
     // 세션이 다 지워지면 그 날은 운동 안 한 것으로 (인바디·사진은 남긴다)
     delete log.sessions;
     log.done = false; log.minutes = 0; log.kcal = 0; log.note = '';
+    linkWorkoutToTodos(dateK);
   } else {
     recalcWorkoutDay(dateK);
   }
@@ -12133,6 +12180,7 @@ async function clearWorkoutDay(dateK) {
   keep.done = false;
   if (Object.keys(keep).filter(k => k !== 'done').length === 0) delete workoutLog[dateK];
   else workoutLog[dateK] = keep;
+  linkWorkoutToTodos(dateK);
 
   saveData();
   closeModal();
@@ -12852,6 +12900,7 @@ function saveWorkout(key) {
   workoutLog[key] = { ...prev, done, note, minutes: min, kcal };
   const useWeight = wt > 0 ? wt : prevWeight;
   if (useWeight > 0) workoutLog[key].weight = Math.round(useWeight * 10) / 10;
+  linkWorkoutToTodos(key);
   saveData();
   showToast(done ? '운동 기록 저장됨' : '체크 해제됨');
   closeModal();
@@ -12862,6 +12911,7 @@ function saveWorkout(key) {
 function deleteWorkout(key) {
   if (confirm('이 날 운동 기록을 삭제할까요?')) {
     delete workoutLog[key];
+    linkWorkoutToTodos(key);
     saveData();
     closeModal();
     showToast('삭제됨');
