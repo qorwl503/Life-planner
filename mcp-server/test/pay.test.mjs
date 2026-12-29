@@ -25,7 +25,7 @@ test('돈이 안 나간 것은 건너뛰고, 애매한 것은 앱에 맡긴다',
   assert.ok(sms('신한카드 승인거절 12,500원 한도초과 스타벅스').skip);
   assert.ok(sms('(광고) 5,000원 할인 쿠폰').skip);
   assert.ok(sms('12월 명세서 결제 1,200,000원').skip);
-  assert.ok(sms('신한카드 승인취소 12,500원 스타벅스').defer);
+  assert.deepEqual(sms('신한카드 승인취소 12,500원 스타벅스').cancel, { amount: 12500, store: '스타벅스', dateKey: '2026-12-22', payClock: '' });
   assert.ok(sms('해외승인 USD 12.30 AMAZON').defer);
 });
 test('새해 첫날에 온 작년 문자', () => {
@@ -105,7 +105,7 @@ test('앱 알림: 결제만 적는다', () => {
     '토스\n포인트 120원 적립됐어요', '토스뱅크\n입금 30,000원 홍길동', '토스뱅크\n카드대금 출금 523,100원', '현대카드\n이번 달 결제금액 523,100원', '신한카드\n12/27 결제예정 금액 300,000원',
     '지금 결제하면 5,000원 할인', '네이버페이 결제 이벤트 10,000원', '승인거절 한도초과 50,000원', '인증번호 123456 결제 5,000원', '친구\n오늘 뭐해', '결제 요청 20,000원 홍길동', '최대 30,000원 사용 가능 쿠폰'])
     assert.ok(readPay({ via: 'noti', text }, NOW).skip, text + ' → ' + JSON.stringify(readPay({ via: 'noti', text }, NOW)));
-  assert.ok(readPay({ via: 'noti', text: '토스\n12,500원 결제 취소\n스타벅스' }, NOW).defer);
+  assert.equal(readPay({ via: 'noti', text: '토스\n12,500원 결제 취소\n스타벅스' }, NOW).cancel.store, '스타벅스');
   assert.ok(readPay({ via: 'noti', text: '해외승인 USD 12.30 AMAZON' }, NOW).defer);
   const it = { date: '2026-12-22', amount: 12500, store: '스타벅스강남', income: false };
   assert.ok(findSamePay([{ dateKey: '2026-12-22', amt: 12500, type: 'expense', memo: 'STARBUCKS', payVia: 'noti', payAt: NOW - 30000 }], it, 'noti', NOW), '토스와 카드사가 같이 알림');

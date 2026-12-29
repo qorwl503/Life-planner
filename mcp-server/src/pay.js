@@ -6,6 +6,7 @@
 //
 // readPay() 의 답
 //   { items: [...] }     바로 기록할 결제
+//   { cancel: {...} }    끝난 결제 취소·환불 — 원래 결제와 짝지어 '환불'로 적는다
 //   { skip: '이유' }     돈이 안 나간 알림 (거절·광고·청구 안내) — 기록하지 않는다
 //   { defer: '이유' }    사람이 봐야 하는 것 (취소 짝짓기·외화·못 읽음) — 앱 수신함에 맡긴다
 
@@ -122,6 +123,20 @@ function readOne(text, now) {
   return { amount, store: cleanStore(store) || store, date: readDate(t, now), income: INCOME.test(t) && !/출금|결제|승인/.test(t) };
 }
 
+// ↩️ 이미 끝난 취소·환불만 읽는다. '취소 가능·취소 시·환불 예정'은 돈이 돌아온 게 아니다
+const NOT_YET = /(?:취소|환불)[^\n\d]{0,4}\d*[^\n\d]{0,12}가능|(?:취소|환불|환급)(?:은|는|이|가|를|도)?\s*(?:가능|불가|안\s*[돼되됩]|어렵|예정|하시|하면|하려|할\s|신청|요청|접수|문의|규정|정책|수수료|기간|방법|처리\s*중|진행|시(?=\s|에|엔|[,.]|$))/;
+const DONE = /(?:승인|매출|매입|결제|거래|체크|카드|전체|부분|일부)\s*(?:취소|환불)(?![은는])|\[[^\]\n]*(?:취소|환불)[^\]\n]*\]|(?:취소|환불|환급)(?:이|가|을|를)?\s*(?:처리(?:가)?\s*)?(?:완료|금액|일시|되었|됐|됨|했습니다|했어요|하였습니다|받았)|(?:원|\d{4})\s*(?:취소|환불)(?=\s|$)|(?:^|\s)(?:취소|환불)\s*₩?\s*\d[\d,]*\s*원/m;
+const CANCEL_WORDS = /(?:승인|매출|매입|결제|거래|체크|카드|전체|부분|일부)?(?:이|가)?\s*(?:취소|환불|환급)(?:이|가|을|를)?\s*(?:처리(?:가)?\s*)?(?:완료|금액|일시|일자|알림|안내)?(?:되었습니다|되었어요|됐습니다|됐어요|됨|했습니다|했어요|하였습니다|받았어요|받았습니다)?\s*[:：]?/g;
+function readCancel(text, now) {
+  if (!DONE.test(text) || NOT_YET.test(text)) return null;
+  const label = (names) => { const m = text.match(new RegExp('(?:' + names + ')\\s*[:：]\\s*([^\\n]+)')); return m ? m[1].trim() : ''; };
+  const part = (text.match(/(?:취소|환불)\s*금액\s*[:：]?\s*(₩?\s*\d[\d,]*\s*원?)/) || [])[1] || '', when = label('(?:취소|환불)\\s*(?:일시|일자|시각|시간)'), shop = cleanStore(label('가맹점명?|사용처|이용처|상호'));
+  const one = readOne((AMT.test(part) ? part + '\n' : '') + text.replace(/[^\n.]*확인\s*(?:해\s*)?(?:보세요|주세요|하세요)[^\n]*/g, '').replace(CANCEL_WORDS, '\n'), now);
+  if (!one) return null;
+  const c = (when || text).match(/(?<!\d)([01]?\d|2[0-3]):([0-5]\d)/);
+  return { amount: one.amount, store: (shop || one.store).slice(0, 40), dateKey: when ? readDate(when, now) : one.date, payClock: c ? pad(c[1]) + ':' + c[2] : '' };
+}
+
 // 화면 글자: 금액이 있는 줄마다 그 알림의 앞뒤 줄을 묶어 읽는다
 function readShot(text, now) {
   const lines = String(text).split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
@@ -152,15 +167,20 @@ const PAID = /(?:결제|승인|사용)(?!\s*(?:하(?!였)|할|시\b|시\s|금액
 const AD = /받을\s*수|받으세|받아\s*가|받기|드려요|드립니다|드릴게요|이벤트|추첨|응모|최대\s*\d|특가|놓치지|(?<!확인)\s*하세요|해\s*보세요/;
 const CHAT = /[?？]|[ㅋㅎㅠㅜ]{2}|(?:했어|할게|했음|했다|했는데|줘|줄래|하자)(?!요)/;
 const APP_NAME = /^[^\d\n]{0,14}(?:카드|페이|pay|뱅크|은행|토스)\s*\n/i;
+const FOREIGN = /[$€£¥]|USD|EUR|JPY|GBP|CNY/;
 function readNoti(text, now) {
   if (NOT_PAID.test(text)) return { skip: '승인이 거절된 결제' };
-  if (NOTICE.test(text) || AD.test(text)) return { skip: '결제가 아닌 안내' };
+  if (NOTICE.test(text) || AD.test(text.replace(/확인\s*해\s*(?:보세요|주세요)/g, ''))) return { skip: '결제가 아닌 안내' };
   if (CHAT.test(text)) return { skip: '대화로 보이는 알림' };
+  if (CANCEL.test(text)) {   // PAID 보다 먼저: '취소 완료 5,000원'에는 결제라는 말이 없다
+    const back = readCancel(text.replace(APP_NAME, ''), now);
+    if (back) return { cancel: back };
+    return DONE.test(text) && !NOT_YET.test(text) && FOREIGN.test(text) ? { defer: '외화 취소' } : { skip: '끝난 취소가 아님' };
+  }
   if (!PAID.test(text)) return { skip: '결제 알림이 아님' };        // 송금·입금·출금·적립도 여기서 걸러진다
-  if (CANCEL.test(text)) return { defer: '취소·환불' };
   const one = readOne(text.replace(APP_NAME, '').replace(/[\d,]+\s*(?:원|P|포인트)\s*(?:적립|할인|캐시백)[^\n]*/gi, ' '), now);
   if (one) return { items: [{ ...one, income: false }] };
-  return /[$€£¥]|USD|EUR|JPY|GBP|CNY/.test(text) ? { defer: '외화 결제' } : { skip: '금액이 없는 알림' };
+  return FOREIGN.test(text) ? { defer: '외화 결제' } : { skip: '금액이 없는 알림' };
 }
 
 export function readPay(p, now = Date.now()) {
@@ -181,7 +201,7 @@ export function readPay(p, now = Date.now()) {
   }
   if (NOT_PAID.test(text)) return { skip: '승인이 거절된 결제' };
   if (NOTICE.test(text)) return { skip: '결제가 아닌 안내' };
-  if (CANCEL.test(text)) return { defer: '취소·환불' };
+  if (CANCEL.test(text)) { const back = readCancel(text, now); return back ? { cancel: back } : { defer: '취소·환불' }; }
   const one = readOne(text, now);
   return one ? { items: [one] } : { defer: '금액을 못 읽음' };
 }

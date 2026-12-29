@@ -20,13 +20,14 @@ import { widgetAsset } from './widget-asset.js';
 import { widgetCore } from './widget-core.js';
 import { widgetBrief } from './widget-tool.js';
 import { liveValues, usdKrw } from './quotes.js';
+import { pickCancel, sameCancel } from './cancel.js';
 import { readTrade, matchAsset, applyTrade } from './trade.js';
 import { readCash, matchCash, applyCash } from './cash.js';
 import { learnAutoBuy } from './autobuy.js';
 import { todoSport, sportsOf, todoToFinish, applyLink, autoLinked, setAuto, dayAfterTodo } from './workout-link.js';
 import { step, SIGNAL_SPORTS, already, kstDate, sessionsOf, isUnknown, fillKind, planAdd } from './workout-signal.js';
 
-const VERSION = '2026-12-29.3';
+const VERSION = '2026-12-29.4';
 const enc = (s) => new TextEncoder().encode(s);
 const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';');
 
@@ -1673,6 +1674,26 @@ async function recordCash(env, uid, c) {
   });
   return (r.ok || r.noop) && out ? out : { state: 'failed' };
 }
+// ↩️ 결제 취소를 '환불'로 적고 원래 결제에 잇는다. 짝이 하나로 안 정해지면 state 'wait' — 앱의 '취소 확인 대기'에서 사람이 고른다
+//   (저장소 규칙이 서버에는 가계부 기록만 허용하므로 대기 칸은 앱이 채운다)
+async function recordCancel(env, ctx, c, via, now) {
+  const out = { amount: c.amount, store: c.store, date: c.dateKey };
+  let act = '', orig = null;
+  const row = { id: now + Math.random(), dateKey: c.dateKey, date: Number(c.dateKey.slice(8)), amt: c.amount, cat: '환불', type: 'income', src: 'sms', fromSms: true,
+    payStore: c.store, payVia: via, payAt: now, ...(c.payClock ? { payClock: c.payClock } : {}) };
+  const r = await writeChange(env, ctx, 'add_expense', { amount: c.amount, kind: 'income' }, [fpath('budget', 'expenses'), fpath('budget', 'pendingCancels')], (d) => {
+    const b = d.budget || {}, old = sameCancel(b.expenses, b.pendingCancels, c, now);
+    if (old) { act = 'duplicate'; out.late = now - (Number(old.payAt || old.at) || 0) > 600000; return { noop: true, summary: '' }; }
+    orig = pickCancel(b.expenses, c);
+    if (!orig) { act = 'wait'; return { noop: true, summary: '' }; }
+    act = '';
+    const after = { ...row, memo: (orig.memo || c.store || '결제') + ' 취소', cancelOf: orig.id };
+    return { fields: {}, mask: [], transforms: [{ fieldPath: 'budget.expenses', appendMissingElements: { values: [toFs(after)] } }],
+      summary: `결제 취소 자동 기록: ${c.dateKey} ${c.amount.toLocaleString('ko-KR')}원 (${after.memo})`, target: { kind: 'expense', id: String(row.id) }, after };
+  }, { dedupe: c.amount >= 1000000 });
+  return { ...out, memo: orig ? orig.memo || '' : '', state: act || (r.ok ? 'added' : r.duplicate ? 'duplicate' : r.pending ? 'pending' : 'failed') };
+}
+
 async function handlePay(request, env) {
   if (request.method !== 'POST' || request.headers.get('Origin')) return json({ error: 'not allowed' }, 405);
   const uid = await payUid(env, request.headers.get('X-Relay-Token'));
@@ -1691,6 +1712,11 @@ async function handlePay(request, env) {
   const token = await userIdToken(env, uid, 'assistant');
   const cfg = await assertEnabled(env, token, uid);
   const ctx = { uid, profile: 'assistant', app: '결제 알림', token, cfg };
+  if (read.cancel) {
+    const done = await recordCancel(env, ctx, read.cancel, p.via, now).catch(() => ({ state: 'failed' }));
+    // 못 정했거나 저장에 실패하면 읽은 값만 돌려준다 → 알림 서버가 수신함에 넣고 앱이 이어받는다
+    return json(['wait', 'failed'].includes(done.state) ? { handled: false, reason: '취소 확인', wait: read.cancel } : { handled: true, results: [], cancel: done });
+  }
   const results = [];
   // 분류는 저장 전에 정한다: 전에 고쳐 준 것 → 낱말 표 → AI. 이미 적힌 결제는 AI 에게 묻지 않는다
   const rows = await fsGet(env, token, uid, [fpath('budget', 'expenses')]).then((x) => (x.data.budget && x.data.budget.expenses) || []).catch(() => []);

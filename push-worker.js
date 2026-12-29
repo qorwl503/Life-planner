@@ -40,7 +40,7 @@
 // CORS 헤더를 만들 때 쓰려고 이번 요청의 env 를 잠깐 들고 있는다.
 // ALLOWED_ORIGIN 은 배포마다 고정된 값이라, 요청이 겹쳐도 결과가 달라지지 않는다.
 // 배포가 실제로 반영됐는지 주소창에서 확인하려고 둔다. 코드를 고칠 때마다 올린다.
-const WORKER_VERSION = '2026-12-26.2';
+const WORKER_VERSION = '2026-12-29.1';
 const ROUTE_LIST = ['/push/subscribe', '/push/unsubscribe', '/push/test', '/push/send',
   '/push/plan', '/push/status', '/relay/workout', '/relay/expense', '/relay/ping', '/widget', '/version', '/keys/status', '/keys/issue', '/keys/revoke', '/account/delete', '/widget/todo', '/holidays', '/backup/now', '/backup/list', '/backup/get', '/backup/restore', '/backup/status'];
 
@@ -790,7 +790,8 @@ async function recordPayNow(env, token, pay) {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Relay-Token': token }, body: JSON.stringify(pay),
     });
     const d = await res.json().catch(() => null);
-    return res.ok && d && d.handled ? { skipped: d.skipped || '', results: Array.isArray(d.results) ? d.results : [], trade: d.trade || null, cash: d.cash || null } : null;
+    if (res.ok && d && d.wait) return { wait: d.wait };
+    return res.ok && d && d.handled ? { cancel: d.cancel || null, skipped: d.skipped || '', results: Array.isArray(d.results) ? d.results : [], trade: d.trade || null, cash: d.cash || null } : null;
   } catch (e) { return null; }
 }
 
@@ -811,9 +812,29 @@ function cashNotice(x) {
     failed: ['⚠️ 잔액을 맞추지 못했어요', '앱이나 AI 비서에서 직접 고쳐 주세요'] }[x.state];
   return n ? { title: n[0], body: n[1], tag: 'cash-' + Date.now() } : null;
 }
+// ↩️ 어느 결제의 취소인지 못 정한 것 — 읽은 값만 수신함에 넣는다 (알림 원문은 남기지 않는다). 앱이 '취소 확인 대기'로 옮긴다
+async function keepCancel(env, uid, c) {
+  const v = (x) => ({ stringValue: String(x || '').slice(0, 40) });
+  const res = await adminInboxWrite(env, uid, 'expenseInbox', JSON.stringify({ fields: { at: { integerValue: String(Date.now()) },
+    cancel: { mapValue: { fields: { amount: { integerValue: String(Math.round(Number(c.amount))) }, store: v(c.store), dateKey: v(c.dateKey), payClock: v(c.payClock) } } } } })).catch(() => null);
+  const ok = !!(res && res.ok);
+  await noteRelay(env, uid, 'expense', 'direct', ok, { cancel: ok ? 'wait' : 'failed' });
+  let pushed = { sent: 0 };
+  try { pushed = await sendToUser(env, uid, cancelNotice({ ...c, state: ok ? 'wait' : 'failed' })); } catch (e) {}
+  return json({ ok, recorded: false, cancel: ok ? 'wait' : 'failed', push: pushed }, ok ? 200 : 502);
+}
+function cancelNotice(c) {
+  const won = Number(c.amount).toLocaleString('ko-KR') + '원', shop = c.store || c.memo || '가맹점 모름', tag = 'cancel-' + Date.now();
+  if (c.state === 'added') return { title: '↩️ 결제 취소를 가계부에 반영했어요', body: `${shop} ${won}`, tag };
+  if (c.state === 'wait') return { title: '↩️ 어느 결제의 취소인지 골라 주세요', body: `${shop} ${won} 취소 — 눌러서 고르세요`, url: './index.html?open=cancel', kind: 'pay-cancel', tag };
+  if (c.state === 'pending') return { title: '⏸️ 결제 취소 승인이 필요해요', body: `${shop} ${won} 취소 — 앱에서 승인해 주세요`, tag };
+  if (c.state === 'failed') return { title: '⚠️ 결제 취소를 기록하지 못했어요', body: `${shop} ${won} 취소 — 직접 적어 주세요`, tag };
+  return c.late ? { title: '↩️ 이미 적은 취소와 같아 보여요', body: `${shop} ${won} — 다시 넣지 않았어요. 다른 취소라면 직접 적어 주세요`, tag } : null;
+}
 function payNotice(done) {
   if (done.cash) return cashNotice(done.cash);
   if (done.trade) return tradeNotice(done.trade);
+  if (done.cancel) return cancelNotice(done.cancel);
   const won = (n) => Number(n).toLocaleString('ko-KR') + '원';
   const line = (x) => `${x.store || '가맹점 모름'} ${x.kind === 'income' ? '+' : ''}${won(x.amount)} · ${x.category}`;
   const of = (s) => done.results.filter((x) => x.state === s);
@@ -871,8 +892,9 @@ async function handleRelayExpense(request, env, url) {
   //   못 적으면(취소·외화·못 읽음·서버 문제) 아래 예전 길로 수신함에 쌓아 앱이 처리한다.
   if (viaToken) {
     const done = await recordPayNow(env, relayTok, { via: wallet ? 'wallet' : (src || (noti ? 'noti' : 'sms')), text, amount: payAmount, store: payStore });
+    if (done && done.wait) return await keepCancel(env, uid, done.wait);
     if (done) {
-      await noteRelay(env, uid, 'expense', 'direct', true, done.trade ? { trade: done.trade.state } : done.cash ? { cash: done.cash.state } : undefined);
+      await noteRelay(env, uid, 'expense', 'direct', true, done.trade ? { trade: done.trade.state } : done.cash ? { cash: done.cash.state } : done.cancel ? { cancel: done.cancel.state } : undefined);
       let pushed = { sent: 0 };
       const msg = payNotice(done);
       if (msg) { try { pushed = await sendToUser(env, uid, msg); } catch (e) {} }
