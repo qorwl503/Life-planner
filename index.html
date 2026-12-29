@@ -7378,9 +7378,12 @@ function linkTodoToWorkout(t, dateK, on) {
   if (!sport || !dateK || dateK > todayKey()) return false;
   const log = (workoutLog || {})[dateK];
   if (on && autoLinked(t, dateK)) return false;      // 짐작으로 완료한 것 — 그 종목을 했다고 적지 않는다
-  if (!on && sport !== '기타' && t.autoDone && t.autoDone[dateK] !== undefined && !planDayState(sport, dateK)) {
+  if (!on && sport !== '기타' && t.autoDone && t.autoDone[dateK] !== undefined && planDayState(sport, dateK) !== 'log') {
     t.autoDone[dateK] = 0;                            // 짐작을 직접 풀었다 → '운동했음'은 두고, 그날은 다시 짐작하지 않는다
-    return false;
+    if (!planTickedOn(sport, dateK)) return false;
+    delete settings.planTicks[dateK][sport];          // 미리 골라 둔 종목도 끈다
+    if (!Object.keys(settings.planTicks[dateK]).length) delete settings.planTicks[dateK];
+    return true;
   }
   dropAuto(t, dateK);
   if (on) {
@@ -8678,6 +8681,12 @@ function togglePlanTick(sport, dateK) {
   // 빈 날은 통째로 치운다. 이 판정 뒤에 planTicks() 를 다시 부르면
   // 빈 객체가 되살아나므로, 아래에서는 on 값을 그대로 쓴다.
   if (Object.keys(day).length === 0) delete settings.planTicks[k];
+  // 미리 골라 둔 종목을 껐다 = 그 운동이 아니었다 → 짐작으로 완료한 할 일도 풀고, 그날은 다시 짐작하지 않는다
+  if (!on) for (const t of workoutTodosOn(k)) {
+    if (workoutTodoSport(t) !== sport || !autoLinked(t, k)) continue;
+    if (t.repeat && t.repeat.type) delete t.doneDates[k]; else { t.done = false; delete t.completedAt; }
+    t.autoDone[k] = 0;
+  }
   linkWorkoutToTodos(k);
   saveData();
   showToast(on ? `${sport} 했어요 ✓` : `${sport} 해제`);
@@ -8709,14 +8718,17 @@ function markAndPickWorkout(dateK) {
     fresh = true;
   }
   const linked = linkWorkoutToTodos(dateK);   // 이미 '했음'인 날을 다시 눌러도 이어 준다
-  if (fresh || linked) {
+  // 그날 운동 할 일이 하나뿐이라 함께 완료했으면 그 종목을 미리 골라 둔다 (아니면 사용자가 끈다)
+  const g = !dayTickSports(dateK).length && !workoutSessions(workoutLog[dateK]).length && workoutTodosOn(dateK).find(t => autoLinked(t, dateK));
+  const pre = g ? workoutTodoSport(g) : '';
+  if (pre && pre !== '기타') planTicks(dateK)[pre] = true;
+  if (fresh || linked || g) {
     saveData();
     if (currentTab === 'workout') renderWorkout();
     if (currentTab === 'calendar' && typeof renderCalendar === 'function') { try { renderCalendar(); } catch (e) {} }
   }
   openWorkoutPick(dateK);
-  const g = linked && workoutTodosOn(dateK).find(t => autoLinked(t, dateK));
-  if (g) showToast(`할 일 "${g.title}"도 완료했어요. 다른 운동이면 종목을 골라 주세요`);
+  if (g) showToast(`할 일 "${g.title}"도 완료했어요` + (pre && pre !== '기타' ? `. ${pre} 말고 다른 운동이면 눌러서 끄세요` : ''));
 }
 // '안 했어요' — 그날 표시(했음·종목 체크)만 지운다. 시간·거리까지 적은 운동 기록은 건드리지 않는다.
 function unmarkWorkoutDay(dateK) {
@@ -8763,7 +8775,7 @@ function renderWorkoutPick(dateK) {
   const plain = !!log.done && dayTickSports(dateK).length === 0 && workoutSessions(log).length === 0;
   box.innerHTML = `
     <div style="display:grid; grid-template-columns:repeat(3, 1fr); gap:8px;">
-      ${workoutPickSports().map(k => {
+      ${[...new Set(workoutPickSports().concat(workoutTodosOn(dateK).map(workoutTodoSport).filter(s => s !== '기타')))].map(k => {
         const st = planDayState(k, dateK);
         const on = !!st;
         const meta = SPORTS.find(x => x.key === k) || { emoji: '💪' };
