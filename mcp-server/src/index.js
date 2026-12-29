@@ -26,7 +26,7 @@ import { learnAutoBuy } from './autobuy.js';
 import { todoSport, sportsOf, todoToFinish, dayAfterTodo } from './workout-link.js';
 import { step, SIGNAL_SPORTS, already, kstDate, sessionsOf, isUnknown, fillKind, planAdd } from './workout-signal.js';
 
-const VERSION = '2026-12-26.7';
+const VERSION = '2026-12-29.1';
 const enc = (s) => new TextEncoder().encode(s);
 const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';');
 
@@ -677,19 +677,22 @@ const EXP_CATS = ['식비', '카페·간식', '배달', '술·모임', '마트·
 const str = (v, max) => String(v == null ? '' : v).trim().slice(0, max);
 const dateArg = (v) => (DATE_RE.test(String(v || '')) ? String(v) : kstToday());
 
+// 🚫 '안 함' — 앱의 todoSkippedOn 과 같은 판정 (반복은 그날만, 한 번짜리는 항목 전체)
+function skippedOn(t, d) { return t.repeat && t.repeat.type ? !!(t.skipDates && t.skipDates[d]) : !!t.skipped; }
 function todoBrief(t, date) {
   const done = t.repeat && t.repeat.type ? !!(t.doneDates && t.doneDates[date]) : !!t.done;
+  const skipped = !done && skippedOn(t, date);
   return { id: String(t.id), title: t.title, date: t.dateKey || '', end_date: t.endDateKey || undefined, time: t.time || undefined,
-    end_time: t.endTime || undefined, category: t.tag || undefined, done, repeat: repeatText(t),
+    end_time: t.endTime || undefined, category: t.tag || undefined, done, skipped, repeat: repeatText(t),
     memo: t.memo ? String(t.memo).slice(0, 80) : undefined, alarm: Number(t.alarmBefore) >= 0 && t.time ? ALARM_LABEL[Number(t.alarmBefore)] : undefined };
 }
 // 🔁 반복 규칙 — 앱의 todoRepeatsOn 과 같은 판정 (2026-12-16: 예전엔 시작일 이후 '모든 날'로 보여
 //    매주 화·목 수영이 매일 있는 것처럼, 다른 수영 기록과 겹쳐 중복처럼 보였다)
-function repeatsOn(t, d) {
+function repeatsOn(t, d, withSkipped = false) {   // withSkipped: '안 함'으로 넘긴 날도 있는 날로 본다
   const r = t && t.repeat;
   if (!r || !r.type || !t.dateKey || d < t.dateKey) return false;
   if (r.until && d > r.until) return false;
-  if (t.skipDates && t.skipDates[d]) return false;
+  if (withSkipped !== true && skippedOn(t, d)) return false;
   const x = new Date(d + 'T00:00:00Z');
   if (isNaN(x.getTime())) return false;
   if (r.type === 'daily') return true;
@@ -721,25 +724,29 @@ const ALARM_LABEL = { '-1': '알림 안 함', 0: '정시 알림', 10: '10분 전
 const ALARM_SCHEMA = { type: 'string', enum: Object.keys(ALARM_MIN),
   description: '알림: on_time(정시)·10m·30m·1h·1d(하루 전)·none(끔). 사용자가 알림을 말했을 때만 넣는다. 시간(time)이 있어야 울린다.' };
 // 알림 시각 계산 (앱의 todoAlarmAt 과 같은 규칙)
-function alarmAt(t) {
-  const v = Number(t.alarmBefore);
-  if (!t.time || !TIME_RE.test(t.time) || !(v >= 0) || !DATE_RE.test(String(t.dateKey || ''))) return null;
+function alarmAt(t, day = t.dateKey) {   // day: 반복 할 일의 그날
+  const n = Number(t.alarmBefore), v = Number.isFinite(n) ? n : 0;   // 예전 할 일은 값이 없다 → 앱처럼 정시
+  if (!t.time || !TIME_RE.test(t.time) || !(v >= 0) || !DATE_RE.test(String(day || ''))) return null;
   const [hh, mm] = t.time.split(':').map(Number);
-  let mins = hh * 60 + mm - v; let ms = Date.parse(t.dateKey + 'T00:00:00Z');
+  let mins = hh * 60 + mm - v; let ms = Date.parse(day + 'T00:00:00Z');
   while (mins < 0) { mins += 1440; ms -= 86400000; }
   return { on: new Date(ms).toISOString().slice(0, 10), at: String(Math.floor(mins / 60) % 24).padStart(2, '0') + ':' + String(mins % 60).padStart(2, '0') };
 }
 // 앱이 꺼져 있어도 울리게, 알림 서버의 예약 목록에 바로 넣는다 (앱을 열면 앱이 전체를 다시 올린다)
-async function syncAlarm(env, uid, before, after) {
+// day 를 주면 반복 할 일의 '그날' 알림만 맞춘다 (앱이 반복 알림도 날마다 한 줄씩 예약해 두기 때문)
+async function syncAlarm(env, uid, before, after, day) {
   if (!env.PUSH_KV) return false;
   const key = 'plan:' + uid;
   const raw = await env.PUSH_KV.get(key);
   if (!raw) return false;                                 // 앱에서 알림을 한 번도 켠 적 없는 사람
   let plan; try { plan = JSON.parse(raw); } catch (e) { return false; }
   let list = Array.isArray(plan.todoAlerts) ? plan.todoAlerts : [];
-  const old = before && alarmAt(before);
+  const rep = (t) => !!(t.repeat && t.repeat.type);
+  const old = before && alarmAt(before, rep(before) && day ? day : before.dateKey);
   if (old) list = list.filter((x) => !(x.on === old.on && x.at === old.at && x.title === String(before.title || '할일').slice(0, 60)));
-  const nw = after && !after.done && !(after.repeat && after.repeat.type) && alarmAt(after);
+  const nw = after && (rep(after)
+    ? !!day && repeatsOn(after, day) && !(after.doneDates && after.doneDates[day]) && alarmAt(after, day)
+    : !after.done && !skippedOn(after) && alarmAt(after));
   if (nw && nw.on >= kstToday()) list.push({ on: nw.on, at: nw.at, title: String(after.title || '할일').slice(0, 60), note: after.memo ? String(after.memo).slice(0, 80) : '' });
   list.sort((x, y) => ((x.on + x.at) < (y.on + y.at) ? -1 : 1));
   plan.todoAlerts = list.slice(0, 300);
@@ -750,7 +757,7 @@ async function syncAlarm(env, uid, before, after) {
 // 읽기 전용 표시 — 없으면 비서 앱의 위젯이 스스로 새로 고치지 못한다
 const R = { readOnlyHint: true, openWorldHint: false };
 const TOOLS_READ = [
-  { name: 'get_todos', description: 'MyPlanner 할 일·일정 조회. 기간(from~to, YYYY-MM-DD, 최대 31일)을 주면 그 기간, 없으면 오늘.',
+  { name: 'get_todos', description: 'MyPlanner 할 일·일정 조회. 기간(from~to, YYYY-MM-DD, 최대 31일)을 주면 그 기간, 없으면 오늘. include_done=true 면 완료한 일과 \'안 함\'(skipped)으로 넘긴 일도 준다.',
     inputSchema: { type: 'object', properties: { from: { type: 'string' }, to: { type: 'string' }, include_done: { type: 'boolean' } } } },
   { name: 'get_month_spending', description: '한 달 지출 합계와 분류별 합계. include_items=true 이면 최근 항목 최대 30건(메모 일부)도 준다. 항목마다 id 가 있어 update_expense·delete_expense 에 쓴다.',
     inputSchema: { type: 'object', properties: { month: { type: 'string', description: 'YYYY-MM, 없으면 이번 달' }, include_items: { type: 'boolean' } } } },
@@ -785,6 +792,8 @@ const TOOLS_WRITE = [
       alarm: ALARM_SCHEMA } } },
   { name: 'complete_todo', description: '할 일 1건 완료(또는 done=false 로 완료 취소). 반복 할 일은 date 의 그날만.', annotations: W,
     inputSchema: { type: 'object', required: ['todo_id'], properties: { todo_id: { type: 'string' }, done: { type: 'boolean' }, date: { type: 'string' } } } },
+  { name: 'skip_todo', description: "할 일 1건을 '안 함'으로 정리 (사정이 있어 못 한 일. 완료가 아니고 지우는 것도 아님). skip=false 로 되돌리기. 반복 할 일은 date 의 그날만 넘긴다. 사용자가 직접 요청했을 때만.", annotations: W,
+    inputSchema: { type: 'object', required: ['todo_id'], properties: { todo_id: { type: 'string' }, skip: { type: 'boolean', description: '기본 true. false 면 되돌리기' }, date: { type: 'string', description: '반복 할 일의 그날 YYYY-MM-DD, 없으면 오늘' } } } },
   { name: 'update_todo', description: '할 일 1건의 제목·날짜·시간·분류·메모·알림 수정 (사용자가 직접 요청했을 때만). 알림만 바꿀 때도 이걸 쓴다.', annotations: W,
     inputSchema: { type: 'object', required: ['todo_id'], properties: { todo_id: { type: 'string' }, title: { type: 'string' }, date: { type: 'string' }, time: { type: 'string' },
       end_time: { type: 'string' }, category: { type: 'string', enum: TODO_CATS }, memo: { type: 'string' }, alarm: ALARM_SCHEMA } } },
@@ -797,7 +806,7 @@ const TOOLS_WRITE = [
   { name: 'delete_expense', description: '가계부 1건 삭제 (사용자가 직접 요청했을 때만). id 는 get_month_spending(include_items=true) 의 항목 id. 지우기 전에 어떤 기록인지 사용자에게 확인. 앱에서 되돌릴 수 있다.',
     annotations: DEL,
     inputSchema: { type: 'object', required: ['id'], properties: { id: { type: 'string' } } } },
-  { name: 'delete_todo', description: '할 일 1건 삭제 (사용자가 직접 요청했을 때만, 지우기 전에 어떤 할 일인지 확인). 반복 할 일이면 반복 전체가 지워진다 — 하루만 빼려면 지우지 말 것. 앱에서 되돌릴 수 있다.', annotations: DEL,
+  { name: 'delete_todo', description: '할 일 1건 삭제 (사용자가 직접 요청했을 때만, 지우기 전에 어떤 할 일인지 확인). 반복 할 일이면 반복 전체가 지워진다 — 하루만 빼려면 지우지 말고 skip_todo. 앱에서 되돌릴 수 있다.', annotations: DEL,
     inputSchema: { type: 'object', required: ['todo_id'], properties: { todo_id: { type: 'string' } } } },
   { name: 'delete_workout', description: '운동 기록 삭제 (사용자가 직접 요청했을 때만). index 는 get_workouts 의 sessions 순서(0부터). index 없으면 그날 운동 기록 전부. 사진·인바디는 남는다. 앱에서 되돌릴 수 있다.', annotations: DEL,
     inputSchema: { type: 'object', required: ['date'], properties: { date: { type: 'string' }, index: { type: 'number' } } } },
@@ -1006,11 +1015,11 @@ async function callTool(env, ctx, name, a) {
     // 반복 할 일은 기간 안에서 '실제로 있는 날'마다 한 줄씩 — 날짜별 완료도 그 날 기준
     const list = [];
     for (const t of (data.todos || [])) {
-      if (t.repeat && t.repeat.type) { for (const d of days) if (repeatsOn(t, d)) list.push({ ...todoBrief(t, d), date: d, start_date: t.dateKey || undefined }); }
+      if (t.repeat && t.repeat.type) { for (const d of days) if (repeatsOn(t, d, true)) list.push({ ...todoBrief(t, d), date: d, start_date: t.dateKey || undefined }); }
       else if (days.some((d) => todoOnDate(t, d))) list.push(todoBrief(t, r.to));
     }
     list.sort((x, y) => String(x.date).localeCompare(String(y.date)) || String(x.time || '').localeCompare(String(y.time || '')));
-    const shown = list.filter((t) => a.include_done || !t.done).slice(0, 80);
+    const shown = list.filter((t) => a.include_done || (!t.done && !t.skipped)).slice(0, 80);
     return { from: r.from, to: r.to, count: shown.length, todos: shown };
   }
   if (name === 'get_month_spending') {
@@ -1079,7 +1088,7 @@ async function callTool(env, ctx, name, a) {
     if (r && r.ok && nt.alarmBefore >= 0) r.alarm = (await syncAlarm(env, uid, null, nt).catch(() => false)) ? '예약됨' : '앱을 한 번 열면 예약돼요';
     return r;
   }
-  if (name === 'complete_todo' || name === 'update_todo') {
+  if (name === 'complete_todo' || name === 'skip_todo' || name === 'update_todo') {
     const id = str(a.todo_id, 40);
     let before = null, afterT = null;
     const r = await writeChange(env, ctx, name, a, ['todos'], (data) => {
@@ -1102,6 +1111,21 @@ async function callTool(env, ctx, name, a) {
           t.done = want; if (want) t.completedAt = Date.now(); else delete t.completedAt;
           what = want ? '완료' : '완료 취소';
         }
+      } else if (name === 'skip_todo') {
+        const want = a.skip !== false;
+        if (t.repeat && t.repeat.type) {
+          if (a.date !== undefined && !DATE_RE.test(String(a.date))) return { error: '날짜 형식은 YYYY-MM-DD' };
+          const d = dateArg(a.date);
+          if (skippedOn(t, d) === want) return { noop: true, summary: '이미 그 상태예요' };
+          if (want && d !== t.dateKey && !repeatsOn(t, d)) return { error: `${d} 에는 이 반복 할 일이 없어요. 날짜를 확인해 주세요` };
+          t.skipDates = t.skipDates || {};
+          if (want) t.skipDates[d] = Date.now(); else delete t.skipDates[d];
+          what = (want ? '안 함' : '안 함 되돌리기') + ` (${d})`;
+        } else {
+          if (skippedOn(t) === want) return { noop: true, summary: '이미 그 상태예요' };
+          if (want) { t.skipped = true; t.skippedAt = kstToday(); } else { delete t.skipped; delete t.skippedAt; }
+          what = want ? '안 함' : '안 함 되돌리기';
+        }
       } else {
         if (a.title !== undefined) { const v = str(a.title, 60); if (!v) return { error: '제목이 비어 있어요' }; t.title = v; }
         if (a.date !== undefined) { if (!DATE_RE.test(String(a.date))) return { error: '날짜 형식은 YYYY-MM-DD' }; t.dateKey = a.date; }
@@ -1123,10 +1147,14 @@ async function callTool(env, ctx, name, a) {
         return JSON.stringify(data.todos[i]) !== JSON.stringify(before) ? '그 사이 다른 기기에서 이 할 일이 바뀌어서 멈췄어요. 다시 확인해 주세요' : '';
       },
     });
-    // 시각·제목·알림·완료가 바뀌면 서버 알림 예약도 맞춘다
-    if (r && r.ok && before && afterT && (Number(before.alarmBefore) >= 0 || Number(afterT.alarmBefore) >= 0)) {
+    // 시각·제목·알림·완료·안 함이 바뀌면 서버 알림 예약도 맞춘다
+    if (r && r.ok && name === 'skip_todo') {
+      const rep = !!(afterT.repeat && afterT.repeat.type), day = rep ? dateArg(a.date) : afterT.dateKey, when = alarmAt(afterT, day);
+      const on = when && await syncAlarm(env, uid, before, afterT, day).catch(() => false);
+      if (when && when.on >= kstToday() && a.skip === false && !afterT.done) r.alarm = on ? '예약됨' : '앱을 한 번 열면 예약돼요';
+    } else if (r && r.ok && before && afterT && (Number(before.alarmBefore) >= 0 || Number(afterT.alarmBefore) >= 0)) {
       const on = await syncAlarm(env, uid, before, afterT).catch(() => false);
-      if (Number(afterT.alarmBefore) >= 0 && !afterT.done) r.alarm = on ? '예약됨' : '앱을 한 번 열면 예약돼요';
+      if (Number(afterT.alarmBefore) >= 0 && !afterT.done && !(!afterT.repeat && afterT.skipped)) r.alarm = on ? '예약됨' : '앱을 한 번 열면 예약돼요';
     }
     return r;
   }
