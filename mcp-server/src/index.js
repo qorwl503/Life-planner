@@ -21,13 +21,14 @@ import { widgetCore } from './widget-core.js';
 import { widgetBrief } from './widget-tool.js';
 import { liveValues, usdKrw } from './quotes.js';
 import { pickCancel, sameCancel } from './cancel.js';
+import { fixedMatch } from './fixed.js';
 import { readTrade, matchAsset, applyTrade } from './trade.js';
 import { readCash, matchCash, applyCash } from './cash.js';
 import { learnAutoBuy } from './autobuy.js';
 import { todoSport, sportsOf, todoToFinish, applyLink, autoLinked, setAuto, dayAfterTodo } from './workout-link.js';
 import { step, SIGNAL_SPORTS, already, kstDate, sessionsOf, isUnknown, fillKind, planAdd } from './workout-signal.js';
 
-const VERSION = '2026-12-29.4';
+const VERSION = '2026-12-30.1';
 const enc = (s) => new TextEncoder().encode(s);
 const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';');
 
@@ -383,6 +384,7 @@ async function writeChange(env, ctx, tool, args, needMasks, build, opts = {}) {
 function expLock(e) {
   if (!e) return '';
   if (e.linkedLotId || e.linkedAssetId || e.linkedAssetName) return '자산과 연결된 기록';
+  if (e.fixedOf != null) return `고정비 ${e.from === '계좌이체' ? '계좌이체' : '카드 결제'} (생활비에 안 더함)`;
   if (e.type === 'transfer') return '이체 기록';
   return '';
 }
@@ -1044,7 +1046,7 @@ async function callTool(env, ctx, name, a) {
     const lim = Math.min(200, Math.max(1, Math.round(Number(a.item_limit)) || 30));
     if (a.include_items && rows.length > lim) out.cut = rows.length - lim;
     if (a.include_items) out.items = rows.slice().sort((x, y) => String(y.dateKey).localeCompare(String(x.dateKey))).slice(0, lim)
-      .map((e) => ({ id: String(e.id), date: e.dateKey, amount: Number(e.amt) || 0, category: e.cat, kind: e.type === 'income' ? 'income' : e.type === 'transfer' ? 'transfer' : 'expense',
+      .map((e) => ({ id: String(e.id), date: e.dateKey, amount: Number(e.amt) || 0, category: e.cat, kind: e.type === 'income' ? 'income' : e.fixedOf != null ? 'fixed' : e.type === 'transfer' ? 'transfer' : 'expense', paid_by: e.fixedOf != null ? (e.from === '계좌이체' ? '계좌이체' : '카드') : undefined,
         memo: str(e.memo, 30), locked: expLock(e) || undefined }));
     return out;
   }
@@ -1717,25 +1719,30 @@ async function handlePay(request, env) {
     // 못 정했거나 저장에 실패하면 읽은 값만 돌려준다 → 알림 서버가 수신함에 넣고 앱이 이어받는다
     return json(['wait', 'failed'].includes(done.state) ? { handled: false, reason: '취소 확인', wait: read.cancel } : { handled: true, results: [], cancel: done });
   }
+  const by = /이체|출금/.test(str(p.text, 4000)) && !/카드|승인|결제/.test(str(p.text, 4000)) ? '계좌이체' : '카드';
   const results = [];
   // 분류는 저장 전에 정한다: 전에 고쳐 준 것 → 낱말 표 → AI. 이미 적힌 결제는 AI 에게 묻지 않는다
-  const rows = await fsGet(env, token, uid, [fpath('budget', 'expenses')]).then((x) => (x.data.budget && x.data.budget.expenses) || []).catch(() => []);
-  const cats = await Promise.all(read.items.map((it) => (it.income ? '기타입금' : findSamePay(rows, it, p.via, now) ? '기타' : pickCat(env.AI, rows, it.store, EXP_CATS))));
+  const paths = [fpath('budget', 'expenses'), fpath('budget', 'fixed')], had = await fsGet(env, token, uid, paths).then((x) => x.data.budget || {}).catch(() => ({})), rows = had.expenses || [];
+  const asFixed = (b, it) => (it.income ? null : fixedMatch(b.fixed, b.expenses, { amount: it.amount, store: it.store, dateKey: it.date }));   // 고정비에 있는 구독료 등 → 생활비에 또 더하지 않는다
+  const cats = await Promise.all(read.items.map((it) => (it.income ? '기타입금' : findSamePay(rows, it, p.via, now) || asFixed(had, it) ? '기타' : pickCat(env.AI, rows, it.store, EXP_CATS))));
   for (const [i, it] of read.items.entries()) {
     const row = { id: now + Math.random(), dateKey: it.date, amt: it.amount, cat: cats[i], memo: it.store, payStore: it.store,
       type: it.income ? 'income' : 'expense', src: p.via === 'shot' ? 'shot' : 'sms', fromSms: true, payVia: p.via, payAt: now };
     const brief = { date: row.dateKey, amount: row.amt, store: row.memo, category: row.cat, kind: row.type };
-    let r;
+    let r, fx = null;
     try {
       // 겹침 확인을 build 안에서 한다 — Apple Pay 와 문자가 동시에 와도 나중 것이 최신 목록을 다시 읽고 멈춘다
-      r = await writeChange(env, ctx, 'add_expense', { amount: row.amt, kind: row.type }, [fpath('budget', 'expenses')], (d) => {
-        if (findSamePay(d.budget && d.budget.expenses, it, p.via, now)) return { noop: true, summary: '' };
-        return { fields: {}, mask: [], transforms: [{ fieldPath: 'budget.expenses', appendMissingElements: { values: [toFs(row)] } }],
-          summary: `${it.income ? '입금' : '지출'} 자동 기록: ${row.dateKey} ${row.cat} ${row.amt.toLocaleString('ko-KR')}원${row.memo ? ' (' + row.memo + ')' : ''}`,
-          target: { kind: 'expense', id: String(row.id) }, after: row };
+      r = await writeChange(env, ctx, 'add_expense', { amount: row.amt, kind: row.type }, paths, (d) => {
+        const b = d.budget || {};
+        if (findSamePay(b.expenses, it, p.via, now)) return { noop: true, summary: '' };
+        fx = asFixed(b, it);
+        const out = fx ? { ...row, type: 'transfer', cat: '고정비', wasCat: row.cat, fixedOf: fx.id, from: by, to: str(fx.name, 40) } : row;
+        return { fields: {}, mask: [], transforms: [{ fieldPath: 'budget.expenses', appendMissingElements: { values: [toFs(out)] } }],
+          summary: `${it.income ? '입금' : fx ? '고정비 결제' : '지출'} 자동 기록: ${row.dateKey} ${fx ? out.to : row.cat} ${row.amt.toLocaleString('ko-KR')}원${row.memo ? ' (' + row.memo + ')' : ''}`,
+          target: { kind: 'expense', id: String(row.id) }, after: out };
       }, { dedupe: row.amt >= 1000000 });   // 큰 금액은 '승인 대기'가 두 장 생기지 않게
     } catch (e) { r = { error: str(e && e.message, 120) }; }
-    results.push({ ...brief, state: r.ok ? 'added' : r.noop || r.duplicate ? 'duplicate' : r.pending ? 'pending' : 'failed' });
+    results.push({ ...brief, fixed: fx ? str(fx.name, 40) : undefined, state: r.ok ? 'added' : r.noop || r.duplicate ? 'duplicate' : r.pending ? 'pending' : 'failed' });
   }
   // 하나도 못 넣었으면 통째로 수신함에 맡긴다. 일부만 실패하면 넣은 것과 겹치므로 실패로 알린다
   if (results.every((x) => x.state === 'failed')) return json({ handled: false, reason: '저장 실패' });

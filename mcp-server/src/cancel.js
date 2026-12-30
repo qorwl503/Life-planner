@@ -48,4 +48,4 @@ function sameCancel(rows, pend, c, now) {
   }) || (pend || []).find(p => p && Number(p.amount) === Number(c.amount) && same(p, [p.store], Number(p.at) || 0)) || null;
 }
 // [취소 짝짓기 끝]
-export { normStore, cancelledOf, cancelCands, pickCancel, sameCancel };
+export { normStore, storeHit, cancelledOf, cancelCands, pickCancel, sameCancel };

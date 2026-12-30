@@ -119,7 +119,10 @@ function readOne(text, now) {
   if (!m) return null;
   const amount = Number((m[1] || m[2]).replace(/,/g, ''));
   if (!(amount >= 100 && amount < 100000000)) return null;
-  const store = pick(t.slice(m.index + m[0].length)) || pick(t.slice(0, m.index));
+  // '승인일시:'·'승인금액:' 같은 칸 이름은 가게가 아니다. '가맹점명:' 칸이 있으면 그것을 쓴다
+  const bare = (x) => x.replace(/(?:승인|결제|이용|사용|거래|이체)?\s*(?:일시|일자|시각|시간|금액|구분|방법|수단|번호)(?=\s*[:：]|\s*$|\s*\n)\s*[:：]?/g, '\n');
+  const shop = (t.match(/(?:가맹점명?|사용처|이용처|상호)\s*[:：][^\S\n]*([^\n]+)/) || [])[1];
+  const store = (shop && cleanStore(shop).slice(0, 40)) || pick(bare(t.slice(m.index + m[0].length))) || pick(bare(t.slice(0, m.index)));
   return { amount, store: cleanStore(store) || store, date: readDate(t, now), income: INCOME.test(t) && !/출금|결제|승인/.test(t) };
 }
 
@@ -216,7 +219,7 @@ const sameStore = (a, b) => { const x = norm(a), y = norm(b); return !!x && !!y 
 //   · 손으로·AI 로 적은 것은 가맹점까지 비슷할 때만
 export function findSamePay(rows, item, via, now = Date.now()) {
   return (rows || []).find((e) => {
-    if (!e || e.dateKey !== item.date || Number(e.amt) !== item.amount || (e.type || 'expense') !== (item.income ? 'income' : 'expense')) return false;
+    if (!e || e.dateKey !== item.date || Number(e.amt) !== item.amount || (e.fixedOf != null ? 'expense' : e.type || 'expense') !== (item.income ? 'income' : 'expense')) return false;
     if (!e.payVia) return sameStore(e.memo, item.store);
     if (via === 'shot') return e.payVia !== 'shot' || sameStore(e.memo, item.store) || !item.store || !e.memo;
     const gap = Math.abs(now - (Number(e.payAt) || 0));

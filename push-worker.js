@@ -40,7 +40,7 @@
 // CORS 헤더를 만들 때 쓰려고 이번 요청의 env 를 잠깐 들고 있는다.
 // ALLOWED_ORIGIN 은 배포마다 고정된 값이라, 요청이 겹쳐도 결과가 달라지지 않는다.
 // 배포가 실제로 반영됐는지 주소창에서 확인하려고 둔다. 코드를 고칠 때마다 올린다.
-const WORKER_VERSION = '2026-12-29.1';
+const WORKER_VERSION = '2026-12-30.1';
 const ROUTE_LIST = ['/push/subscribe', '/push/unsubscribe', '/push/test', '/push/send',
   '/push/plan', '/push/status', '/relay/workout', '/relay/expense', '/relay/ping', '/widget', '/version', '/keys/status', '/keys/issue', '/keys/revoke', '/account/delete', '/widget/todo', '/holidays', '/backup/now', '/backup/list', '/backup/get', '/backup/restore', '/backup/status'];
 
@@ -836,11 +836,11 @@ function payNotice(done) {
   if (done.trade) return tradeNotice(done.trade);
   if (done.cancel) return cancelNotice(done.cancel);
   const won = (n) => Number(n).toLocaleString('ko-KR') + '원';
-  const line = (x) => `${x.store || '가맹점 모름'} ${x.kind === 'income' ? '+' : ''}${won(x.amount)} · ${x.category}`;
+  const line = (x) => x.fixed ? `${x.fixed} ${won(x.amount)} · 고정비라 생활비에는 안 더했어요` : `${x.store || '가맹점 모름'} ${x.kind === 'income' ? '+' : ''}${won(x.amount)} · ${x.category}`;
   const of = (s) => done.results.filter((x) => x.state === s);
   const added = of('added'), pending = of('pending'), failed = of('failed');
   if (!added.length && !pending.length && !failed.length) return null;
-  const title = added.length ? `💳 가계부에 ${added.length > 1 ? added.length + '건 ' : ''}기록했어요`
+  const title = added.length && added.every((x) => x.fixed) ? '💳 고정비 결제를 확인했어요' : added.length ? `💳 가계부에 ${added.length > 1 ? added.length + '건 ' : ''}기록했어요`
     : pending.length ? '⏸️ 결제 승인이 필요해요' : '⚠️ 결제를 기록하지 못했어요';
   const body = [...added.slice(0, 3).map(line),
     ...pending.slice(0, 2).map((x) => line(x) + ' — 앱에서 승인해 주세요'),

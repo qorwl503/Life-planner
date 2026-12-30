@@ -4551,7 +4551,7 @@ function getEventsForDay(d) {
   }
 
   // 가계부 (옛날 date 호환 + 새 dateKey 둘 다 처리)
-  budget.expenses.filter(e => (e.dateKey === k) || (e.date === d && !e.dateKey && currentMonth === new Date().getMonth() && currentYear === new Date().getFullYear())).forEach(e => {
+  budget.expenses.filter(e => e.fixedOf == null).filter(e => (e.dateKey === k) || (e.date === d && !e.dateKey && currentMonth === new Date().getMonth() && currentYear === new Date().getFullYear())).forEach(e => {
     const isIncome = e.type === 'income';
     events.push({
       type: 'money',
@@ -13684,6 +13684,7 @@ function renderMonthTrendChart(monthData, selIdx) {
 }
 
 function renderMoney() {
+  if (markFixedPaid()) saveData();   // 알림으로 들어온 고정비 결제 → 납부 완료
   // 자동매수 점검: 가드 버전으로만 호출 (중복 실행·경합 방지)
   runAllAutoBuysSafe('money-tab');
   // 가계부에서 보고 있는 월 (기본: 현재 월)
@@ -14052,6 +14053,7 @@ function renderMoney() {
       </button>
     </div>
     ${suspectCancelRows().length ? `<button onclick="openSuspectRows()" style="width:100%; margin:-4px 0 12px; padding:10px; border:0.5px solid var(--border-tertiary); background:var(--bg-secondary); color:var(--text-secondary); border-radius:10px; font-size:12px; font-weight:700; font-family:inherit;">🔎 확인이 필요한 결제 ${suspectCancelRows().length}건 (취소·거절 문자였을 수 있어요)</button>` : ''}
+    ${fixedSuspects().length ? `<button onclick="openFixedSuspects()" style="width:100%; margin:-4px 0 12px; padding:10px; border:1px solid var(--text-warning); background:var(--bg-warning); color:var(--text-warning); border-radius:10px; font-size:12px; font-weight:700; font-family:inherit;">💳 고정비와 겹친 결제 ${fixedSuspects().length}건 — 확인해 주세요</button>` : ''}
     ${(budget.pendingCancels || []).length ? `<button onclick="openPendingCancels()" style="width:100%; margin:-4px 0 12px; padding:10px; border:1px solid var(--text-warning); background:var(--bg-warning); color:var(--text-warning); border-radius:10px; font-size:12px; font-weight:700; font-family:inherit;">↩️ 취소 확인 대기 ${(budget.pendingCancels || []).length}건 — 원래 결제를 골라 주세요</button>` : ''}
 `;
 
@@ -14445,7 +14447,7 @@ function renderMoney() {
         // 이체는 나간 돈이 아니므로 부호를 붙이지 않는다
         const sign = isTf ? '' : (isDeposit ? '+' : '-');
         const amtColor = isTf ? 'var(--text-tertiary)' : (isDeposit ? 'var(--text-success)' : 'var(--text-primary)');
-        const icon = isTf ? '🔁' : (isDeposit ? '💵' : '');
+        const icon = isTf ? tfIcon(e) : (isDeposit ? '💵' : '');
         const isLast = idx === dayItems.length - 1;
         const isSelected = (window.selectedExpenseIds || new Set()).has(e.id);
 
@@ -14454,7 +14456,7 @@ function renderMoney() {
             <input type="checkbox" ${isSelected ? 'checked' : ''} onclick="event.stopPropagation(); toggleExpenseSelect(${e.id});" style="width:18px; height:18px; cursor:pointer;" />
             <div style="flex:1; min-width:0;">
               <div style="font-weight:500;">${icon} ${escapeHTML(e.memo || e.cat)}</div>
-              <div style="font-size:11px; color:var(--text-tertiary); margin-top:2px;">${isTf ? escapeHTML((e.from || '?') + ' → ' + (e.to || '?')) : escapeHTML(catLabel(e.cat))}</div>
+              <div style="font-size:11px; color:var(--text-tertiary); margin-top:2px;">${isTf ? escapeHTML(tfLabel(e)) : escapeHTML(catLabel(e.cat))}</div>
             </div>
             <span style="font-weight:600; color:${amtColor};">${sign}${Number(e.amt).toLocaleString()}원</span>
           </div>`;
@@ -14462,7 +14464,7 @@ function renderMoney() {
           html += `<div onclick="editExpense(${e.id})" style="display:flex; justify-content:space-between; align-items:center; padding:10px 0; ${!isLast ? 'border-bottom:0.5px solid var(--border-tertiary);' : ''} font-size:13px; cursor:pointer;">
             <div style="flex:1; min-width:0;">
               <div style="font-weight:500;">${icon} ${escapeHTML(e.memo || e.cat)}</div>
-              <div style="font-size:11px; color:var(--text-tertiary); margin-top:2px;">${isTf ? escapeHTML((e.from || '?') + ' → ' + (e.to || '?')) : escapeHTML(catLabel(e.cat))}</div>
+              <div style="font-size:11px; color:var(--text-tertiary); margin-top:2px;">${isTf ? escapeHTML(tfLabel(e)) : escapeHTML(catLabel(e.cat))}</div>
             </div>
             <span style="font-weight:600; color:${amtColor};">${sign}${Number(e.amt).toLocaleString()}원</span>
           </div>`;
@@ -14543,8 +14545,8 @@ function showDayExpenses(dateK) {
           const color = isTf2 ? 'var(--text-tertiary)' : (isDep ? 'var(--text-success)' : 'var(--text-primary)');
           return `<div onclick="closeModal(); setTimeout(()=>editExpense(${e.id}),100);" style="display:flex; justify-content:space-between; align-items:center; padding:11px 0; border-bottom:0.5px solid var(--border-tertiary); cursor:pointer;">
             <div style="flex:1; min-width:0;">
-              <div style="font-size:13px; font-weight:500;">${isTf2 ? "🔁 " : isDep ? "💵 " : ""}${escapeHTML(e.memo || e.cat)}</div>
-              <div style="font-size:11px; color:var(--text-tertiary); margin-top:2px;">${isTf2 ? escapeHTML((e.from || '?') + ' → ' + (e.to || '?')) : escapeHTML(catLabel(e.cat))}</div>
+              <div style="font-size:13px; font-weight:500;">${isTf2 ? tfIcon(e) + " " : isDep ? "💵 " : ""}${escapeHTML(e.memo || e.cat)}</div>
+              <div style="font-size:11px; color:var(--text-tertiary); margin-top:2px;">${isTf2 ? escapeHTML(tfLabel(e)) : escapeHTML(catLabel(e.cat))}</div>
             </div>
             <span style="font-weight:600; color:${color}; font-size:13px;">${sign}${Number(e.amt).toLocaleString()}원</span>
           </div>`;
@@ -15231,7 +15233,7 @@ function renderMoneyAI(spent, projected) {
   const thisMonthPrefix = `${currentYear}-${String(currentMonth+1).padStart(2,'0')}`;
   const byCategory = {};
   budget.expenses.forEach(e => {
-    if (e.dateKey && !e.dateKey.startsWith(thisMonthPrefix)) return;
+    if (!isSpendRow(e) || (e.dateKey && !e.dateKey.startsWith(thisMonthPrefix))) return;
     byCategory[catKey(e.cat)] = (byCategory[catKey(e.cat)] || 0) + Number(e.amt);
   });
 
@@ -15433,7 +15435,7 @@ function archiveLastMonthIfNeeded() {
     let total = 0;
     budget.expenses.forEach(e => {
       if (!e.dateKey || !e.dateKey.startsWith(prevPrefix)) return;
-      if (e.type === 'income') return; // 입금은 지출 요약에서 제외
+      if (!isSpendRow(e)) return; // 입금·이체·고정비 결제는 지출 요약에서 제외
       byCategory[catKey(e.cat)] = (byCategory[catKey(e.cat)] || 0) + Number(e.amt);
       total += Number(e.amt);
     });
@@ -19442,6 +19444,7 @@ function editExpense(id) {
   if (!e) return;
 
   // 이체는 화면이 다르다
+  if (e.fixedOf != null) { openFixedRow(id); return; }
   if (isTransferRow(e)) { editTransfer(id); return; }
 
   const isDeposit = e.type === 'income';
@@ -19483,6 +19486,7 @@ function editExpense(id) {
         <input type="text" id="edit-memo" placeholder="(선택)" value="${escapeAttr(e.memo || '')}" />
       </div>
 
+      ${isDeposit ? '' : `<button onclick="pickFixedFor('${id}')" style="width:100%; margin-top:12px; padding:10px; border:0.5px solid var(--border-tertiary); background:transparent; color:var(--text-secondary); border-radius:var(--radius-md); font-size:12px; cursor:pointer; font-family:inherit;">💳 고정비(구독료 등)로 나간 돈이에요</button>`}
       <div style="display:flex; gap:6px; margin-top:14px;">
         <button onclick="openLedgerLog(${id})" style="flex:1; padding:10px; border:0.5px solid var(--border-tertiary); background:transparent; color:var(--text-secondary); border-radius:var(--radius-md); font-size:12px; cursor:pointer; font-family:inherit;">🧾 이력</button>
         <button onclick="deleteExpense(${id})" style="flex:1; padding:10px; border:0.5px solid var(--text-danger); background:transparent; color:var(--text-danger); border-radius:var(--radius-md); font-size:12px; cursor:pointer; font-family:inherit;">🗑️ 삭제</button>
@@ -22120,6 +22124,128 @@ function sameCancel(rows, pend, c, now) {
   }) || (pend || []).find(p => p && Number(p.amount) === Number(c.amount) && same(p, [p.store], Number(p.at) || 0)) || null;
 }
 // [취소 짝짓기 끝]
+// [고정비 짝짓기 시작]
+const FIXED_ALIAS = [['넷플릭스', 'netflix'], ['유튜브', 'youtube', '구글', 'google'], ['애플', 'apple', '아이클라우드', 'icloud'], ['디즈니', 'disney'], ['티빙', 'tving'], ['웨이브', 'wavve'], ['왓챠', 'watcha'], ['스포티파이', 'spotify'],
+  ['챗gpt', 'chatgpt', 'openai', '지피티'], ['클로드', 'claude', 'anthropic'], ['제미나이', 'gemini', '구글', 'google'], ['멜론', 'melon', '카카오엔터'], ['밀리', 'millie'], ['리디', 'ridi'], ['네이버플러스', '네이버멤버십', '네이버파이낸셜'], ['쿠팡와우', '로켓와우', '와우멤버십'],
+  ['skt', 'sk텔레콤', '에스케이텔레콤'], ['kt', '케이티'], ['lg유플러스', 'lgu+', '유플러스', '엘지유플러스'], ['노션', 'notion'], ['어도비', 'adobe'], ['마이크로소프트', 'microsoft']];
+function fixedNameHit(name, names) {
+  const a = normStore(name);
+  return a.length > 1 && (storeHit(a, names) || names.some(v => { const b = normStore(v); return !!b && FIXED_ALIAS.some(g => g.some(k => a.includes(k)) && g.some(k => b.includes(k))); }));
+}
+// it: { id, amount, store, memo, dateKey } → 맞는 고정비 하나, 없거나 여럿이면 null. 같은 고정비는 한 달에 한 번만 짝짓는다
+function fixedMatch(fixed, rows, it) {
+  const day = String(it.dateKey || ''), ym = day.slice(0, 7), amt = Number(it.amount) || 0, names = [it.store, it.memo], known = names.some(v => normStore(v));
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !(amt > 0)) return null;
+  const y = Number(day.slice(0, 4)), m = Number(day.slice(5, 7)) - 1, t = Date.UTC(y, m, Number(day.slice(8)));
+  const gap = f => Math.min(...[-1, 0, 1].map(k => Math.abs(t - Date.UTC(y, m + k, Math.min(Number(f.day) || 1, new Date(Date.UTC(y, m + k + 1, 0)).getUTCDate()))) / 86400000));
+  const sameStore = (e) => [e.payStore, e.memo].some(v => { const n = normStore(v); return n.length > 1 && storeHit(n, names); });
+  const hits = (fixed || []).map(f => {
+    if (!f || f.autoBuy || f.cat === '투자' || (f.cycle && f.cycle !== 'monthly') || !(Number(f.amt) > 0) || (Array.isArray(f.skipMonths) && f.skipMonths.includes(ym))) return null;
+    const mine = (rows || []).filter(e => e && String(e.id) !== String(it.id) && (String(e.fixedOf) === String(f.id) || String(e.notFixed) === String(f.id)));
+    if (mine.some(e => String(e.fixedOf) === String(f.id) && String(e.dateKey).startsWith(ym))) return null;   // 이번 달 것은 이미 찾았다
+    if (mine.some(e => String(e.notFixed) === String(f.id) && sameStore(e))) return null;                       // 고정비가 아니라고 한 가게
+    const off = Math.abs(Number(f.amt) - amt) / Number(f.amt), g = gap(f), name = fixedNameHit(f.name, names);
+    if (off <= 0.3 && mine.some(e => String(e.fixedOf) === String(f.id) && sameStore(e))) return { f, s: 3 };     // 전에 고정비라고 한 가게
+    if (name && (off === 0 || (off <= 0.1 && g <= 3))) return { f, s: 2 };                                      // 이름이 맞고 금액이 같거나 비슷(해외 구독은 환율로 조금씩 다르다)
+    return off === 0 && g <= 3 && (!known || amt % 1000 !== 0) ? { f, s: 1 } : null;                            // 이름은 달라도 금액이 똑같고 결제일 무렵
+  }).filter(Boolean);
+  const top = Math.max(0, ...hits.map(h => h.s)), best = hits.filter(h => h.s === top);
+  return best.length === 1 ? best[0].f : null;
+}
+// [고정비 짝짓기 끝]
+const asPay = (e) => ({ id: e.id, amount: e.amt, store: e.payStore, memo: e.memo, dateKey: e.dateKey });
+// 고정비 결제는 저장 방식만 이체와 같고(합계에서 빠짐), 화면에는 실제로 나간 방법(카드·계좌이체)을 보여 준다
+const tfIcon = (e) => (e.fixedOf != null && e.from !== '계좌이체' ? '💳' : '🔁');
+const tfLabel = (e) => (e.fixedOf != null ? `고정비 · ${e.to || ''} · ${e.from === '계좌이체' ? '계좌이체' : '카드 결제'}` : (e.from || '?') + ' → ' + (e.to || '?'));
+function setFixedBy(id) {
+  const e = budget.expenses.find(x => String(x.id) === String(id));
+  if (!e || e.fixedOf == null) return;
+  e.from = e.from === '계좌이체' ? '카드' : '계좌이체';
+  saveData(); renderMoney(); openFixedRow(e.id);
+}
+// 결제를 고정비로 돌린다. 원래 분류는 되돌릴 때 쓴다
+function setFixedRow(e, f) { e.wasCat = e.cat; e.type = 'transfer'; e.cat = '고정비'; e.fixedOf = f.id; e.from = '카드'; e.to = f.name; delete e.notFixed; }
+// 이번 달 고정비 결제가 들어와 있으면 납부 완료로 표시한다. 결제마다 한 번만 — 직접 풀면 다시 켜지 않는다
+function markFixedPaid() {
+  const ym = todayKey().slice(0, 7); let n = 0;
+  (budget.expenses || []).forEach(e => {
+    if (!e || e.fixedOf == null || !String(e.dateKey).startsWith(ym)) return;
+    const f = (budget.fixed || []).find(x => String(x.id) === String(e.fixedOf));
+    if (f && String(f.paidBy) !== String(e.id)) { f.paid = true; f.paidBy = e.id; n++; }
+  });
+  return n;
+}
+function fixedSuspects() {
+  const ym = todayKey().slice(0, 7);
+  return (budget.expenses || []).filter(e => isSpendRow(e) && e.notFixed == null && String(e.dateKey).startsWith(ym) && !e.linkedLotId && !e.linkedAssetName && !cancelledSoFar(e))
+    .map(e => ({ e, f: fixedMatch(budget.fixed, budget.expenses, asPay(e)) })).filter(x => x.f);
+}
+function openFixedSuspects() {
+  const list = fixedSuspects();
+  if (!list.length) { closeModal(); return; }
+  const btn = 'flex:1; padding:9px 8px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); color:var(--text-primary); border-radius:8px; font-size:12px; font-family:inherit;';
+  modal.innerHTML = `<div class="modal"><div class="modal-handle"></div><div style="padding:18px 16px 20px;">
+    <h3 style="margin:0 0 6px; font-size:16px;">💳 고정비와 겹친 결제 ${list.length}건</h3>
+    <div style="font-size:12px; color:var(--text-tertiary); margin-bottom:10px;">고정비라고 하면 생활비에서 빼고, 다음 달부터는 저절로 알아봐요.</div>
+    ${list.map(({ e, f }) => { const id = String(e.id).replace(/[^0-9a-zA-Z_.-]/g, ''); return `<div style="padding:10px; border:0.5px solid var(--border-tertiary); border-radius:10px; margin-bottom:8px;">
+      <div style="font-size:12.5px; font-weight:700;">${escapeHTML(e.dateKey)} · ${escapeHTML(e.memo || e.cat || '')} · ${Number(e.amt).toLocaleString()}원</div>
+      <div style="font-size:11.5px; color:var(--text-tertiary); margin-top:2px;">고정비 ‘${escapeHTML(f.name)}’ ${Number(f.amt).toLocaleString()}원</div>
+      <div style="display:flex; gap:6px; margin-top:7px;">
+        <button onclick="answerFixed('${id}', true)" style="${btn}">고정비예요</button>
+        <button onclick="answerFixed('${id}', false)" style="${btn}">따로 쓴 돈</button>
+      </div></div>`; }).join('')}
+    <button onclick="closeModal()" style="width:100%; padding:11px; border:1px solid var(--border-tertiary); background:var(--bg-secondary); color:var(--text-primary); border-radius:10px; font-family:inherit;">닫기</button>
+  </div></div>`;
+  modal.classList.add('show');
+}
+function answerFixed(id, yes) {
+  const hit = fixedSuspects().find(x => String(x.e.id) === String(id));
+  if (hit) { if (yes) { setFixedRow(hit.e, hit.f); markFixedPaid(); } else hit.e.notFixed = hit.f.id; saveData(); showToast(yes ? '생활비에서 뺐어요' : '그대로 둘게요'); }
+  if (fixedSuspects().length) openFixedSuspects(); else closeModal();
+  renderMoney();
+}
+// 지출 수정 화면에서 직접 고르기
+function pickFixedFor(id) {
+  const e = budget.expenses.find(x => String(x.id) === String(id));
+  if (!e) return;
+  if (cancelledSoFar(e) || e.linkedLotId || e.linkedAssetName) { showToast('취소나 자산과 이어진 결제는 바꿀 수 없어요'); return; }
+  const list = (budget.fixed || []).filter(f => !f.autoBuy && f.cat !== '투자');
+  if (!list.length) { showToast('등록된 고정비가 없어요'); return; }
+  modal.innerHTML = `<div class="modal"><div class="modal-handle"></div><div style="padding:18px 16px 20px;">
+    <h3 style="margin:0 0 10px; font-size:16px;">어느 고정비인가요?</h3>
+    ${list.map(f => `<button onclick="chooseFixed('${String(id).replace(/[^0-9a-zA-Z_.-]/g, '')}', '${String(f.id).replace(/[^0-9a-zA-Z_.-]/g, '')}')" style="width:100%; margin-bottom:7px; padding:12px; text-align:left; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); color:var(--text-primary); border-radius:10px; font-size:13px; font-family:inherit;">${escapeHTML(f.name)} · ${Number(f.amt).toLocaleString()}원</button>`).join('')}
+    <button onclick="closeModal()" style="width:100%; padding:11px; border:1px solid var(--border-tertiary); background:var(--bg-secondary); color:var(--text-primary); border-radius:10px; font-family:inherit;">닫기</button>
+  </div></div>`;
+  modal.classList.add('show');
+}
+function chooseFixed(id, fid) {
+  const e = budget.expenses.find(x => String(x.id) === String(id)), f = (budget.fixed || []).find(x => String(x.id) === String(fid));
+  if (!e || !f) return;
+  setFixedRow(e, f); markFixedPaid(); saveData(); closeModal(); showToast('생활비에서 뺐어요. 다음 달부터 저절로 알아봐요'); renderMoney();
+}
+function openFixedRow(id) {
+  const e = budget.expenses.find(x => String(x.id) === String(id));
+  if (!e) return;
+  modal.innerHTML = `<div class="modal"><div class="modal-handle"></div><div style="padding:18px 16px 20px;">
+    <h3 style="margin:0 0 6px; font-size:16px;">${tfIcon(e)} 고정비 ${e.from === '계좌이체' ? '계좌이체' : '카드 결제'}</h3>
+    <div style="font-size:14px; font-weight:700;">${escapeHTML(e.to || '')} · ${Number(e.amt).toLocaleString()}원</div>
+    <div style="font-size:12px; color:var(--text-tertiary); line-height:1.7; margin:4px 0 14px;">${escapeHTML(e.dateKey)} ${escapeHTML(e.memo || '')}<br>고정비에 이미 들어 있어서 생활비에는 더하지 않았어요.</div>
+    <button onclick="setFixedBy('${String(e.id).replace(/[^0-9a-zA-Z_.-]/g, '')}')" style="width:100%; margin-bottom:8px; padding:12px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); color:var(--text-primary); border-radius:10px; font-family:inherit;">${e.from === '계좌이체' ? '💳 카드 결제로 바꾸기' : '🔁 계좌이체로 바꾸기'}</button>
+    <button onclick="undoFixedRow('${String(e.id).replace(/[^0-9a-zA-Z_.-]/g, '')}')" style="width:100%; margin-bottom:8px; padding:12px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); color:var(--text-primary); border-radius:10px; font-family:inherit;">고정비가 아니에요 — 생활비로 옮기기</button>
+    <button onclick="deleteExpense(${e.id})" style="width:100%; margin-bottom:8px; padding:12px; border:none; background:var(--bg-danger); color:var(--text-danger); border-radius:10px; font-family:inherit;">삭제</button>
+    <button onclick="closeModal()" style="width:100%; padding:11px; border:1px solid var(--border-tertiary); background:var(--bg-secondary); color:var(--text-primary); border-radius:10px; font-family:inherit;">닫기</button>
+  </div></div>`;
+  modal.classList.add('show');
+}
+function undoFixedRow(id) {
+  const e = budget.expenses.find(x => String(x.id) === String(id));
+  if (!e || e.fixedOf == null) return;
+  const f = (budget.fixed || []).find(x => String(x.id) === String(e.fixedOf));
+  if (f && String(f.paidBy) === String(e.id)) { f.paid = false; delete f.paidBy; }
+  e.type = 'expense'; e.cat = e.wasCat || '기타'; e.notFixed = e.fixedOf;
+  delete e.fixedOf; delete e.wasCat; delete e.from; delete e.to;
+  saveData(); closeModal(); showToast('생활비로 옮겼어요'); renderMoney();
+}
 function cancelledSoFar(orig) { return cancelledOf(budget.expenses, orig.id); }
 function cancelRemaining(orig) { return (Number(orig.amt) || 0) - cancelledSoFar(orig); }
 function cancelCandidates(c, loose) { return cancelCands(budget.expenses, { ...c, dateKey: c.dateKey || todayKey() }, loose); }
@@ -22406,7 +22532,7 @@ function addParsedExpense(item) {
   if (item.isCancel) return ledgerAddCancel(item);
   if (isDuplicateExpense(item)) return false;
   if (!budget.expenses) budget.expenses = [];
-  budget.expenses.push({
+  const row = {
     id: Date.now() + Math.random(),
     dateKey: item.dateKey || todayKey(),
     amt: Number(item.amount),
@@ -22415,7 +22541,10 @@ function addParsedExpense(item) {
     type: item.isIncome ? 'income' : 'expense',
     fromSms: true,          // 문자로 들어온 건임을 표시 (나중에 구분·정리용)
     src: item.src === 'shot' ? 'shot' : 'sms',
-  });
+  };
+  const f = item.isIncome ? null : fixedMatch(budget.fixed, budget.expenses, asPay(row));
+  if (f) setFixedRow(row, f);
+  budget.expenses.push(row);
   return true;
 }
 

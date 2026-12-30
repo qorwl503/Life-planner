@@ -47,7 +47,7 @@ function server(expenses, pendingCancels) {
   const db = { budget: { expenses: structuredClone(expenses), ...(pendingCancels ? { pendingCancels } : {}) }, dataVersion: 0 };
   let ver = 0;
   const deps = { ...C, readPay, readTrade, readCash, json: (x) => x, str: (x, n) => String(x == null ? '' : x).slice(0, n), payUid: async () => 'u', allowedUids: () => ['u'], rateOk: () => true, userIdToken: async () => 't', assertEnabled: async () => ({}),
-    recordTrade: null, recordCash: null, pickCat: async () => '기타', findSamePay: () => null, EXP_CATS: [], fpath: (...p) => p.join('.'), toFs: (v) => (v && v.tool ? { mapValue: { fields: v } } : v), docName: () => 'doc', byName: () => '', sha256hex: async () => 'h',
+    recordTrade: null, recordCash: null, pickCat: async () => '기타', findSamePay: () => null, fixedMatch: () => null, EXP_CATS: [], fpath: (...p) => p.join('.'), toFs: (v) => (v && v.tool ? { mapValue: { fields: v } } : v), docName: () => 'doc', byName: () => '', sha256hex: async () => 'h',
     fsGet: async () => { const r = { data: structuredClone(db), updateTime: ver }; await new Promise((ok) => setTimeout(ok, 5)); return r; }, fsGetPath: async () => null, approvalReason: async () => '',
     fsCommit: async (e, t, w) => { if (w[0].currentDocument.updateTime !== ver) return { conflict: true }; ver++; assert.deepEqual(w[0].updateTransforms.map((x) => x.fieldPath), ['budget.expenses'], '규칙이 허용한 칸만 쓴다'); db.budget.expenses.push(...w[0].updateTransforms[0].appendMissingElements.values); return { ok: true }; } };
   const run = new Function(...Object.keys(deps), fnOf(src, 'writeChange') + fnOf(src, 'recordCancel') + fnOf(src, 'handlePay') + 'return handlePay')(...Object.values(deps));
