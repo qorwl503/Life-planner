@@ -128,8 +128,7 @@ public class AppTest {
         InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
             try {
                 for (int[] z : new int[][] { { 300, 220 }, { 600, 320 }, { 150, 150 } }) {
-                    InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
-        View v = Widgets.todo(c, d, true, z[0]).apply(c, new AppWidgetHostView(c));
+                    View v = Widgets.todo(c, d, true, z[0]).apply(c, new AppWidgetHostView(c));
                     assertTrue(((TextView) v.findViewById(R.id.title)).getText().toString().endsWith("1/6"));
                     save(paint(v, z[0], z[1]), "todo-" + z[0]);
                     save(paint(Widgets.money(c, d, z[0]).apply(c, new FrameLayout(c)), z[0], 110), "money-" + z[0]);
@@ -140,8 +139,8 @@ public class AppTest {
             } catch (Exception e) { throw new AssertionError(e); }
         });
         InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
-        View v = Widgets.todo(c, d, false, 300).apply(c, new AppWidgetHostView(c));
-        assertEquals("어제 것을 오늘 것처럼 보이지 않는다", "새로 받는 중이에요", ((TextView) v.findViewById(R.id.empty)).getText().toString());
+            View v = Widgets.todo(c, d, false, 300).apply(c, new AppWidgetHostView(c));
+            assertEquals("어제 것을 오늘 것처럼 보이지 않는다", "새로 받는 중이에요", ((TextView) v.findViewById(R.id.empty)).getText().toString());
         });
         Widgets.mark(c, "t2", true);
         assertTrue(Store.data(c).getJSONArray("todos").getJSONObject(2).getBoolean("done"));
@@ -149,6 +148,7 @@ public class AppTest {
         assertEquals("1.23억", Widgets.won(123450000));
         assertEquals("-3,000원", Widgets.won(-3000));
     }
+
     private Bitmap paint(View v, int w, int h) {
         float s = c.getResources().getDisplayMetrics().density;
         int W = Math.round(w * s), H = Math.round(h * s);
