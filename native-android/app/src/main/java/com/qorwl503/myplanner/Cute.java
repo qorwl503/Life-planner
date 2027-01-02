@@ -24,13 +24,14 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 /**
- * 아이폰에서 쓰던 위젯 그림(index.html 의 buildCalendar·buildToday)을 그대로 옮긴 것.
+ * 아이폰에서 쓰던 위젯 그림(index.html 의 buildCalendar·buildToday)을 옮긴 것.
  * 위젯 글상자에는 앱의 글씨체를 쓸 수 없어서 한 장으로 그리고, 누르는 곳(taps)만 위에 얹는다.
  */
 final class Cute {
     static final int ALL = 0, MONTH = 1, TODAY = 2, MONEY = 3;
-    private static final int BG = 0xFF15171F, FG = 0xFFF8F5F0, SUB = 0xFFA3A5B0, LINE = 0x528E90A0, TRACK = 0x598E90A0, GREEN = 0xFF2FBF83, RED = 0xFFFF6A5C,
-        BLUE = 0xFF559DF5, PURPLE = 0xFF8A66E8, PINK = 0xFFEE5A98, LILAC = 0xFFB79CFF, WHITE = 0xFFFFFFFF;
+    private static final int WHITE = 0xFFFFFFFF;
+    /** 밝은 화면은 미색, 어두운 화면은 먹색. 바탕(BG)은 배경 사진이 살짝 비친다 */
+    private final int BG, FG, SUB, LINE, TRACK, GREEN, RED, BLUE, PURPLE, PINK, LILAC;
     private static final int[] HUE = { 0xFF2FBF83, 0xFF559DF5, 0xFF8A66E8, 0xFFF0A03C, 0xFFEE5A98 };
     private static final Map<String, String> HOL = Map.of("새해첫날", "신정", "부처님오신날", "석탄일", "크리스마스", "성탄절", "설날 연휴", "설 연휴", "국회의원선거일", "총선", "대통령 선거", "대선", "지방선거일", "지방선거", "크리스마스 이브", "이브", "국민주권의 날", "국민주권");
 
@@ -47,12 +48,16 @@ final class Cute {
     private final LocalDate now;
 
     /** w·h 는 dp, off 는 몇 달 뒤 달력인지 */
-    Cute(Context c, JSONObject d, boolean fresh, int kind, int w, int h, LocalDate now, int off) {
+    Cute(Context c, JSONObject d, boolean fresh, int kind, int w, int h, LocalDate now, int off, boolean dark) {
+        BG = dark ? 0xDB2B2A2F : 0xE0FAF4E6; FG = dark ? 0xFFF8F5F0 : 0xFF2F2A25; SUB = dark ? 0xFFB9B7BD : 0xFF6B645A;
+        LINE = dark ? 0x52A5A3AB : 0x4D8A7F6E; TRACK = dark ? 0x59A5A3AB : 0x3D8A7F6E;
+        GREEN = dark ? 0xFF2FBF83 : 0xFF16875A; RED = dark ? 0xFFFF6A5C : 0xFFCF3F33; BLUE = dark ? 0xFF6AAAF8 : 0xFF2767BD;
+        PURPLE = dark ? 0xFF8A66E8 : 0xFF7751D9; PINK = dark ? 0xFFEE5A98 : 0xFFCF3877; LILAC = dark ? 0xFFB79CFF : 0xFF7751D9;
         this.d = d; this.fresh = fresh; this.now = now;
         linked = Store.linked(c);
         hide = Store.prefs(c).getBoolean("hideMoney", false);
         font(c);
-        float s = Math.min(c.getResources().getDisplayMetrics().density, 1500f / Math.max(w, h));   // 위젯에 넣을 수 있는 그림 크기 한도
+        float s = Math.min(c.getResources().getDisplayMetrics().density, (float) Math.sqrt(1700000f / (w * h)));   // 밝은 것·어두운 것 두 장이 위젯 그림 한도 안에 들게
         image = Bitmap.createBitmap(Math.round(w * s), Math.round(h * s), Bitmap.Config.ARGB_8888);
         g = new Canvas(image);
         g.scale(s, s);
@@ -269,7 +274,7 @@ final class Cute {
         if (done) {
             fill.setColor(GREEN); g.drawCircle(x + 7.5f, cy, 7, fill);
             pen.setColor(WHITE); pen.setStrokeWidth(1.9f); lines(x + 4.2f, cy + .4f, x + 6.6f, cy + 2.8f, x + 10.8f, cy - 2.4f);
-        } else { pen.setColor(0xCC8E8E93); pen.setStrokeWidth(1.7f); g.drawCircle(x + 7.5f, cy, 6.3f, pen); }
+        } else { pen.setColor(SUB); pen.setStrokeWidth(1.7f); g.drawCircle(x + 7.5f, cy, 6.3f, pen); }
         String s = (t.optString("at").isEmpty() ? "" : t.optString("at") + " ") + t.optString("t");
         float mw = more > 0 ? width("+" + more, 11) + 5 : 0;
         text(s, 13, done ? SUB : FG, x + 21, cy, w - 22 - mw);

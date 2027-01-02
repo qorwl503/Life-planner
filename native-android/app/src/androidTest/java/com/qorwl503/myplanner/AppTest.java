@@ -4,8 +4,10 @@ import static org.junit.Assert.*;
 
 import android.appwidget.AppWidgetHostView;
 import android.content.Context;
+import android.content.res.Configuration;
 import android.content.Intent;
 import android.graphics.Bitmap;
+import android.graphics.Color;
 import android.os.ParcelFileDescriptor;
 import android.view.View;
 import android.view.ViewGroup;
@@ -141,9 +143,13 @@ public class AppTest {
         InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
             try {
                 for (int[] z : all) {
-                    View v = Widgets.view(c, d, z[0], z[1], z[2]).apply(c, new AppWidgetHostView(c));
-                    Bitmap b = paint(v, z[1], z[2]);
-                    save(b, "w" + z[0] + "-" + z[1] + "x" + z[2]);
+                    View v = show(d, z, false);
+                    Bitmap day = paint(v, z[1], z[2]), dark = paint(show(d, z, true), z[1], z[2]);
+                    save(day, "w" + z[0] + "-" + z[1] + "x" + z[2]);
+                    save(dark, "w" + z[0] + "-" + z[1] + "x" + z[2] + "-dark");
+                    int p = day.getPixel(day.getWidth() / 2, 8), n = dark.getPixel(day.getWidth() / 2, 8);
+                    assertTrue("밝은 모드는 밝고 어두운 모드는 어두워야 한다", Color.luminance(p) > .8f && Color.luminance(n) < .05f);
+                    assertTrue("바탕이 살짝 비쳐야 한다", Color.alpha(p) > 200 && Color.alpha(p) < 250 && Color.alpha(n) > 200 && Color.alpha(n) < 250);
                     ViewGroup taps = v.findViewById(R.id.taps);
                     if (z[0] != Cute.MONEY) assertTrue("누를 곳이 있어야 한다", taps.getChildCount() >= 2);
                     for (int i = 0; i < taps.getChildCount(); i++) {
@@ -176,6 +182,13 @@ public class AppTest {
         assertEquals("1억 2,345만", Cute.man(123450000));
         assertEquals("3,000", Cute.man(-3000));
         assertEquals("모임", Cute.bare("🎉 18:30 모임"));
+    }
+
+    private View show(JSONObject d, int[] z, boolean dark) {
+        Configuration k = new Configuration(c.getResources().getConfiguration());
+        k.uiMode = k.uiMode & ~Configuration.UI_MODE_NIGHT_MASK | (dark ? Configuration.UI_MODE_NIGHT_YES : Configuration.UI_MODE_NIGHT_NO);
+        Context t = c.createConfigurationContext(k);
+        return Widgets.view(c, d, z[0], z[1], z[2]).apply(t, new AppWidgetHostView(t));
     }
 
     private Bitmap paint(View v, int w, int h) {

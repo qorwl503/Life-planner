@@ -6,6 +6,7 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.res.Configuration;
+import android.graphics.drawable.Icon;
 import android.net.Uri;
 import android.os.Bundle;
 import android.widget.RemoteViews;
@@ -74,9 +75,9 @@ final class Widgets {
         w = Math.max(110, w); h = Math.max(50, h);
         // 자정이 지났는데 아직 못 받았으면 어제 할 일을 오늘 것처럼 보이지 않는다
         boolean fresh = LocalDate.now().toString().equals(d.optString("date"));
-        Cute q = new Cute(c, d, fresh, look, w, h, LocalDate.now(), offset(c));
+        Cute q = new Cute(c, d, fresh, look, w, h, LocalDate.now(), offset(c), false), night = new Cute(c, d, fresh, look, w, h, LocalDate.now(), offset(c), true);
         RemoteViews v = new RemoteViews(c.getPackageName(), R.layout.widget);
-        v.setImageViewBitmap(R.id.picture, q.image);
+        v.setIcon(R.id.picture, "setImageIcon", Icon.createWithBitmap(q.image), Icon.createWithBitmap(night.image));   // 폰의 밝은·어두운 모드를 따라 저절로 바뀐다
         v.setContentDescription(R.id.picture, q.words);
         v.setOnClickPendingIntent(android.R.id.background, PendingIntent.getActivity(c, 1, new Intent(c, HomeActivity.class), PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
         v.removeAllViews(R.id.taps);
