@@ -8,8 +8,7 @@ import android.content.Intent;
 import android.graphics.Bitmap;
 import android.os.ParcelFileDescriptor;
 import android.view.View;
-import android.widget.FrameLayout;
-import android.widget.TextView;
+import android.view.ViewGroup;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import java.io.File;
@@ -119,11 +118,16 @@ public class AppTest {
         JSONArray todos = new JSONArray(), month = new JSONArray();
         String[] names = { "아침 스트레칭", "한빛상사 전화하기", "장보기", "책 30쪽 읽기", "빨래 널기", "가계부 확인" };
         for (int i = 0; i < names.length; i++) todos.put(Store.obj("id", "t" + i, "t", names[i], "at", i == 1 ? "14:00" : "", "done", i == 0));
-        for (int d = 2; d <= 28; d += 5) month.put(Store.obj("d", d, "wo", d < 15, "n", d == 12 ? 7 : 2, "t", new JSONArray().put("🏃 아침 운동").put("18:30 모임 약속이 있는 날")));
-        return Store.obj("date", now.toString(), "todos", todos, "next", "14:00 한빛상사 전화하기", "mon", now.toString().substring(0, 7), "month", month,
-            "ddays", new JSONArray().put(Store.obj("t", "지어낸 여행", "e", "✈️", "n", 12)),
-            "living", Store.obj("left", 412300, "perDay", 29400, "daysLeft", 14), "workout", Store.obj("wDid", 2, "wTarget", 4, "mDone", 3), "asset", Store.obj("net", 123450000, "diff", 1200000),
-            "hol", Store.obj(now.withDayOfMonth(1).toString(), Store.obj("n", "쉬는 날", "h", 1)));
+        month.put(Store.obj("d", 1, "n", 2, "t", new JSONArray().put("📌 지어낸 일정").put("18:30 모임"))).put(Store.obj("d", 9, "n", 1, "wo", true, "t", new JSONArray().put("🧺 지어낸모임 약속")))
+            .put(Store.obj("d", 14, "n", 5, "t", new JSONArray().put("🎂 생일").put("회의").put("저녁 약속"), "dd", "🎂"));
+        for (int i = 24; i <= 28; i++) month.put(Store.obj("d", i, "n", 1, "t", new JSONArray().put("🏖️ 휴가")));
+        String mon = now.toString().substring(0, 7);
+        return Store.obj("date", now.toString(), "todos", todos, "mon", mon, "month", month, "months", Store.obj(now.plusMonths(1).toString().substring(0, 7), new JSONArray().put(Store.obj("d", 3, "n", 1, "t", new JSONArray().put("다음달 일정")))),
+            "ddays", new JSONArray().put(Store.obj("t", "지어낸 생일", "e", "🎂", "n", 12)), "upcoming", new JSONArray().put(Store.obj("d", "7", "w", "목", "at", "18:30", "t", "18:30 지어낸 모임", "n", 3)),
+            "spend", Store.obj("total", 2310000, "cats", new JSONArray().put(new JSONArray().put("식비").put("🍚").put(700000))),
+            "living", Store.obj("left", -230000, "total", 1000000, "spent", 1230000, "perDay", 0, "daysLeft", 14), "workout", Store.obj("wDid", 2, "wTarget", 4, "mDone", 3, "done", true),
+            "asset", Store.obj("net", 123450000, "debt", 0, "diff", 210000, "mix", new JSONArray().put(new JSONArray().put("현금").put(50000000)).put(new JSONArray().put("해외ETF").put(33000000)).put(new JSONArray().put("금").put(15000000)).put(new JSONArray().put("청약").put(13000000)).put(new JSONArray().put("펀드").put(12450000))),
+            "hol", Store.obj(now.withDayOfMonth(1).toString(), Store.obj("n", "새해첫날", "h", 1)));
     }
 
     /** 커버 화면과 펼친 화면 크기로 위젯을 그려 본다 (그림은 시험이 끝난 뒤 눈으로 확인한다) */
@@ -132,39 +136,46 @@ public class AppTest {
         JSONObject d = sample();
         Store.put(c, "link", Store.obj("uid", UID, "widget", KEY, "pay", TOKEN, "workout", TOKEN));
         Store.put(c, "data", d);
+        int[][] all = { { Cute.ALL, 340, 540 }, { Cute.ALL, 320, 430 }, { Cute.ALL, 380, 700 }, { Cute.ALL, 660, 430 }, { Cute.ALL, 250, 360 }, { Cute.MONTH, 340, 350 }, { Cute.MONTH, 660, 400 }, { Cute.MONTH, 200, 180 },
+            { Cute.TODAY, 340, 160 }, { Cute.TODAY, 340, 330 }, { Cute.TODAY, 150, 150 }, { Cute.MONEY, 340, 90 }, { Cute.MONEY, 160, 150 } };
         InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
             try {
-                for (int[] z : new int[][] { { 300, 220 }, { 600, 320 }, { 150, 150 } }) {
-                    View v = Widgets.todo(c, d, true, z[0]).apply(c, new AppWidgetHostView(c));
-                    assertTrue(((TextView) v.findViewById(R.id.title)).getText().toString().endsWith("1/6"));
-                    save(paint(v, z[0], z[1]), "todo-" + z[0]);
-                    save(paint(Widgets.money(c, d, z[0]).apply(c, new FrameLayout(c)), z[0], 110), "money-" + z[0]);
+                for (int[] z : all) {
+                    View v = Widgets.view(c, d, z[0], z[1], z[2]).apply(c, new AppWidgetHostView(c));
+                    Bitmap b = paint(v, z[1], z[2]);
+                    save(b, "w" + z[0] + "-" + z[1] + "x" + z[2]);
+                    ViewGroup taps = v.findViewById(R.id.taps);
+                    if (z[0] != Cute.MONEY) assertTrue("누를 곳이 있어야 한다", taps.getChildCount() >= 2);
+                    for (int i = 0; i < taps.getChildCount(); i++) {
+                        View hit = taps.getChildAt(i).findViewById(R.id.hit);
+                        assertTrue("누를 자리가 너무 작다: " + hit.getContentDescription(), hit.getWidth() > 30 && hit.getHeight() > 30 && hit.hasOnClickListeners());
+                    }
                 }
-                save(Widgets.month(c, d, LocalDate.now(), 320, 320, false), "calendar-320");
-                save(Widgets.month(c, d, LocalDate.now(), 640, 520, false), "calendar-640");
-                save(Widgets.month(c, d, LocalDate.now(), 180, 180, false), "calendar-180");
-                for (int[] z : new int[][] { { 320, 430 }, { 300, 330 }, { 380, 620 }, { 640, 430 } }) {
-                    View v = Widgets.all(c, d, true, z[0], z[1]).apply(c, new AppWidgetHostView(c));
-                    assertTrue(((TextView) v.findViewById(R.id.title)).getText().toString().endsWith("1/6"));
-                    assertTrue(((TextView) v.findViewById(R.id.h_todo)).getText().toString().endsWith("남은 5개"));
-                    assertEquals("총자산", ((TextView) v.findViewById(R.id.l2)).getText().toString());
-                    assertEquals(View.VISIBLE, v.findViewById(R.id.asset).getVisibility());
-                    save(paint(v, z[0], z[1]), "all-" + z[0] + "x" + z[1]);
-                }
+                View v = Widgets.view(c, d, Cute.ALL, 340, 540).apply(c, new AppWidgetHostView(c));
+                String words = v.findViewById(R.id.picture).getContentDescription().toString();
+                assertTrue(words, words.contains("오늘 할 일 1/6") && words.contains("23만 원 초과") && words.contains("총자산 1.23억 원"));
+                Store.prefs(c).edit().putBoolean("hideMoney", true).commit();
+                v = Widgets.view(c, d, Cute.ALL, 340, 540).apply(c, new AppWidgetHostView(c));
+                words = v.findViewById(R.id.picture).getContentDescription().toString();
+                assertFalse("가리면 금액이 없어야 한다", words.contains("만") || words.contains("억"));
+                save(paint(v, 340, 540), "hidden");
+                Store.prefs(c).edit().putBoolean("hideMoney", false).commit();
+                Widgets.step(c, 1);
+                assertEquals(1, Widgets.offset(c));
+                save(paint(Widgets.view(c, d, Cute.MONTH, 340, 350).apply(c, new AppWidgetHostView(c)), 340, 350), "next-month");
+                Widgets.step(c, -1);
+                JSONObject old = new JSONObject(d.toString()).put("date", "2020-01-01");
+                words = Widgets.view(c, old, Cute.TODAY, 340, 160).apply(c, new AppWidgetHostView(c)).findViewById(R.id.picture).getContentDescription().toString();
+                assertFalse("어제 것을 오늘 것처럼 보이지 않는다", words.contains("1/6"));
             } catch (Exception e) { throw new AssertionError(e); }
-        });
-        InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
-            View v = Widgets.todo(c, d, false, 300).apply(c, new AppWidgetHostView(c));
-            assertEquals("어제 것을 오늘 것처럼 보이지 않는다", "새로 받는 중이에요", ((TextView) v.findViewById(R.id.empty)).getText().toString());
         });
         Widgets.mark(c, "t2", true);
         assertTrue(Store.data(c).getJSONArray("todos").getJSONObject(2).getBoolean("done"));
         assertFalse("가짜 열쇠로는 체크되지 않는다", Widgets.send(c, Store.obj("op", "done", "id", "t2")));
-        assertEquals("아침 운동", Widgets.bare("🏃 아침 운동"));
-        assertEquals("모임", Widgets.bare("18:30 모임"));
-        assertEquals("🎂", Widgets.bare("🎂"));
-        assertEquals("1.23억", Widgets.won(123450000));
-        assertEquals("-3,000원", Widgets.won(-3000));
+        assertEquals("1.23억", Cute.manShort(123450000));
+        assertEquals("1억 2,345만", Cute.man(123450000));
+        assertEquals("3,000", Cute.man(-3000));
+        assertEquals("모임", Cute.bare("🎉 18:30 모임"));
     }
 
     private Bitmap paint(View v, int w, int h) {

@@ -4,10 +4,12 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 
-/** 할 일 위젯의 줄을 눌렀을 때: 화면을 먼저 바꾸고 서버에 알린다. 실패하면 되돌린다. */
+/** 위젯의 ◀ ▶ 는 달을 넘긴다. 할 일을 누르면 화면을 먼저 바꾸고 서버에 알린다. 실패하면 되돌린다. */
 public class WidgetTap extends BroadcastReceiver {
     @Override
     public void onReceive(Context c, Intent i) {
+        int step = i.getIntExtra("step", 0);
+        if (step != 0) { Widgets.step(c, step); return; }
         String id = i.getStringExtra("id");
         boolean done = i.getBooleanExtra("done", false);
         if (id == null) return;
