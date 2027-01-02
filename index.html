@@ -164,7 +164,7 @@ const firebaseConfig = {
     position: relative;
   }
 
-  /* 📖 펼친 폴드·태블릿 — 화면을 꽉 채우고, 탭은 왼쪽에, 카드는 두 줄로 */
+  /* 📖 펼친 폴드·태블릿 — 화면을 꽉 채우고, 탭은 왼쪽에 */
   @media (min-width: 600px) and (pointer: coarse) {
     body { max-width: none; padding-left: 76px; }
     .tab-bar {
@@ -175,12 +175,24 @@ const firebaseConfig = {
     }
     .tab-bar .tab-btn { flex: 0 0 64px; }
     .screen { padding-bottom: calc(16px + env(safe-area-inset-bottom, 0)); }
-    .wide2 { columns: 2; column-gap: 18px; }
-    .wide2 > * { break-inside: avoid; }
     #price-alert-banner { left: 76px !important; bottom: calc(16px + env(safe-area-inset-bottom, 0)) !important; }
     .install-hint { left: 88px; bottom: calc(16px + env(safe-area-inset-bottom, 0)); }
     .modal-overlay { align-items: center; }
     .modal { max-width: 560px; border-radius: 20px; max-height: 88vh; max-height: 88dvh; }
+  }
+
+  /* 📖 가로로 펼친 화면 — 내용을 같은 크기의 두 칸에 나눠 담는다. 어느 칸에 갈지는 paneMark 가 정한다 */
+  @media (min-width: 740px) and (pointer: coarse) {
+    .panes { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; margin-bottom: 14px; }
+    .panes > div { padding: 14px; border-radius: 18px; border: 0.5px solid var(--border-tertiary); background: color-mix(in srgb, var(--bg-primary) 45%, transparent); }
+    .panes > div > :first-child { margin-top: 0 !important; }
+    .panes > div > :last-child { margin-bottom: 0 !important; }
+    .panes .cal-weekdays, .panes .cal-grid { grid-template-columns: repeat(7, minmax(0, 1fr)); }
+  }
+  /* 칸이 좁으면 도넛 아래로 글자를 내린다 (옆에 두면 금액이 두 줄로 꺾인다) */
+  @media (min-width: 740px) and (max-width: 920px) and (pointer: coarse) {
+    .panes .donut-row { flex-direction: column; align-items: stretch !important; }
+    .panes .donut-row > :first-child { align-self: center; }
   }
 
   .status-bar {
@@ -3359,6 +3371,7 @@ let currentFilter = 'all';
 let assetTab = 'holdings';
 
 const screen = document.getElementById('screen');
+const paneMark = (side) => `<i hidden data-pane="${side}"></i>`;   // 가로로 펼친 화면에서 여기부터 어느 칸인지 (spreadPanes)
 const header = document.getElementById('header');
 const modal = document.getElementById('modal');
 const toast = document.getElementById('toast');
@@ -4316,8 +4329,9 @@ function renderCalendar() {
   const isWeekView = window.calendarMode === 'week';
 
   // 🎂 D-day + 📈 월간 리포트 - 캘린더 위 (D-day 먼저)
-  let html = renderTodayBoard() + renderOverloadCard() + renderDdayCard() + renderMonthlyReportCard();
+  let html = paneMark('left') + renderTodayBoard() + renderOverloadCard() + renderDdayCard() + renderMonthlyReportCard();
 
+  html += paneMark('right');
   // 월 이동 컨트롤 (캘린더 위에 통합)
   html += `
     <div style="display:flex; justify-content:space-between; align-items:center; margin: 18px 0 12px;">
@@ -5604,6 +5618,7 @@ function renderTodo() {
   const soonDueTodos = todoGroupItems('soon');
   const flaggedTodos = todos.filter(t => !t.done && t.flag);
 
+  html += paneMark('left');
   html += `
     <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin: 4px 0 8px;">
       <span class="sec-title" style="margin:0;">📋 할일</span>
@@ -5674,6 +5689,7 @@ function renderTodo() {
   html += renderTodoToolbar();
   html += renderTodoStatsCard();
 
+  html += paneMark('right');
   // 검색어가 있으면 주간 뷰 대신 '검색 결과'만 보여준다
   if ((window.todoSearch || '').trim()) {
     html += renderTodoSearchResults();
@@ -5687,7 +5703,7 @@ function renderTodo() {
 
   // 📋 보드 뷰 — 할 일 / 하는 중 / 완료
   if ((window._todoView || 'week') === 'board') {
-    html += renderTodoBoard();
+    html += paneMark('full') + renderTodoBoard();
     screen.innerHTML = html;
     return;
   }
@@ -5860,7 +5876,7 @@ function renderTodo() {
   }
 
   // 목록 아래에 붙인다 — 접어두면 할일만 깔끔하게 보인다
-  html += extras;
+  html += paneMark('left') + extras;
 
   screen.innerHTML = html;
   // 🔍 검색 입력 중이면 커서를 유지 (렌더될 때마다 포커스가 튀지 않게)
@@ -6434,6 +6450,7 @@ function renderGoal() {
   const btn = 'padding:7px 11px; border:0.5px solid var(--border-tertiary); background:var(--bg-secondary); border-radius:8px; font-size:12px; font-family:inherit; cursor:pointer; min-height:34px;';
   let html = '';
 
+  html += paneMark('left');
   // ① 비전 띠
   const finalG = Number(V.assetGoal) || 0;
   if (!V.statement && !finalG && !L.goals.length && !yrs.length) {
@@ -6476,6 +6493,7 @@ function renderGoal() {
   // ② 이번 달 목표 (월·반기·연간 — 기존 목표 카드 그대로)
   html += renderMonthlyGoals();
 
+  html += paneMark('right');
   // ③ 로드맵 + 고른 해
   if (yrs.length) {
     const yNow = yrs.find(y => y.year === thisYear) || yrs.find(y => y.year > thisYear) || yrs[yrs.length - 1];
@@ -9807,7 +9825,7 @@ function renderWorkout() {
   }
 
   // 월 네비게이션 헤더
-  let html = renderConditionCard() + renderLiftCard() + renderWorkoutPlanCard();
+  let html = paneMark('left') + renderConditionCard() + renderLiftCard() + renderWorkoutPlanCard();
   const woHeadStart = html.length;
   html += `
     <div style="display:flex; align-items:center; justify-content:space-between; padding:10px 14px; background:var(--bg-secondary); border-radius:var(--radius-md); margin-bottom:14px;">
@@ -9881,6 +9899,7 @@ function renderWorkout() {
   // '오늘 운동했어요?' 카드는 뺐다 (2026-12-16) — 아래 운동 캘린더에서 날짜를 누르면 완료로 표시된다
 
   // 월간 체크 그리드 — 가로 요일 / 세로 주차 (일반 달력 모양)
+  html += paneMark('right');
   html += `<div class="sec-title" style="margin-top:6px;">🗓️ 운동 캘린더</div>`;
   html += woHead;
   html += `<div class="workout-month">
@@ -13815,6 +13834,7 @@ function renderMoney() {
     || settings.defaultLivingGoal || 0;
 
   // 🔧 가계부 인사이트 카드 — 소비 페이스 + 새는 돈 (이번 달만)
+  html += paneMark('left');
   html += renderMoneyInsightCards({
     viewMonthExpenses,
     monthSpent: variableSpent,
@@ -13890,7 +13910,7 @@ function renderMoney() {
           <span style="font-size:11px;">전체 자산 흐름이 시각화돼요</span>
         </div>
       ` : `
-        <div style="display:flex; align-items:center; gap:14px;">
+        <div class="donut-row" style="display:flex; align-items:center; gap:14px;">
           <div style="flex-shrink:0; position:relative;">
             <svg width="140" height="140" viewBox="0 0 140 140">
               ${fixedPct > 0 ? `<path d="${fixedArc}" fill="#B87D3C" />` : ''}
@@ -14057,6 +14077,7 @@ function renderMoney() {
   // ★ AI 분석 카드
   html += foldBox('money-ai', '🤖 AI 가계부 코치', renderMoneyAI(variableSpent, projectedTotal));
 
+  html += paneMark('right');
   // 📥 내역 넣는 두 가지 길 — 지금까지 화면에서 닿을 수가 없었다
   html += `
     <input type="file" id="exp-list-capture" accept="image/jpeg,image/png,image/heic,image/webp" multiple style="display:none;" onchange="processExpenseListCapture(this)" />
@@ -14073,6 +14094,7 @@ function renderMoney() {
     ${(budget.pendingCancels || []).length ? `<button onclick="openPendingCancels()" style="width:100%; margin:-4px 0 12px; padding:10px; border:1px solid var(--text-warning); background:var(--bg-warning); color:var(--text-warning); border-radius:10px; font-size:12px; font-weight:700; font-family:inherit;">↩️ 취소 확인 대기 ${(budget.pendingCancels || []).length}건 — 원래 결제를 골라 주세요</button>` : ''}
 `;
 
+  html += paneMark('left');
   if (typeof window.fixedExpanded === 'undefined') window.fixedExpanded = false;
 
   html += `<div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:8px;">
@@ -14102,6 +14124,7 @@ function renderMoney() {
     납부 완료 <b style="color:var(--text-success);">${fixedPaid.toLocaleString()}원</b> · 남음 <b>${fixedRemaining.toLocaleString()}원</b>
   </div>`;
 
+  html += paneMark('right');
   // ===== 카테고리별 도넛 차트 (순수 소비 지출만 — 투자 카테고리 제외) =====
   // 🔧 금·주식·ETF·펀드·달러·예적금·청약·부동산은 '자산 이동'이지 소비가 아니므로
   //    소비 분석 도넛에서 빼낸다. (안 그러면 금 산 게 식비·카페와 섞여 비율이 왜곡됨)
@@ -25059,6 +25082,7 @@ function renderAsset() {
 
   // 시장 지수 카드 (라이브)
   html += `<div id="market-indices" style="margin-bottom:8px;"></div>`;
+  html += paneMark('left');
   // 🔔 환율·금 목표가 알림 (시장 지표라 자산과 별개로 설정)
   html += (() => {
     const ma = settings.marketAlerts || {};
@@ -25082,6 +25106,7 @@ function renderAsset() {
   html += renderAssetTrendCard();
   html += renderNetWorthCard();
 
+  html += paneMark('right');
   // 자산 비중 도넛 차트
   if (total > 0) {
     const size = 180;
@@ -25112,7 +25137,7 @@ function renderAsset() {
     });
 
     html += `
-      <div style="display:flex; align-items:center; gap:16px; margin: 14px 0 8px;">
+      <div class="donut-row" style="display:flex; align-items:center; gap:16px; margin: 14px 0 8px;">
         <div style="position:relative; width:${size}px; height:${size}px; flex-shrink:0;">
           <svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">
             ${segments}
@@ -25154,6 +25179,7 @@ function renderAsset() {
   // 🎯 재무 목표는 '목표' 탭으로 옮겼다 (2026-12-11). 여기에는 바로가기 한 줄만
   if ((settings.financialGoals || []).length) html += `<button onclick="openLifePlan('goals')" style="width:100%; display:flex; align-items:center; gap:8px; padding:11px 14px; margin-bottom:12px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); border-radius:12px; font-family:inherit; font-size:12.5px; cursor:pointer; text-align:left; min-height:44px;"><span style="flex:1;">🎯 재무 목표 ${(settings.financialGoals || []).length}개 · 목표 탭에서 보기</span><i class="ti ti-chevron-right" style="color:var(--text-tertiary);"></i></button>`;
 
+  html += paneMark('full');
   // 탭
   const tabs = [
     { id:'holdings', label:'보유' },
@@ -25251,7 +25277,7 @@ function renderAsset() {
         }, 0);
         const groupPct = total > 0 ? (groupTotal / total * 100) : 0;
         // 그룹 헤더
-        html += `
+        html += paneMark('auto') + `
           <div style="display:flex; align-items:center; justify-content:space-between; margin:14px 2px 6px;">
             <div style="font-size:12px; font-weight:700; color:var(--text-secondary);">
               ${GROUP_ICON[gKey] || '📦'} ${gKey} <span style="font-size:11px; color:var(--text-tertiary); font-weight:500;">${groupItems.length}개</span>
@@ -25375,7 +25401,7 @@ function renderAsset() {
       }); // groupKeys.forEach
     }
   } else if (assetTab === 'ipo') {
-    html += renderIpoTab(); // 📋 공모주
+    html += paneMark('left') + renderIpoTab(); // 📋 공모주
   } else if (assetTab === 'plan') {
     html += renderAssetPlan(total, byType);
   } else if (assetTab === 'analysis') {
@@ -28838,7 +28864,7 @@ function renderIpoTab() {
   }
 
   // ── 전체 목록 ──
-  h += `<div style="font-size:12px; font-weight:700; margin:16px 0 8px;">📋 등록한 공모주 ${list.length > 0 ? `(${list.length})` : ''}</div>`;
+  h += paneMark('right') + `<div style="font-size:12px; font-weight:700; margin:16px 0 8px;">📋 등록한 공모주 ${list.length > 0 ? `(${list.length})` : ''}</div>`;
   if (list.length === 0) {
     h += `<div style="padding:22px 14px; text-align:center; color:var(--text-tertiary); font-size:12px; line-height:1.7; background:var(--bg-secondary); border-radius:12px;">
       아직 등록한 공모주가 없어요.<br>
@@ -31153,7 +31179,7 @@ function openStandaloneCalculator() {
 function renderAssetYoutube() {
   const channels = userChannels.asset;
 
-  let html = `
+  let html = paneMark('left') + `
     <div style="display:flex; gap:6px; margin-bottom:12px;">
       <input type="text" id="yt-search" placeholder="유튜브에서 검색" value="${escapeAttr(currentAssetYtQuery)}" style="flex:1; padding:11px 12px; border:0.5px solid var(--border-tertiary); border-radius:var(--radius-md); font-size:13px; background:var(--bg-primary); color:var(--text-primary); font-family:inherit; -webkit-appearance:none;" onkeypress="if(event.key==='Enter') ytSearchFromInput()" />
       <button onclick="ytSearchFromInput()" style="padding:11px 16px; border:none; border-radius:var(--radius-md); background:var(--text-danger); color:white; font-size:13px; font-weight:500; cursor:pointer; font-family:inherit;">
@@ -31193,6 +31219,7 @@ function renderAssetYoutube() {
     html += `</div>`;
   }
 
+  html += paneMark('right');
   html += `
     <div style="display:flex; justify-content:space-between; align-items:center; margin: 16px 0 8px;">
       <div style="font-size:13px; font-weight:600;">${currentAssetYtQuery ? `"${currentAssetYtQuery}" 검색 결과` : '검색 결과'}</div>
@@ -31231,6 +31258,7 @@ function setAssetYtOrder(order) {
 function renderAssetMarket(total, byType) {
   let html = '';
 
+  html += paneMark('left');
   // 0) 공포탐욕 지수 (VIX 기반) — 비동기 로드
   html += `<div id="fear-greed-gauge" style="margin-bottom:14px;">
     <div style="padding:16px; background:var(--bg-secondary); border-radius:14px; text-align:center;">
@@ -31265,6 +31293,7 @@ function renderAssetMarket(total, byType) {
   html += `<div id="ai-stock-news-summary" style="margin-bottom:14px;"></div>`;
   html += `<div id="ai-news-summary" style="margin-bottom:14px;"></div>`;
 
+  html += paneMark('right');
   // 3) 오늘의 경제 뉴스 (RSS)
   html += `
     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
@@ -31284,6 +31313,7 @@ function renderAssetMarket(total, byType) {
       </div>
     </div>`;
 
+  html += paneMark('left');
   // 3.5) ⭐ 관심종목
   html += `
     <div style="display:flex; align-items:center; justify-content:space-between; margin: 22px 0 8px;">
@@ -32416,7 +32446,7 @@ function renderAssetPlan(total, byType) {
   const balancedEst = Math.round(total * 1.06 + monthlySaving * 12);
   const aggressiveEst = Math.round(total * 1.10 + monthlySaving * 12);
 
-  let html = `
+  let html = paneMark('left') + `
     <div class="ai-card" style="margin-bottom:14px;">
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
         <div class="ai-badge"><i class="ti ti-target" style="font-size:11px;"></i> 목표 자산 배분</div>
@@ -32462,7 +32492,7 @@ function renderAssetPlan(total, byType) {
       ${planRow('현금/예적금', pct(cur.cash), alloc.cash, total)}
     </div>
 
-    <div style="font-size:14px; font-weight:600; margin: 18px 0 8px;">💡 이번 달 AI 맞춤 액션</div>
+    ${paneMark('right')}<div style="font-size:14px; font-weight:600; margin: 18px 0 8px;">💡 이번 달 AI 맞춤 액션</div>
     <div id="ai-action-advice">
       <div class="ai-card">
         <div class="ai-badge"><i class="ti ti-sparkles" style="font-size:11px;"></i> AI 분석</div>
@@ -36968,22 +36998,54 @@ async function resetPhoneLinks() {
 }
 function openAndroidApp() { location.href = androidIntent('setup'); }
 
-// 펼친 화면에서 카드를 두 줄로 — 화면을 새로 그릴 때마다 통째로 감싼다 (탭 그리기 코드는 그대로 둔다)
-(function spreadWideScreen() {
+// 📖 가로로 펼친 화면 — paneMark 표시대로 왼쪽·오른쪽 칸에 나눠 담는다 (제목과 내용이 갈라지지 않게)
+//    full = 전체 폭, left·right = 그 칸, auto = 짧은 칸. 표시가 없으면 전체 폭. 좁은 화면에서는 원래 순서 그대로 둔다
+function spreadPanes(el) {
+  if (!el.querySelector(':scope > i[data-pane]')) return;
+  const box = document.createElement('div'), nodes = [...el.childNodes];
+  const tall = nodes.map((n) => n.offsetHeight || 0);
+  let mode = 'full', side = 'left', panes = null, sum = null;
+  const shut = () => {   // 한쪽이 비면 두 칸으로 나누지 않는다
+    if (panes && (!sum.left || !sum.right)) panes.replaceWith(...panes.children[0].childNodes, ...panes.children[1].childNodes);
+    panes = null;
+  };
+  nodes.forEach((n, i) => {
+    if (n.dataset && n.dataset.pane) {
+      mode = n.dataset.pane;
+      if (mode === 'full') shut();
+      else {
+        if (!panes) {
+          panes = document.createElement('div'); panes.className = 'panes'; sum = { left: 0, right: 0 };
+          panes.append(document.createElement('div'), document.createElement('div')); box.appendChild(panes);
+        }
+        side = mode === 'auto' ? (sum.right < sum.left ? 'right' : 'left') : mode;
+      }
+      n.remove();
+      return;
+    }
+    if (mode === 'full') { box.appendChild(n); return; }
+    sum[side] += tall[i];
+    panes.children[side === 'left' ? 0 : 1].appendChild(n);
+  });
+  shut();
+  el.appendChild(box);
+}
+(function watchWideScreen() {
   const el = document.getElementById('screen');
   if (!el || !window.MutationObserver || !window.matchMedia) return;
-  const wide = window.matchMedia('(min-width: 600px) and (pointer: coarse)');
-  const wrap = () => {
-    if (!wide.matches || !el.children.length || (el.children.length === 1 && el.firstElementChild.className === 'wide2')) return;
-    const top = el.scrollTop, box = document.createElement('div');
-    box.className = 'wide2';
-    while (el.firstChild) box.appendChild(el.firstChild);
-    el.appendChild(box);
-    el.scrollTop = top;
+  const wide = window.matchMedia('(min-width: 740px) and (pointer: coarse)');
+  const run = () => { if (!wide.matches) return;
+    const top = el.scrollTop, on = el.contains(document.activeElement) ? document.activeElement : null;
+    let at = null; try { at = on && on.selectionStart; } catch (e) {}
+    spreadPanes(el); el.scrollTop = top;
+    if (on && document.activeElement !== on) {   // 옮기면 치던 칸의 커서가 풀린다 — 되돌린다
+      on.focus({ preventScroll: true });
+      try { if (at != null) on.setSelectionRange(at, at); } catch (e) {}
+    }
   };
-  new MutationObserver(wrap).observe(el, { childList: true });
-  wide.addEventListener('change', wrap);   // 접으면 감싼 채로 두어도 한 줄로 보인다
-  wrap();
+  new MutationObserver(run).observe(el, { childList: true });
+  wide.addEventListener('change', () => { if (el.children.length) render(); });   // 접고 펴면 순서를 다시 잡는다
+  run();
 })();
 
 // PC 프로그램이 연 주소(#broker-pair=PC 열쇠의 지문)로 들어왔을 때만 — 눌러야 연결된다
