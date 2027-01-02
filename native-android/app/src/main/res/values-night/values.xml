@@ -7,6 +7,15 @@
     <color name="accent">#C2B3EA</color>
     <color name="red">#FF8A7A</color>
     <color name="blue">#8EC1F5</color>
+    <color name="sheet">#1B1A1E</color>
+    <color name="t_cal">#F7C6A3</color>
+    <color name="b_cal">#3A312E</color>
+    <color name="t_todo">#C2B3EA</color>
+    <color name="b_todo">#36323F</color>
+    <color name="t_money">#F3B9A6</color>
+    <color name="b_money">#3C3130</color>
+    <color name="t_asset">#93CFDD</color>
+    <color name="b_asset">#2B373C</color>
     <color name="green">#7FD3A8</color>
     <color name="today">#3A3450</color>
     <bool name="light">false</bool>

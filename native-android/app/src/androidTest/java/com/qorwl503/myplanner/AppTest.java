@@ -122,7 +122,7 @@ public class AppTest {
         for (int d = 2; d <= 28; d += 5) month.put(Store.obj("d", d, "wo", d < 15, "n", d == 12 ? 7 : 2, "t", new JSONArray().put("🏃 아침 운동").put("18:30 모임 약속이 있는 날")));
         return Store.obj("date", now.toString(), "todos", todos, "next", "14:00 한빛상사 전화하기", "mon", now.toString().substring(0, 7), "month", month,
             "ddays", new JSONArray().put(Store.obj("t", "지어낸 여행", "e", "✈️", "n", 12)),
-            "living", Store.obj("left", 412300, "perDay", 29400, "daysLeft", 14), "workout", Store.obj("wDid", 2, "wTarget", 4), "asset", Store.obj("net", 123450000, "diff", 1200000),
+            "living", Store.obj("left", 412300, "perDay", 29400, "daysLeft", 14), "workout", Store.obj("wDid", 2, "wTarget", 4, "mDone", 3), "asset", Store.obj("net", 123450000, "diff", 1200000),
             "hol", Store.obj(now.withDayOfMonth(1).toString(), Store.obj("n", "쉬는 날", "h", 1)));
     }
 
@@ -146,6 +146,8 @@ public class AppTest {
                 for (int[] z : new int[][] { { 320, 430 }, { 300, 330 }, { 380, 620 }, { 640, 430 } }) {
                     View v = Widgets.all(c, d, true, z[0], z[1]).apply(c, new AppWidgetHostView(c));
                     assertTrue(((TextView) v.findViewById(R.id.title)).getText().toString().endsWith("1/6"));
+                    assertTrue(((TextView) v.findViewById(R.id.h_todo)).getText().toString().endsWith("남은 5개"));
+                    assertEquals("총자산", ((TextView) v.findViewById(R.id.l2)).getText().toString());
                     assertEquals(View.VISIBLE, v.findViewById(R.id.asset).getVisibility());
                     save(paint(v, z[0], z[1]), "all-" + z[0] + "x" + z[1]);
                 }

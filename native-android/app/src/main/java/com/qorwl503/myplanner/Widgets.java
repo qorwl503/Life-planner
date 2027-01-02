@@ -99,9 +99,15 @@ final class Widgets {
         RemoteViews v = new RemoteViews(c.getPackageName(), wide ? R.layout.widget_all_wide : R.layout.widget_all);
         todos(c, d, fresh, 300, v, R.layout.row_todo_small);
         cash(c, d, 300, v);
-        // 레이아웃의 비율과 같은 크기로 그려야 글자가 눌리지 않는다: 여백 24, 머리 44, 사이 8, 달력 안쪽 12
+        // 레이아웃의 비율과 같은 크기로 그려야 글자가 눌리지 않는다: 여백 24, 머리 44, 사이 8, 달력 안쪽 12, 달력 제목 20
         int iw = Math.max(160, w - 24), ih = Math.max(160, h - 24 - 44);
-        v.setImageViewBitmap(R.id.picture, month(c, d, LocalDate.now(), (wide ? Math.round((iw - 10) * .56f) : iw) - 12, (wide ? ih : Math.round((ih - 8) * .56f)) - 12, true));
+        v.setImageViewBitmap(R.id.picture, month(c, d, LocalDate.now(), (wide ? Math.round((iw - 10) * .56f) : iw) - 12, (wide ? ih : Math.round((ih - 8) * .56f)) - 32, true));
+        JSONObject wo = d.optJSONObject("workout"), as = d.optJSONObject("asset");
+        v.setTextViewText(R.id.h_cal, LocalDate.now().getMonthValue() + "월 달력" + (wo != null && wo.optInt("mDone") > 0 ? "  ·  운동 " + wo.optInt("mDone") + "일" : ""));
+        v.setTextViewText(R.id.l2, as != null && as.optDouble("debt", 0) > 0 ? "순자산" : "총자산");
+        int more = !wide && h < 400 ? View.GONE : View.VISIBLE;   // 낮게 줄이면 제목과 금액만
+        v.setViewVisibility(R.id.s1, more);
+        v.setViewVisibility(R.id.s2, more);
         JSONArray dd = fresh ? d.optJSONArray("ddays") : null;
         JSONObject x = dd == null ? null : dd.optJSONObject(0);
         v.setViewVisibility(R.id.dday, x == null ? View.GONE : View.VISIBLE);
@@ -134,6 +140,7 @@ final class Widgets {
             rows.addItem(t.optString("id").hashCode(), r);
         }
         v.setTextViewText(R.id.title, width < 200 ? "할 일" + (total > 0 ? " " + done + "/" + total : "") : now.getMonthValue() + "월 " + now.getDayOfMonth() + "일 " + "월화수목금토일".charAt(now.getDayOfWeek().getValue() - 1) + (total > 0 ? "  " + done + "/" + total : ""));
+        if (leftFirst) v.setTextViewText(R.id.h_todo, "할 일" + (total == 0 ? "" : done == total ? "  ·  다 했어요" : "  ·  남은 " + (total - done) + "개"));
         v.setRemoteAdapter(R.id.list, rows.build());
         v.setViewVisibility(R.id.list, total > 0 ? View.VISIBLE : View.GONE);
         v.setViewVisibility(R.id.empty, total > 0 ? View.GONE : View.VISIBLE);
@@ -248,7 +255,7 @@ final class Widgets {
             }
             if (moved) { fill.setColor(c.getColor(R.color.green)); g.drawCircle(x + cw / 2 + 11, y + 8, 2.4f, fill); }   // 운동한 날
             if (lines == 0 || cw < 34) {   // 칸이 좁으면 글자 대신 점
-                if (count > 0) { fill.setColor(c.getColor(R.color.accent)); g.drawCircle(x + cw / 2, y + big + 5, 2.2f, fill); }
+                if (count > 0) { fill.setColor(c.getColor(R.color.accent)); g.drawCircle(ch < 19 ? x + cw / 2 - 11 : x + cw / 2, ch < 19 ? y + 8 : y + big + 5, 2.2f, fill); }
                 continue;
             }
             t.setTextAlign(Paint.Align.LEFT); t.setTextSize(small);

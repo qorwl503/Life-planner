@@ -1,4 +1,4 @@
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@android:id/background" android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical" android:background="@drawable/bg_widget" android:padding="12dp">
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@android:id/background" android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical" android:background="@drawable/bg_sheet" android:padding="12dp">
 <LinearLayout android:layout_width="match_parent" android:layout_height="44dp" android:gravity="center_vertical">
 <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical">
 <TextView android:id="@+id/title" android:layout_width="match_parent" android:layout_height="wrap_content" android:maxLines="1" android:textColor="@color/ink" android:textSize="16sp" android:ellipsize="end" android:textStyle="bold" android:text="한눈에" />
@@ -7,20 +7,26 @@
 <TextView android:id="@+id/dday" android:layout_width="wrap_content" android:layout_height="wrap_content" android:maxWidth="96dp" android:maxLines="2" android:ellipsize="end" android:gravity="end" android:textColor="@color/accent" android:textSize="11sp" android:paddingStart="6dp" android:paddingEnd="0dp" />
 <ImageView android:id="@+id/add" android:layout_width="40dp" android:layout_height="40dp" android:padding="8dp" android:src="@drawable/ic_plus" android:contentDescription="@string/add_todo" />
 </LinearLayout>
-<ImageView android:id="@+id/picture" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="56" android:scaleType="fitXY" android:background="@drawable/bg_part" android:padding="6dp" android:contentDescription="@string/d_calendar" />
+<LinearLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="56" android:orientation="vertical" android:background="@drawable/bg_b_cal" android:padding="6dp">
+<TextView android:id="@+id/h_cal" android:paddingStart="4dp" android:paddingEnd="4dp" android:layout_width="match_parent" android:layout_height="20dp" android:gravity="center_vertical" android:maxLines="1" android:ellipsize="end" android:textColor="@color/t_cal" android:textSize="13sp" android:textStyle="bold" android:text="달력" />
+<ImageView android:id="@+id/picture" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:scaleType="fitXY" android:contentDescription="@string/d_calendar" />
+</LinearLayout>
 <LinearLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="44" android:layout_marginTop="8dp">
-<FrameLayout android:background="@drawable/bg_part" android:paddingStart="9dp" android:paddingEnd="8dp" android:paddingTop="3dp" android:paddingBottom="3dp" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="56">
+<LinearLayout android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="56" android:orientation="vertical" android:background="@drawable/bg_b_todo" android:paddingStart="10dp" android:paddingEnd="8dp" android:paddingTop="6dp" android:paddingBottom="4dp">
+<TextView android:id="@+id/h_todo" android:layout_width="match_parent" android:layout_height="20dp" android:gravity="center_vertical" android:maxLines="1" android:ellipsize="end" android:textColor="@color/t_todo" android:textSize="13sp" android:textStyle="bold" android:text="할 일" />
+<FrameLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
 <ListView android:id="@+id/list" android:layout_width="match_parent" android:layout_height="match_parent" android:divider="@null" android:dividerHeight="0dp" />
 <TextView android:id="@+id/empty" android:layout_width="match_parent" android:layout_height="match_parent" android:gravity="center" android:textColor="@color/soft" android:textSize="13sp" />
 </FrameLayout>
+</LinearLayout>
 <LinearLayout android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="44" android:layout_marginStart="8dp" android:orientation="vertical">
-<LinearLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:orientation="vertical" android:gravity="center_vertical" android:paddingStart="10dp" android:paddingEnd="8dp" android:background="@drawable/bg_part">
-<TextView android:id="@+id/l1" android:layout_width="match_parent" android:layout_height="wrap_content" android:maxLines="1" android:textColor="@color/soft" android:textSize="10.5sp" android:text="남은 생활비" />
+<LinearLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:orientation="vertical" android:gravity="center_vertical" android:paddingStart="10dp" android:paddingEnd="8dp" android:background="@drawable/bg_b_money">
+<TextView android:id="@+id/l1" android:layout_width="match_parent" android:layout_height="20dp" android:gravity="center_vertical" android:maxLines="1" android:ellipsize="end" android:textColor="@color/t_money" android:textSize="13sp" android:textStyle="bold" android:text="남은 생활비" />
 <TextView android:id="@+id/v1" android:layout_width="match_parent" android:layout_height="24dp" android:maxLines="1" android:autoSizeTextType="uniform" android:autoSizeMaxTextSize="17sp" android:autoSizeMinTextSize="10sp" android:textColor="@color/ink" android:textStyle="bold" />
 <TextView android:id="@+id/s1" android:layout_width="match_parent" android:layout_height="wrap_content" android:maxLines="1" android:textColor="@color/soft" android:textSize="10sp" android:ellipsize="end" />
 </LinearLayout>
-<LinearLayout android:id="@+id/asset" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:layout_marginTop="6dp" android:orientation="vertical" android:gravity="center_vertical" android:paddingStart="10dp" android:paddingEnd="8dp" android:background="@drawable/bg_part">
-<TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:maxLines="1" android:textColor="@color/soft" android:textSize="10.5sp" android:text="순자산" />
+<LinearLayout android:id="@+id/asset" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:layout_marginTop="6dp" android:orientation="vertical" android:gravity="center_vertical" android:paddingStart="10dp" android:paddingEnd="8dp" android:background="@drawable/bg_b_asset">
+<TextView android:id="@+id/l2" android:layout_width="match_parent" android:layout_height="20dp" android:gravity="center_vertical" android:maxLines="1" android:ellipsize="end" android:textColor="@color/t_asset" android:textSize="13sp" android:textStyle="bold" android:text="총자산" />
 <TextView android:id="@+id/v2" android:layout_width="match_parent" android:layout_height="24dp" android:maxLines="1" android:autoSizeTextType="uniform" android:autoSizeMaxTextSize="17sp" android:autoSizeMinTextSize="10sp" android:textColor="@color/ink" android:textStyle="bold" />
 <TextView android:id="@+id/s2" android:layout_width="match_parent" android:layout_height="wrap_content" android:maxLines="1" android:textColor="@color/soft" android:textSize="10sp" android:ellipsize="end" />
 </LinearLayout>
