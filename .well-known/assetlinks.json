@@ -1,0 +1,10 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.qorwl503.myplanner",
+      "sha256_cert_fingerprints": ["28:C5:FC:3C:E4:39:FC:29:00:44:F2:53:07:E0:CB:4A:83:B1:68:E6:E3:87:20:9F:AF:01:DB:2E:BF:C6:22:FB"]
+    }
+  }
+]
