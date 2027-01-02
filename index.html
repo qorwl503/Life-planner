@@ -33881,6 +33881,7 @@ async function pushSummaryToServer() {
         key: settings.uploadKey || '',
         at: (settings.summaryTime && settings.summaryTime !== 'off') ? settings.summaryTime : '08:00',   // 한국 시간 기준 HH:MM
         summaryOff,
+        sumTodo: summaryOn('todo'),
         alertsOff: !settings.pushEnabled,
         // 📱 위젯에 띄울 오늘 할일·운동·생활비·목표
         widget: { ...widgetData(), far: (() => { try { return widgetFar(); } catch (e) { return {}; } })() },

@@ -40,7 +40,7 @@
 // CORS 헤더를 만들 때 쓰려고 이번 요청의 env 를 잠깐 들고 있는다.
 // ALLOWED_ORIGIN 은 배포마다 고정된 값이라, 요청이 겹쳐도 결과가 달라지지 않는다.
 // 배포가 실제로 반영됐는지 주소창에서 확인하려고 둔다. 코드를 고칠 때마다 올린다.
-const WORKER_VERSION = '2027-01-02.3';
+const WORKER_VERSION = '2027-01-02.4';
 const ROUTE_LIST = ['/push/subscribe', '/push/unsubscribe', '/push/test', '/push/send',
   '/push/plan', '/push/status', '/relay/workout', '/relay/expense', '/relay/ping', '/widget', '/version', '/keys/status', '/keys/issue', '/keys/revoke', '/account/delete', '/widget/todo', '/holidays', '/backup/now', '/backup/list', '/backup/get', '/backup/restore', '/backup/status'];
 
@@ -1671,6 +1671,9 @@ async function handlePlan(request, env) {
     tag: body.tag || 'daily-summary',
     // 아침 요약·할일 알림을 끈 사람도 위젯은 쓸 수 있다 — 끔 표시만 하고 내용은 받아둔다
     summaryOff: !!body.summaryOff,
+    sumTodo: body.sumTodo !== false,             // 요약에 할 일을 넣기로 했나
+    // 보낸 뒤에 앱이 다시 올려도 또 보내지 않게. 시각을 바꾸면 그 시각에 새로 보낸다
+    sentOn: (old && old.at === body.at && old.sentOn) || '',
     alertsOff: !!body.alertsOff,
     widget: cleanWidgetData(body.widget),
     widgetDays: (Array.isArray(body.widgetDays) ? body.widgetDays : []).slice(0, 3).map(cleanWidgetData).filter(Boolean),
@@ -1864,6 +1867,26 @@ async function runPlan(env) {
   } while (cursor);
 }
 
+// 📋 아침 요약 글. 워치는 제목과 첫 줄만 바로 보이므로 몇 개인지·가장 이른 것을 제목에 둔다
+function morningNotice(todos, ready, title) {
+  if (!Array.isArray(todos)) return { title, body: ready || '앱을 열면 오늘 할일·목표·시세를 정리해드릴게요.' };
+  const left = todos.filter((t) => !t.done), first = left.find((t) => t.at);
+  const line = (t) => '· ' + (t.at ? t.at + ' ' : '') + t.t;
+  const list = left.length ? left.slice(0, 8).map(line) : ['오늘은 할 일이 없어요'];
+  if (left.length > 8) list.push(`· 그 외 ${left.length - 8}개`);
+  // 앱이 만들어 둔 나머지(목표·생활비·시세)는 그대로 잇고, 할 일 묶음만 새것으로 바꾼다
+  const rest = [];
+  let skip = false;
+  for (const l of String(ready || '').split('\n')) {
+    if (/^📝 오늘 할일/.test(l)) { skip = true; continue; }
+    if (skip && /^ +· /.test(l)) continue;
+    skip = false;
+    if (l.trim()) rest.push(l);
+  }
+  return { title: left.length ? `📋 할 일 ${left.length}개` + (first ? ` · ${first.at} ${first.t.slice(0, 14)}` : '') : '📋 오늘 할 일 없음',
+    body: list.concat(rest).join('\n') };
+}
+
 async function runPlanFor(env, uid) {
   const raw = await env.PUSH_KV.get(planKey(uid));
   if (!raw) return;
@@ -1879,7 +1902,7 @@ async function runPlanFor(env, uid) {
 
   // Cron 간격(10분)을 감안해 지정 시각부터 10분 안이면 보낸다
   const diff = now.minutes - target;
-  if (diff < 0 || diff > 10) return;
+  if (diff < 0 || diff > 60) return;              // 서버가 한두 번 걸러도 그날 아침 것은 보낸다
 
   // 하루 한 번만
   if (plan.sentOn === now.date) return;
@@ -1888,15 +1911,14 @@ async function runPlanFor(env, uid) {
   // 어제의 할일·목표·환율이 오늘 것인 양 뜬다 — 날짜로 고른다.
   // 앱이 오늘·내일 것을 미리 담아 두므로, 아침에 앱을 안 열어도 내용이 나온다.
   const forToday = (plan.days || []).find(d => d && d.builtFor === now.date);
-  const body = forToday
-    ? (forToday.body || '')
-    : (String(plan.builtFor || '') === now.date
-        ? (plan.body || '')
-        : '앱을 열면 오늘 할일·목표·시세를 정리해드릴게요.');
+  const ready = forToday ? (forToday.body || '') : String(plan.builtFor || '') === now.date ? (plan.body || '') : '';
+  // 할 일은 보내는 순간의 것으로 다시 만든다 → 며칠 앱을 안 열었어도, 비서가 밤에 넣었어도 맞게 나온다
+  const live = plan.widgetKey && plan.sumTodo !== false ? await livePlan(env, uid, plan.widgetKey, plan, now.date) : plan;
+  const msg = morningNotice(live.live ? widgetView(live, now.date).todos : null, ready, plan.title);
 
   await sendToUser(env, uid, {
-    title: plan.title,
-    body,
+    title: msg.title,
+    body: msg.body,
     tag: plan.tag,
     url: './index.html?open=summary',   // 누르면 오늘 것으로 새로 만들어 보여준다
     kind: 'summary',
