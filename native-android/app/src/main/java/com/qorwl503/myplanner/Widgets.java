@@ -8,6 +8,7 @@ import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.graphics.Typeface;
 import android.os.Bundle;
 import android.text.TextPaint;
 import android.text.TextUtils;
@@ -99,9 +100,9 @@ final class Widgets {
         RemoteViews v = new RemoteViews(c.getPackageName(), wide ? R.layout.widget_all_wide : R.layout.widget_all);
         todos(c, d, fresh, 300, v, R.layout.row_todo_small);
         cash(c, d, 300, v);
-        // 레이아웃의 비율과 같은 크기로 그려야 글자가 눌리지 않는다: 여백 24, 머리 44, 사이 8, 달력 안쪽 12, 달력 제목 20
+        // 레이아웃의 비율과 같은 크기로 그려야 글자가 눌리지 않는다: 여백 24, 머리 44, 사이 8, 달력 안쪽 12, 달력 제목 22
         int iw = Math.max(160, w - 24), ih = Math.max(160, h - 24 - 44);
-        v.setImageViewBitmap(R.id.picture, month(c, d, LocalDate.now(), (wide ? Math.round((iw - 10) * .56f) : iw) - 12, (wide ? ih : Math.round((ih - 8) * .56f)) - 32, true));
+        v.setImageViewBitmap(R.id.picture, month(c, d, LocalDate.now(), (wide ? Math.round((iw - 10) * .56f) : iw) - 12, (wide ? ih : Math.round((ih - 8) * .56f)) - 34, true));
         JSONObject wo = d.optJSONObject("workout"), as = d.optJSONObject("asset");
         v.setTextViewText(R.id.h_cal, LocalDate.now().getMonthValue() + "월 달력" + (wo != null && wo.optInt("mDone") > 0 ? "  ·  운동 " + wo.optInt("mDone") + "일" : ""));
         v.setTextViewText(R.id.l2, as != null && as.optDouble("debt", 0) > 0 ? "순자산" : "총자산");
@@ -203,6 +204,8 @@ final class Widgets {
         return v;
     }
 
+    private static Typeface font(int weight) { return Typeface.create(Typeface.DEFAULT, weight, false); }
+
     /** 좁은 칸에서는 앞의 그림과 시각을 빼고 제목만 */
     static String bare(String s) {
         String x = s.replaceFirst("^[^0-9A-Za-z가-힣]+", "").replaceFirst("^\\d{1,2}:\\d{2}\\s+", "");
@@ -220,7 +223,7 @@ final class Widgets {
         int ink = c.getColor(R.color.ink), soft = c.getColor(R.color.soft), red = c.getColor(R.color.red), blue = c.getColor(R.color.blue);
         t.setColor(ink); t.setTextSize(16); t.setFakeBoldText(true);
         if (!tight) g.drawText(today.getYear() + "년 " + today.getMonthValue() + "월", 4, 18, t);
-        t.setFakeBoldText(false); t.setTextSize(11); t.setTextAlign(Paint.Align.CENTER);
+        t.setFakeBoldText(false); t.setTypeface(font(600)); t.setTextSize(11); t.setTextAlign(Paint.Align.CENTER);
         float cw = w / 7f, top = tight ? 16 : 44;
         for (int i = 0; i < 7; i++) { t.setColor(i == 0 ? red : i == 6 ? blue : soft); g.drawText("일월화수목금토".substring(i, i + 1), cw * (i + .5f), tight ? 11 : 37, t); }
 
@@ -229,7 +232,7 @@ final class Widgets {
         float ch = (h - top) / weeks;
         JSONArray days = first.toString().substring(0, 7).equals(d.optString("mon")) ? d.optJSONArray("month") : null;
         JSONObject hol = d.optJSONObject("hol");
-        float big = tight ? 12 : 13, small = tight ? 8.5f : 9.5f, from = tight ? 21 : 26, step = tight ? 10 : 12;
+        float big = 13.5f, small = 9.5f, from = tight ? 23 : 26, step = tight ? 11 : 12;
         int lines = Math.max(0, (int) ((ch - (tight ? 13 : 19)) / step));
         for (int n = 1; n <= len; n++) {
             int k = lead + n - 1;
@@ -237,10 +240,10 @@ final class Widgets {
             JSONObject off = hol == null ? null : hol.optJSONObject(first.withDayOfMonth(n).toString());
             boolean rest = off != null && off.optInt("h") == 1;
             if (n == today.getDayOfMonth()) { fill.setColor(c.getColor(R.color.today)); g.drawRoundRect(x + 1, y, x + cw - 1, y + ch - 2, 8, 8, fill); }
-            t.setTextAlign(Paint.Align.CENTER); t.setTextSize(big); t.setFakeBoldText(n == today.getDayOfMonth());
+            t.setTextAlign(Paint.Align.CENTER); t.setTextSize(big); t.setTypeface(font(n == today.getDayOfMonth() ? 800 : 600));
             t.setColor(rest || k % 7 == 0 ? red : k % 7 == 6 ? blue : ink);
             g.drawText(String.valueOf(n), x + cw / 2, y + big + 1 - (tight ? 1 : 0), t);
-            t.setFakeBoldText(false);
+            t.setTypeface(font(600));
             List<String> words = new ArrayList<>();
             if (rest) words.add(off.optString("n"));
             int count = 0;
