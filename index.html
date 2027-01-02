@@ -36799,7 +36799,11 @@ async function tossUnpair() {
 const ANDROID_PKG = 'com.qorwl503.myplanner';
 const ANDROID_APK = 'https://github.com/qorwl503/Life-planner/releases/download/android/MyPlanner.apk';
 const ANDROID_BTN = 'width:100%; padding:13px; border:none; background:var(--accent-tab, #6B5B96); color:#fff; border-radius:11px; font-size:14px; font-weight:800; cursor:pointer; font-family:inherit;';
-function isAndroidPhone() { return /Android/.test(navigator.userAgent || ''); }
+// 펼친 폴드의 크롬은 'PC 화면'으로 열려 자기를 리눅스라고 말한다 — 손가락으로 쓰는 리눅스면 안드로이드로 본다
+function isAndroidPhone() {
+  const ua = navigator.userAgent || '';
+  return /Android/.test(ua) || (/Linux/.test(ua) && navigator.maxTouchPoints > 1 && !!window.matchMedia && matchMedia('(pointer: coarse)').matches);
+}
 if (String(document.referrer || '').startsWith('android-app://' + ANDROID_PKG)) { try { localStorage.setItem('mp_androidApp', '1'); } catch (e) {} }
 function hasAndroidApp() { try { return localStorage.getItem('mp_androidApp') === '1'; } catch (e) { return false; } }
 function androidIntent(path) { return `intent://${path}#Intent;scheme=myplanner;package=${ANDROID_PKG};end`; }
