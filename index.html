@@ -137,7 +137,7 @@ const firebaseConfig = {
   }
 
   /* 🔧 PC(넓은 화면)에서 앱 바깥 배경 — 모바일 화면이 가운데 떠 보이게 */
-  @media (min-width: 520px) {
+  @media (min-width: 520px) and (not (pointer: coarse)) {
     html {
       background: #E5E7EB;
       display: flex;
@@ -166,6 +166,25 @@ const firebaseConfig = {
     /* 여기가 카드색이면 앱 전체가 흰 판이 된다 — 바탕은 페이지색이어야 카드가 떠 보인다 */
     background: var(--bg-page);
     position: relative;
+  }
+
+  /* 📖 펼친 폴드·태블릿 — 화면을 꽉 채우고, 탭은 왼쪽에, 카드는 두 줄로 */
+  @media (min-width: 600px) and (pointer: coarse) {
+    body { max-width: none; padding-left: 76px; }
+    .tab-bar {
+      position: absolute; left: 0; top: 0; bottom: 0; width: 76px;
+      flex-direction: column; justify-content: center; gap: 6px;
+      border-top: none; border-right: 0.5px solid var(--border-tertiary);
+      padding: env(safe-area-inset-top, 0) 0 env(safe-area-inset-bottom, 0);
+    }
+    .tab-bar .tab-btn { flex: 0 0 64px; }
+    .screen { padding-bottom: calc(16px + env(safe-area-inset-bottom, 0)); }
+    .wide2 { columns: 2; column-gap: 18px; }
+    .wide2 > * { break-inside: avoid; }
+    #price-alert-banner { left: 76px !important; bottom: calc(16px + env(safe-area-inset-bottom, 0)) !important; }
+    .install-hint { left: 88px; bottom: calc(16px + env(safe-area-inset-bottom, 0)); }
+    .modal-overlay { align-items: center; }
+    .modal { max-width: 560px; border-radius: 20px; max-height: 88vh; max-height: 88dvh; }
   }
 
   .status-bar {
@@ -11759,6 +11778,7 @@ function setWorkoutDist(dateK, at, sport, skip) {
   finishWorkoutKind(x);
 }
 async function openHealthSyncGuide() {
+  if (isAndroidPhone()) return openAndroidGuide('workout');
   let signalUrl = '';
   if (!isNativeApp()) {
     try { await ensureWorkoutAddress(); } catch (e) {}
@@ -22756,6 +22776,7 @@ function guideSteps(steps) {
 }
 
 async function openPayAutoGuide() {
+  if (isAndroidPhone()) return openAndroidGuide('pay');
   const P = nativePayLink();
   let linked = false;
   if (P) { try { linked = !!(await P.status()).linked; } catch (e) {} }
@@ -33643,6 +33664,7 @@ function widgetScriptText() {
 
 function openWidgetGuide() {
   if (!settings.widgetUsed) { settings.widgetUsed = true; saveData(); }
+  if (isAndroidPhone()) { try { forcePlanPush('위젯 안내'); } catch (e) {} return openAndroidGuide('widget'); }
   const url = widgetUrl();
   // 서버에 일정이 올라가 있어야 위젯이 읽는다 — 열 때 한 번 올려둔다
   try { forcePlanPush('위젯 안내'); } catch (e) {}
@@ -36354,6 +36376,7 @@ function initAuth() {
       setTimeout(() => checkAiChanges(true), 3000);   // 🤖 AI 가 바꾼 것 알림
       startLiveSync();   // 📡 켜 둔 동안 바뀐 내용 바로 받기
       checkTossPairLink();   // 🏦 PC 증권사 조회 프로그램이 연 연결 화면
+      checkAndroidPairLink();   // 🤖 안드로이드 앱의 [연결]
 
       // localStorage에서 AI 캐시 복원 (즉시 표시용)
       try {
@@ -36758,6 +36781,98 @@ async function tossUnpair() {
     showToast('자동 연동을 껐어요'); } catch (e) { showToast(e.message); }
   openTossSyncModal();
 }
+
+// 🤖 안드로이드 앱 — 결제 알림·갤럭시 워치 운동·위젯은 폰에 설치한 앱이 맡는다 (native-android/)
+//   앱이 만든 일회용 번호(#android-pair=)로 이 화면을 열면, 전용 열쇠를 앱에만 넘긴다. 패키지를 못 박아 다른 앱은 받지 못한다
+const ANDROID_PKG = 'com.qorwl503.myplanner';
+const ANDROID_APK = 'https://github.com/qorwl503/Life-planner/releases/download/android/MyPlanner.apk';
+const ANDROID_BTN = 'width:100%; padding:13px; border:none; background:var(--accent-tab, #6B5B96); color:#fff; border-radius:11px; font-size:14px; font-weight:800; cursor:pointer; font-family:inherit;';
+function isAndroidPhone() { return /Android/.test(navigator.userAgent || ''); }
+if (String(document.referrer || '').startsWith('android-app://' + ANDROID_PKG)) { try { localStorage.setItem('mp_androidApp', '1'); } catch (e) {} }
+function hasAndroidApp() { try { return localStorage.getItem('mp_androidApp') === '1'; } catch (e) { return false; } }
+function androidIntent(path) { return `intent://${path}#Intent;scheme=myplanner;package=${ANDROID_PKG};end`; }
+function androidFrame(title, body) {
+  modal.innerHTML = `
+    <div class="modal">
+      <div class="modal-handle"></div>
+      <div class="modal-header">
+        <button class="modal-cancel" onclick="closeModal()">닫기</button>
+        <h2 style="font-size:15px;">${title}</h2>
+        <span style="width:44px;"></span>
+      </div>
+      <div style="padding:0 4px 12px; font-size:13px; line-height:1.7;">${body}</div>
+    </div>`;
+  modal.classList.add('show');
+}
+
+function checkAndroidPairLink() {
+  const m = /^#android-pair=([0-9a-f]{32})$/.exec(location.hash);
+  if (!m) return;
+  try { history.replaceState(null, '', location.pathname); } catch (e) {}
+  try { localStorage.setItem('mp_androidApp', '1'); } catch (e) {}
+  prepareAndroidLink(m[1]);
+}
+window.addEventListener('hashchange', checkAndroidPairLink);   // 플래너가 이미 떠 있을 때는 주소만 바뀐다
+async function prepareAndroidLink(n) {
+  androidFrame('📱 이 폰 연결하기', '<div style="text-align:center; padding:18px 0; color:var(--text-secondary);">연결할 준비를 하고 있어요…</div>');
+  let why = '';
+  try {
+    if (!photosReady()) await waitForAuthUser(6000);
+    if (!photosReady()) why = '먼저 로그인해 주세요. 그다음 앱에서 [연결]을 다시 누르면 돼요.';
+    else {
+      await waitForCloudLoad();
+      await ensureUploadKey(false);
+      await ensurePayAddress();
+      await ensureWorkoutAddress();
+      if (!relayToken('expense') || !relayToken('workout') || !settings.uploadKey) why = '서버에서 열쇠를 받지 못했어요. 인터넷을 확인하고 앱에서 [연결]을 다시 눌러 주세요.';
+      else { try { forcePlanPush('안드로이드 연결'); } catch (e) {} }   // 위젯이 읽을 내용을 올려 둔다
+    }
+  } catch (e) { why = '준비하지 못했어요: ' + String((e && e.message) || e).slice(0, 60); }
+  if (why) { androidFrame('📱 이 폰 연결하기', `<div style="padding:12px; background:var(--bg-warning); color:var(--text-warning); border-radius:10px;">${escapeHTML(why)}</div>`); return; }
+  const q = new URLSearchParams({ n, u: currentUser.uid, w: settings.uploadKey, p: relayToken('expense'), s: relayToken('workout') });
+  window._androidLink = androidIntent('link?' + q.toString());
+  androidFrame('📱 이 폰 연결하기', `
+    <div style="margin-bottom:12px;"><b>${escapeHTML(currentUser.email || '내 계정')}</b>의 플래너에 이 폰을 연결해요.<br>
+      연결하면 결제 알림, 갤럭시 워치 운동, 위젯이 이 계정으로 움직여요.</div>
+    <button onclick="closeModal(); location.href = window._androidLink" style="${ANDROID_BTN}">이 폰 연결하기</button>
+    <div style="margin-top:10px; font-size:11.5px; color:var(--text-tertiary);">MyPlanner 앱에서 [연결]을 눌러 들어온 게 아니라면 닫아 주세요.</div>`);
+}
+
+// 결제·운동·위젯 안내가 모두 이 화면으로 온다. 앱이 있으면 앱의 설정 화면을, 없으면 설치를 안내한다
+function openAndroidGuide(what) {
+  const t = { pay: ['⚡ 결제 자동 기록', '카드·은행·증권 알림이 뜨면 가계부와 자산에 저절로 적혀요. 플래너를 열지 않아도 돼요.'],
+    workout: ['⌚ 운동 자동 기록', '갤럭시 워치로 운동하면 종목·시간·칼로리·거리가 저절로 적혀요. 삼성 헬스가 폰에 옮긴 뒤 15분쯤 걸릴 수 있어요.'],
+    widget: ['📱 홈 화면 위젯', '할 일, 달력, 생활비·자산 위젯을 놓을 수 있어요. 할 일은 위젯에서 바로 체크하고 추가해요.'] }[what];
+  const has = hasAndroidApp();
+  androidFrame(t[0], `
+    <div style="padding:11px 12px; background:var(--bg-info); color:var(--text-info); border-radius:10px; margin-bottom:12px;">${t[1]}</div>
+    ${has ? '' : `<a href="${ANDROID_APK}" style="${ANDROID_BTN} display:block; box-sizing:border-box; text-align:center; text-decoration:none; margin-bottom:8px;">MyPlanner 앱 받기</a>`}
+    <button onclick="openAndroidApp()" style="${has ? ANDROID_BTN : 'width:100%; padding:12px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); color:var(--text-secondary); border-radius:11px; font-size:13px; cursor:pointer; font-family:inherit;'}">${has ? '앱 설정 열기' : '이미 설치했어요 · 앱 설정 열기'}</button>
+    ${what === 'workout' ? `
+    <div style="margin-top:12px; font-size:12px; color:var(--text-secondary);">처음 한 번: <b>삼성 헬스 → ⋮ → 설정 → 헬스 커넥트</b>에서 운동 쓰기를 켜 주세요.</div>
+    <button onclick="closeModal(); document.getElementById('workout-capture-input')?.click();" style="width:100%; margin-top:10px; padding:11px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); color:var(--text-secondary); border-radius:10px; font-size:12px; cursor:pointer; font-family:inherit;">운동 화면 사진으로 넣기</button>` : ''}
+    ${what === 'widget' ? '' : '<button onclick="openSyncLog()" style="width:100%; margin-top:6px; padding:11px; border:none; background:transparent; color:var(--text-tertiary); font-size:12px; cursor:pointer; font-family:inherit;">지난 자동 기록 보기 ›</button>'}
+    <div style="margin-top:10px; font-size:11.5px; color:var(--text-tertiary);">🔒 대화, 인증번호, 다른 앱 알림은 폰 밖으로 나가지 않아요. 건강 기록은 운동만 읽어요.</div>`);
+}
+function openAndroidApp() { location.href = androidIntent('setup'); }
+
+// 펼친 화면에서 카드를 두 줄로 — 화면을 새로 그릴 때마다 통째로 감싼다 (탭 그리기 코드는 그대로 둔다)
+(function spreadWideScreen() {
+  const el = document.getElementById('screen');
+  if (!el || !window.MutationObserver || !window.matchMedia) return;
+  const wide = window.matchMedia('(min-width: 600px) and (pointer: coarse)');
+  const wrap = () => {
+    if (!wide.matches || !el.children.length || (el.children.length === 1 && el.firstElementChild.className === 'wide2')) return;
+    const top = el.scrollTop, box = document.createElement('div');
+    box.className = 'wide2';
+    while (el.firstChild) box.appendChild(el.firstChild);
+    el.appendChild(box);
+    el.scrollTop = top;
+  };
+  new MutationObserver(wrap).observe(el, { childList: true });
+  wide.addEventListener('change', wrap);   // 접으면 감싼 채로 두어도 한 줄로 보인다
+  wrap();
+})();
 
 // PC 프로그램이 연 주소(#broker-pair=PC 열쇠의 지문)로 들어왔을 때만 — 눌러야 연결된다
 function checkTossPairLink() {

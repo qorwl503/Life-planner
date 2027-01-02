@@ -27,8 +27,9 @@ import { readCash, matchCash, applyCash } from './cash.js';
 import { learnAutoBuy } from './autobuy.js';
 import { todoSport, sportsOf, todoToFinish, applyLink, autoLinked, setAuto, dayAfterTodo } from './workout-link.js';
 import { step, SIGNAL_SPORTS, already, kstDate, sessionsOf, isUnknown, fillKind, planAdd } from './workout-signal.js';
+import { cleanHealth, putHealth } from './workout-health.js';
 
-const VERSION = '2026-12-30.1';
+const VERSION = '2027-01-02.1';
 const enc = (s) => new TextEncoder().encode(s);
 const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';');
 
@@ -1793,6 +1794,47 @@ async function handleWorkoutSignal(request, env) {
   return json({ ok: true, state: r.ok ? 'added' : r.noop ? 'duplicate' : r.pending ? 'pending' : 'failed', date, sport, minutes });
 }
 
+// ⌚ 갤럭시 워치 운동 (안드로이드 앱이 헬스 커넥트에서 읽어 보낸 것). done 에 든 번호는 폰이 다시 보내지 않는다
+async function handleWorkoutHealth(request, env) {
+  if (request.method !== 'POST' || request.headers.get('Origin')) return json({ error: 'not allowed' }, 405);
+  const uid = await payUid(env, request.headers.get('X-Relay-Token'), 'workout');
+  if (!uid || !allowedUids(env).includes(uid)) return json({ error: '허용되지 않은 계정' }, 401);
+  if (!rateOk('whealth|' + uid)) return json({ error: '너무 자주 보냄' }, 429);
+  const body = await request.json().catch(() => null), now = Date.now(), key = 'whealth:' + uid;
+  const { rows, dup } = cleanHealth(body && body.sessions, now);
+  let seen = {};
+  try { seen = JSON.parse((await env.PUSH_KV.get(key)) || '{}') || {}; } catch (e) {}
+  const done = dup.map((x) => x.id), items = [];
+  let token = null, cfg = null;
+  for (const x of rows) {
+    if (seen[x.id]) { done.push(x.id); continue; }   // 지운 기록이 다시 들어오지 않게 (앱을 다시 깔아도)
+    const date = kstDate(x.from), path = fpath('workoutLog', date);
+    let r, filled = false;
+    try {
+      if (!token) { token = await userIdToken(env, uid, 'assistant'); cfg = await assertEnabled(env, token, uid); }
+      const ctx = { uid, profile: 'assistant', app: '갤럭시 워치', token, cfg };
+      r = await writeChange(env, ctx, 'add_workout', { date, sport: x.sport, minutes: x.minutes }, [path], (d) => {
+        const old = (d.workoutLog && d.workoutLog[date]) || null, put = putHealth(old, x, now);
+        if (!put) return { noop: true, summary: '' };
+        filled = put.filled;
+        const log = { ...(old ? JSON.parse(JSON.stringify(old)) : {}), sessions: put.sessions, done: true };
+        log.minutes = log.sessions.reduce((a, y) => a + (Number(y.minutes) || 0), 0);
+        log.kcal = log.sessions.reduce((a, y) => a + (Number(y.kcal) || 0), 0);
+        log.note = log.sessions.map((y) => (Number(y.dist) > 0 && y.unit ? `${y.sport} ${y.dist}${y.unit}` : y.sport || '운동')).join(' · ');
+        return { fields: { workoutLog: { [date]: log } }, mask: [path], summary: `워치 운동 자동 기록: ${date} ${x.sport} ${x.minutes}분`, target: { kind: 'workout', date }, before: old, after: log };
+      });
+      if (r && r.ok) await linkWorkout(env, ctx, date).catch(() => {});
+    } catch (e) { r = { error: str(e && e.message, 120) }; }
+    if (!r.ok && !r.noop && !r.duplicate && !r.pending) continue;   // 못 적은 것은 폰이 다음에 다시 보낸다
+    seen[x.id] = x.from; done.push(x.id);
+    if (r.ok || r.pending) items.push({ date, sport: x.sport, minutes: x.minutes, kcal: x.kcal, dist: x.dist, unit: x.unit, state: r.pending ? 'pending' : filled ? 'filled' : 'added' });
+  }
+  for (const k of Object.keys(seen)) if (now - seen[k] > 60 * 86400000) delete seen[k];
+  if (rows.length) await env.PUSH_KV.put(key, JSON.stringify(seen), { expirationTtl: 90 * 86400 });
+  if (rows.length && !done.length) return json({ error: '저장 실패' }, 503);
+  return json({ ok: true, done, items });
+}
+
 const AuthUi = {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -1810,6 +1852,9 @@ const AuthUi = {
     }
     if (url.pathname === '/workout/signal') {
       try { return await handleWorkoutSignal(request, env); } catch (e) { return json({ error: '저장 실패' }, 503); }
+    }
+    if (url.pathname === '/workout/health') {
+      try { return await handleWorkoutHealth(request, env); } catch (e) { return json({ error: '저장 실패' }, 503); }
     }
     if (url.pathname !== '/authorize') return new Response('Not found', { status: 404 });
     try {

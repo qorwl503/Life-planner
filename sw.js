@@ -29,7 +29,7 @@ self.addEventListener('push', (event) => {
     body: data.body || '',
     // 아이콘은 앱 아이콘과 같은 것을 쓴다 (manifest 의 SVG)
     icon: data.icon || './icon-192.png',
-    badge: data.badge || './icon-192.png',
+    badge: data.badge || './badge-96.png',
     tag: data.tag || 'myplanner',          // 같은 tag 면 덮어써서 알림이 쌓이지 않는다
     renotify: !!data.renotify,
     requireInteraction: !!data.requireInteraction,

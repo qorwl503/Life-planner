@@ -1,0 +1,178 @@
+package com.qorwl503.myplanner;
+
+import static org.junit.Assert.*;
+
+import android.content.Context;
+import android.content.Intent;
+import android.graphics.Bitmap;
+import android.os.ParcelFileDescriptor;
+import android.view.View;
+import android.widget.FrameLayout;
+import android.widget.TextView;
+import androidx.test.ext.junit.runners.AndroidJUnit4;
+import androidx.test.platform.app.InstrumentationRegistry;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.time.LocalDate;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import org.junit.Before;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+
+/** 가상 안드로이드 폰에서 도는 시험. 연결 열쇠가 가짜라 서버는 401 로 거절해야 맞다. 이름·금액은 모두 지어낸 것이다 */
+@RunWith(AndroidJUnit4.class)
+public class AppTest {
+    private final Context c = InstrumentationRegistry.getInstrumentation().getTargetContext();
+    private static final String TOKEN = "0123456789abcdef0123456789abcdef0123456789abcdef", UID = "testuser0001", KEY = "not-a-real-widget-key";
+
+    @Before
+    public void clean() { Store.prefs(c).edit().clear().commit(); }
+
+    private void sh(String cmd) throws Exception {
+        ParcelFileDescriptor p = InstrumentationRegistry.getInstrumentation().getUiAutomation().executeShellCommand(cmd);
+        try (FileInputStream in = new ParcelFileDescriptor.AutoCloseInputStream(p)) { while (in.read() >= 0) { } }
+    }
+    private void shot(String name) throws Exception {
+        Thread.sleep(2500);
+        save(InstrumentationRegistry.getInstrumentation().getUiAutomation().takeScreenshot(), name);
+    }
+    private void save(Bitmap b, String name) throws Exception {
+        File dir = new File(c.getExternalFilesDir(null), "shots");
+        dir.mkdirs();
+        try (FileOutputStream o = new FileOutputStream(new File(dir, name + ".png"))) { b.compress(Bitmap.CompressFormat.PNG, 100, o); }
+    }
+
+    @Test
+    public void picksOnlyPayments() {
+        int A = PayFilter.APP, K = PayFilter.CHAT, S = PayFilter.SMS;
+        assertTrue(PayFilter.shouldSend(A, "토스", "4,500원 결제", "한빛상사"));
+        assertTrue(PayFilter.shouldSend(A, "현대카드", "현대카드 승인", "12,000원 일시불 한빛마트"));
+        assertTrue(PayFilter.shouldSend(A, "신한 SOL페이", "[신한카드] 결제 취소", "취소금액 9,900원"));
+        assertTrue(PayFilter.shouldSend(A, "KB Pay", "승인", "USD 12.00 승인 AMAZON"));
+        assertTrue(PayFilter.shouldSend(A, "삼성월렛", "결제", "5,600원 결제 완료"));
+        assertTrue(PayFilter.shouldSend(A, "네이버", "네이버페이", "12,000원 결제완료"));
+        assertTrue(PayFilter.shouldSend(K, "카카오톡", "신한카드", "승인 5,600원 한빛상사"));
+        assertTrue(PayFilter.shouldSend(K, "카카오톡", "한국투자증권", "[체결안내] 매수체결 10주"));
+        assertTrue(PayFilter.shouldSend(A, "미래에셋증권 M-STOCK", "입금 안내", "입금액 100원 잔액 200원"));
+        assertTrue(PayFilter.shouldSend(S, "메시지", "15440000", "[Web발신]\n삼성카드 승인 9,900원 한빛상사"));
+        assertFalse(PayFilter.shouldSend(K, "카카오톡", "민수", "어제 밥값 15,000원 결제했어"));
+        assertFalse(PayFilter.shouldSend(K, "카카오톡", "민수", "키움증권 체결됐대"));
+        assertFalse(PayFilter.shouldSend(S, "메시지", "엄마", "카드로 3만원 결제했다"));
+        assertFalse(PayFilter.shouldSend(S, "메시지", "엄마", "카드 결제 30,000원 취소했어"));
+        assertFalse(PayFilter.shouldSend(A, "토스", "인증번호 123456", "5,000원 결제 인증"));
+        assertFalse(PayFilter.shouldSend(A, "네이버", "쇼핑", "5,000원 결제 혜택"));
+        assertFalse(PayFilter.shouldSend(A, "Facebook 페이스북", "광고", "5,000원 결제"));
+        assertFalse(PayFilter.shouldSend(A, "가나은행", "입금", "30,000원 입금"));
+        assertFalse(PayFilter.shouldSend(A, "토스", "송금", "30,000원 받았어요"));
+        assertEquals("토스\n4,500원 결제\n한빛상사", PayFilter.body("토스", "4,500원 결제", "한빛상사"));
+    }
+
+    @Test
+    public void linkNeedsOneTimeNumber() {
+        assertFalse(Store.acceptLink(c, "", UID, KEY, TOKEN, TOKEN));
+        String n = Store.newPair(c);
+        assertFalse(Store.acceptLink(c, "다른번호", UID, KEY, TOKEN, TOKEN));
+        assertFalse(Store.acceptLink(c, n, UID, KEY, "https://evil.example", TOKEN));
+        assertTrue(Store.acceptLink(c, n, UID, KEY, TOKEN, TOKEN));
+        assertFalse("한 번 쓴 번호는 다시 못 쓴다", Store.acceptLink(c, n, UID, KEY, TOKEN, TOKEN));
+        assertEquals(TOKEN, Store.link(c, "pay"));
+        assertFalse("열쇠가 그대로 적혀 있으면 안 된다", Store.prefs(c).getAll().toString().contains(TOKEN));
+        Store.newPair(c);
+        Store.prefs(c).edit().putLong("pairAt", System.currentTimeMillis() - 11 * 60000).commit();
+        assertFalse("10분이 지나면 못 쓴다", Store.acceptLink(c, Store.prefs(c).getString("pair", ""), UID, KEY, TOKEN, TOKEN));
+    }
+
+    @Test
+    public void webPageLinksThePhone() throws Exception {
+        String n = Store.newPair(c);
+        sh("am start -W -a android.intent.action.VIEW -c android.intent.category.BROWSABLE -d myplanner://link?n=" + n + "\\&u=" + UID + "\\&w=" + KEY + "\\&p=" + TOKEN + "\\&s=" + TOKEN + " " + c.getPackageName());
+        for (int i = 0; i < 20 && !Store.linked(c); i++) Thread.sleep(500);
+        assertTrue(Store.linked(c));
+        shot("setup-linked");
+        sh("input keyevent KEYCODE_HOME");
+    }
+
+    @Test
+    public void realNotificationReachesServer() throws Exception {
+        assertTrue(Store.acceptLink(c, Store.newPair(c), UID, KEY, TOKEN, TOKEN));
+        sh("cmd notification allow_listener " + c.getPackageName() + "/" + c.getPackageName() + ".PayListener");
+        Thread.sleep(3000);
+        sh("cmd notification post -t 오늘의혜택 ad 5,000원받기");
+        Thread.sleep(5000);
+        assertEquals("광고는 보내지 않아야 한다", "", Store.prefs(c).getString("last", ""));
+        sh("cmd notification post -t 4,500원결제 pay 한빛상사");
+        for (int i = 0; i < 60 && Store.prefs(c).getString("last", "").isEmpty(); i++) Thread.sleep(1000);
+        assertEquals("연결이 끊겼어요. 다시 연결해 주세요", Store.prefs(c).getString("last", ""));
+    }
+
+    private JSONObject sample() throws Exception {
+        LocalDate now = LocalDate.now();
+        JSONArray todos = new JSONArray(), month = new JSONArray();
+        String[] names = { "아침 스트레칭", "한빛상사 전화하기", "장보기", "책 30쪽 읽기", "빨래 널기", "가계부 확인" };
+        for (int i = 0; i < names.length; i++) todos.put(Store.obj("id", "t" + i, "t", names[i], "at", i == 1 ? "14:00" : "", "done", i == 0));
+        for (int d = 2; d <= 28; d += 5) month.put(Store.obj("d", d, "n", d == 12 ? 7 : 2, "t", new JSONArray().put("🏃 아침 운동").put("18:30 모임 약속이 있는 날")));
+        return Store.obj("date", now.toString(), "todos", todos, "next", "14:00 한빛상사 전화하기", "mon", now.toString().substring(0, 7), "month", month,
+            "living", Store.obj("left", 412300, "perDay", 29400, "daysLeft", 14), "workout", Store.obj("wDid", 2, "wTarget", 4), "asset", Store.obj("net", 123450000, "diff", 1200000),
+            "hol", Store.obj(now.withDayOfMonth(1).toString(), Store.obj("n", "쉬는 날", "h", 1)));
+    }
+
+    /** 커버 화면과 펼친 화면 크기로 위젯을 그려 본다 (그림은 시험이 끝난 뒤 눈으로 확인한다) */
+    @Test
+    public void widgetsDraw() throws Exception {
+        JSONObject d = sample();
+        Store.put(c, "link", Store.obj("uid", UID, "widget", KEY, "pay", TOKEN, "workout", TOKEN));
+        Store.put(c, "data", d);
+        InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+            try {
+                for (int[] z : new int[][] { { 300, 220 }, { 600, 320 }, { 150, 150 } }) {
+                    View v = Widgets.todo(c, d, true).apply(c, new FrameLayout(c));
+                    assertTrue(((TextView) v.findViewById(R.id.title)).getText().toString().endsWith("1/6"));
+                    save(paint(v, z[0], z[1]), "todo-" + z[0]);
+                    save(paint(Widgets.money(c, d, z[0]).apply(c, new FrameLayout(c)), z[0], 110), "money-" + z[0]);
+                }
+                save(Widgets.month(c, d, LocalDate.now(), 320, 320), "calendar-320");
+                save(Widgets.month(c, d, LocalDate.now(), 640, 520), "calendar-640");
+                save(Widgets.month(c, d, LocalDate.now(), 180, 180), "calendar-180");
+            } catch (Exception e) { throw new AssertionError(e); }
+        });
+        View v = Widgets.todo(c, d, false).apply(c, new FrameLayout(c));
+        assertEquals("어제 것을 오늘 것처럼 보이지 않는다", "새로 받는 중이에요", ((TextView) v.findViewById(R.id.empty)).getText().toString());
+        Widgets.mark(c, "t2", true);
+        assertTrue(Store.data(c).getJSONArray("todos").getJSONObject(2).getBoolean("done"));
+        assertFalse("가짜 열쇠로는 체크되지 않는다", Widgets.send(c, Store.obj("op", "done", "id", "t2")));
+        assertEquals("1.23억", Widgets.won(123450000));
+        assertEquals("-3,000원", Widgets.won(-3000));
+    }
+    private Bitmap paint(View v, int w, int h) {
+        float s = c.getResources().getDisplayMetrics().density;
+        int W = Math.round(w * s), H = Math.round(h * s);
+        v.measure(View.MeasureSpec.makeMeasureSpec(W, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(H, View.MeasureSpec.EXACTLY));
+        v.layout(0, 0, W, H);
+        Bitmap b = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888);
+        v.draw(new android.graphics.Canvas(b));
+        return b;
+    }
+
+    /** 권한이 없으면 조용히 넘어가고, 허용하면 진짜 헬스 커넥트를 오류 없이 읽는다 */
+    @Test
+    public void readsHealthConnect() throws Exception {
+        assertEquals(0, Health.sync(c));
+        Store.put(c, "link", Store.obj("uid", UID, "widget", KEY, "pay", TOKEN, "workout", TOKEN));
+        for (String p : Health.PERMISSIONS) sh("pm grant " + c.getPackageName() + " " + p);
+        assertTrue(Health.allowed(c));
+        assertEquals(0, Health.sync(c));
+        assertEquals("읽기 오류가 없어야 한다", "", Store.prefs(c).getString("health", ""));
+    }
+
+    @Test
+    public void screensOpen() throws Exception {
+        c.startActivity(new Intent(c, SetupActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        shot("setup");
+        Store.put(c, "link", Store.obj("uid", UID, "widget", KEY, "pay", TOKEN, "workout", TOKEN));
+        c.startActivity(new Intent(c, AddActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        shot("add");
+        sh("input keyevent KEYCODE_HOME");
+    }
+}

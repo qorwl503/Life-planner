@@ -1,0 +1,38 @@
+plugins { id 'com.android.application' }
+
+// 서명 열쇠는 저장소에 없다. 빌드할 때 환경 변수로만 받는다
+def signFile = System.getenv('MYPLANNER_SIGN_FILE')
+
+android {
+    namespace 'com.qorwl503.myplanner'
+    compileSdk 36
+    defaultConfig {
+        applicationId 'com.qorwl503.myplanner'
+        minSdk 31
+        targetSdk 36
+        versionCode((System.getenv('GITHUB_RUN_NUMBER') ?: '1') as int)
+        versionName "1.0.${versionCode}"
+        testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+    }
+    signingConfigs {
+        if (signFile) release {
+            storeFile file(signFile)
+            storeType 'PKCS12'
+            storePassword System.getenv('MYPLANNER_SIGN_PASS')
+            keyAlias 'myplanner'
+            keyPassword System.getenv('MYPLANNER_SIGN_PASS')
+        }
+    }
+    buildTypes {
+        release { if (signFile) signingConfig signingConfigs.release }
+    }
+    buildFeatures { buildConfig true }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+}
+
+dependencies {
+    implementation 'com.google.androidbrowserhelper:androidbrowserhelper:2.8.0'
+    implementation 'androidx.work:work-runtime:2.10.1'
+    androidTestImplementation 'androidx.test.ext:junit:1.2.1'
+    androidTestImplementation 'androidx.test:runner:1.6.2'
+}

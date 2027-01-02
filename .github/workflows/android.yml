@@ -1,0 +1,58 @@
+# 🤖 MyPlanner 안드로이드 앱 — 가상 폰에서 시험하고 시험용 앱 파일을 보관함에 남긴다
+#
+# 시험용 서명이라 빌드마다 서명이 달라진다. 실제로 쓸 앱은 고정 서명 열쇠로 따로 만든다.
+# 화면은 사이트를 그대로 불러오므로 native-android/ 나 이 파일이 바뀔 때만 돈다.
+name: 안드로이드 앱 빌드
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, android-test]
+    paths:
+      - 'native-android/**'
+      - '.github/workflows/android.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+
+      - name: 앱 만들기
+        working-directory: native-android
+        run: gradle assembleDebug assembleDebugAndroidTest lintDebug --no-daemon
+
+      - name: 가상 폰 켤 준비
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+
+      - name: 가상 폰에서 시험
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          working-directory: native-android
+          script: bash ./test.sh
+
+      - name: 시험 결과 보관
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-test
+          path: |
+            native-android/app/build/outputs/apk/debug/app-debug.apk
+            native-android/app/build/reports
+            native-android/shots

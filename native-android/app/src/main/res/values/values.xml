@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="asset_statements" translatable="false">[{\"relation\":[\"delegate_permission/common.handle_all_urls\"],\"target\":{\"namespace\":\"web\",\"site\":\"https://myplanner.pages.dev\"}}]</string>
+    <color name="page">#EDE7F2</color>
+    <color name="card">#FFFFFF</color>
+    <color name="ink">#22252A</color>
+    <color name="soft">#6A6F78</color>
+    <color name="accent">#6B5B96</color>
+    <color name="line">#1F000000</color>
+    <color name="red">#C0392B</color>
+    <color name="blue">#2F6DB5</color>
+    <color name="today">#E3DAF3</color>
+    <style name="App" parent="@android:style/Theme.DeviceDefault.DayNight">
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowActionBar">false</item>
+        <item name="android:windowBackground">@color/page</item>
+        <item name="android:colorAccent">@color/accent</item>
+    </style>
+    <style name="Dialog" parent="@android:style/Theme.DeviceDefault.Dialog.NoActionBar.MinWidth">
+        <item name="android:colorAccent">@color/accent</item>
+    </style>
+</resources>

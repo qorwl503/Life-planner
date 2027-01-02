@@ -1,0 +1,8 @@
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="add" android:icon="@drawable/ic_plus" android:shortcutShortLabel="@string/add_todo">
+        <intent android:action="android.intent.action.VIEW" android:targetPackage="com.qorwl503.myplanner" android:targetClass="com.qorwl503.myplanner.AddActivity" />
+    </shortcut>
+    <shortcut android:shortcutId="setup" android:icon="@drawable/ic_check" android:shortcutShortLabel="@string/setup">
+        <intent android:action="android.intent.action.VIEW" android:targetPackage="com.qorwl503.myplanner" android:targetClass="com.qorwl503.myplanner.SetupActivity" />
+    </shortcut>
+</shortcuts>
