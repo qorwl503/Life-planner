@@ -261,7 +261,7 @@ public class AppTest {
         for (String p : Health.PERMISSIONS) sh("pm grant " + c.getPackageName() + " " + p);
         assertTrue(Health.allowed(c));
         assertEquals(0, Health.sync(c));
-        assertEquals("읽기 오류가 없어야 한다", "", Store.prefs(c).getString("health", ""));
+        assertTrue("읽기 오류가 없어야 한다", Store.prefs(c).getString("health", "").startsWith("헬스 커넥트에 기록이 없어요"));
     }
 
     @Test

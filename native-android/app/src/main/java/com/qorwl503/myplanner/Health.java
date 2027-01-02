@@ -58,7 +58,10 @@ final class Health {
         }
         String nights = Integer.toHexString(sleep.toString().hashCode());   // 잔 시간은 폰에 남기지 않고 바뀌었는지만 본다
         boolean slept = sleep.length() > 0 && !nights.equals(Store.prefs(c).getString("nights", ""));
-        if (rows.length() == 0 && !slept) return 0;
+        if (rows.length() == 0 && !slept) {   // 삼성 헬스가 아직 안 넘겼는지, 앱이 안 읽었는지 알 수 있게
+            Store.note(c, "health", sent.isEmpty() && sleep.length() == 0 ? "헬스 커넥트에 기록이 없어요. 삼성 헬스 설정을 확인해 주세요" : "새 기록이 없어요");
+            return 0;
+        }
         Api.Reply r = Api.relay("/relay/workout?ev=health", Store.link(c, "workout"), Store.obj("sessions", rows, "sleep", slept ? sleep : new JSONArray(), "native", Notice.on(c) ? 1 : 0));
         if (r.later()) throw new IOException("later");
         if (!r.ok()) {

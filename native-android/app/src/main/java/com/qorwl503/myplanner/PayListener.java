@@ -1,7 +1,11 @@
 package com.qorwl503.myplanner;
 
 import android.app.Notification;
+import android.content.BroadcastReceiver;
 import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.os.Bundle;
 import android.provider.Telephony;
@@ -22,6 +26,23 @@ public class PayListener extends NotificationListenerService {
     private static final long SAME_MS = 2 * 60 * 1000;
     private final Map<String, Long> seen = new LinkedHashMap<>();
 
+    /** 폰을 켜서 잠금을 풀면 워치 기록을 바로 읽는다. 15분을 기다리지 않게 */
+    private final BroadcastReceiver unlock = new BroadcastReceiver() {
+        private long last;
+        @Override
+        public void onReceive(Context c, Intent i) {
+            long now = System.currentTimeMillis();
+            if (now - last < 60000 || !Store.linked(c)) return;
+            last = now;
+            SyncWorker.now(c);
+        }
+    };
+
+    @Override
+    public void onCreate() { super.onCreate(); registerReceiver(unlock, new IntentFilter(Intent.ACTION_USER_PRESENT)); }
+    @Override
+    public void onDestroy() { unregisterReceiver(unlock); super.onDestroy(); }
+
     @Override
     public void onListenerDisconnected() { requestRebind(new ComponentName(this, PayListener.class)); }
 
@@ -34,6 +55,7 @@ public class PayListener extends NotificationListenerService {
         String pkg = sbn.getPackageName();
         Notification n = sbn.getNotification();
         if (pkg.equals(getPackageName()) || sbn.isOngoing() || (n.flags & Notification.FLAG_GROUP_SUMMARY) != 0) return;
+        if (pkg.equals("com.sec.android.app.shealth")) { SyncWorker.soon(this); return; }   // 내용은 읽지 않고, 새 운동이 있는지 보라는 신호로만 쓴다
         Bundle x = n.extras;
         String title = text(x, Notification.EXTRA_TITLE), big = text(x, Notification.EXTRA_BIG_TEXT);
         String body = big.isEmpty() ? text(x, Notification.EXTRA_TEXT) : big;

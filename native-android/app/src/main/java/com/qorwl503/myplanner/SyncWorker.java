@@ -29,13 +29,20 @@ public class SyncWorker extends Worker {
             new OneTimeWorkRequest.Builder(SyncWorker.class).setConstraints(online()).build());
     }
 
+    /** 삼성 헬스가 기록을 넘길 틈을 주고 읽는다. 알림이 잇따라도 예약은 겹치지 않는다 */
+    static void soon(Context c) {
+        for (int sec : new int[] { 10, 60, 180 }) WorkManager.getInstance(c).enqueueUniqueWork("sync-soon" + sec, ExistingWorkPolicy.KEEP,
+            new OneTimeWorkRequest.Builder(SyncWorker.class).setInitialDelay(sec, TimeUnit.SECONDS).setConstraints(online()).build());
+    }
+
     @NonNull
     @Override
     public Result doWork() {
         Context c = getApplicationContext();
         if (!Store.linked(c)) return Result.success();
         boolean again = false;
-        try { Health.sync(c); } catch (IOException e) { again = true; }
+        try { synchronized (SyncWorker.class) { Health.sync(c); } }   // 겹쳐 돌면 같은 운동을 두 번 알린다
+        catch (IOException e) { again = true; }
         try { Widgets.fetch(c); } catch (IOException e) { again = true; }
         Widgets.draw(c);
         return again && getRunAttemptCount() < 3 ? Result.retry() : Result.success();
