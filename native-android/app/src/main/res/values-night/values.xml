@@ -7,6 +7,7 @@
     <color name="accent">#C2B3EA</color>
     <color name="red">#FF8A7A</color>
     <color name="blue">#8EC1F5</color>
+    <color name="green">#7FD3A8</color>
     <color name="today">#3A3450</color>
     <bool name="light">false</bool>
 </resources>

@@ -86,8 +86,8 @@ public class SetupActivity extends Activity {
             else requestPermissions(Health.PERMISSIONS, 2);
         });
 
-        step(false, "5. 홈 화면 위젯", "할 일 · 달력 · 생활비와 자산", "추가", v -> new AlertDialog.Builder(this).setTitle("어떤 위젯을 놓을까요?")
-            .setItems(new String[] { "할 일", "달력", "생활비·자산" }, (d, i) -> pin(new Class<?>[] { TodoWidget.class, CalendarWidget.class, MoneyWidget.class }[i])).show());
+        step(false, "5. 홈 화면 위젯", "달력·할 일·돈을 한 장에 보는 '한눈에'를 추천해요", "추가", v -> new AlertDialog.Builder(this).setTitle("어떤 위젯을 놓을까요?")
+            .setItems(new String[] { "한눈에 (달력·할 일·돈을 한 장에)", "할 일만", "달력만", "생활비·자산만" }, (d, i) -> pin(new Class<?>[] { AllWidget.class, TodoWidget.class, CalendarWidget.class, MoneyWidget.class }[i])).show());
 
         CheckBox hide = new CheckBox(this);
         hide.setText("위젯에서 금액 가리기");

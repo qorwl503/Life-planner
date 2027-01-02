@@ -8,6 +8,7 @@
     <color name="accent">#6B5B96</color>
     <color name="red">#C0392B</color>
     <color name="blue">#2F6DB5</color>
+    <color name="green">#2E8B62</color>
     <color name="today">#E3DAF3</color>
     <bool name="light">true</bool>
     <style name="App" parent="@android:style/Theme.DeviceDefault.DayNight">

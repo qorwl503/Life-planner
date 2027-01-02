@@ -2,6 +2,7 @@
 <resources>
     <string name="add_todo">할 일 추가</string>
     <string name="setup">연결·권한 설정</string>
+    <string name="d_all">달력·할 일·생활비·자산을 한 장에</string>
     <string name="d_todo">오늘 할 일을 보고 바로 체크해요</string>
     <string name="d_calendar">이번 달 일정을 한눈에</string>
     <string name="d_money">이번 달 남은 생활비와 자산</string>

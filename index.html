@@ -36893,7 +36893,7 @@ async function prepareAndroidLink(n) {
 function openAndroidGuide(what) {
   const t = { pay: ['⚡ 결제 자동 기록', '카드·은행·증권 알림이 뜨면 가계부와 자산에 저절로 적혀요. 플래너를 열지 않아도 돼요.'],
     workout: ['⌚ 운동 자동 기록', '갤럭시 워치로 운동하면 종목·시간·칼로리·거리가 저절로 적혀요. 삼성 헬스가 폰에 옮긴 뒤 15분쯤 걸릴 수 있어요.'],
-    widget: ['📱 홈 화면 위젯', '할 일, 달력, 생활비·자산 위젯을 놓을 수 있어요. 할 일은 위젯에서 바로 체크하고 추가해요.'] }[what];
+    widget: ['📱 홈 화면 위젯', '달력·할 일·생활비·자산을 한 장에 보는 ‘한눈에’ 위젯을 놓을 수 있어요. 따로따로 놓을 수도 있어요. 할 일은 위젯에서 바로 체크하고 추가해요.'] }[what];
   const has = hasAndroidApp();
   androidFrame(t[0], `
     <div style="padding:11px 12px; background:var(--bg-info); color:var(--text-info); border-radius:10px; margin-bottom:12px;">${t[1]}</div>
