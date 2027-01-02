@@ -74,7 +74,7 @@ final class Widgets {
         JSONObject d = Store.data(c);
         // 자정이 지났는데 아직 못 받았으면 어제 할 일을 오늘 것처럼 보이지 않는다
         boolean fresh = LocalDate.now().toString().equals(d.optString("date"));
-        RemoteViews v = kind == TodoWidget.class ? todo(c, d, fresh) : kind == MoneyWidget.class ? money(c, d, width(m, id)) : calendar(c, d, m, id);
+        RemoteViews v = kind == TodoWidget.class ? todo(c, d, fresh, width(m, id)) : kind == MoneyWidget.class ? money(c, d, width(m, id)) : calendar(c, d, m, id);
         v.setOnClickPendingIntent(android.R.id.background, page(c));
         m.updateAppWidget(id, v);
     }
@@ -83,7 +83,7 @@ final class Widgets {
         return PendingIntent.getActivity(c, 1, new Intent(c, HomeActivity.class), PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
     }
 
-    static RemoteViews todo(Context c, JSONObject d, boolean fresh) {
+    static RemoteViews todo(Context c, JSONObject d, boolean fresh, int width) {
         RemoteViews v = new RemoteViews(c.getPackageName(), R.layout.widget_todo);
         LocalDate now = LocalDate.now();
         JSONArray a = fresh ? d.optJSONArray("todos") : null;
@@ -103,7 +103,7 @@ final class Widgets {
             r.setOnClickFillInIntent(R.id.row, new Intent().putExtra("id", t.optString("id")).putExtra("done", !on));
             rows.addItem(t.optString("id").hashCode(), r);
         }
-        v.setTextViewText(R.id.title, now.getMonthValue() + "월 " + now.getDayOfMonth() + "일 " + "월화수목금토일".charAt(now.getDayOfWeek().getValue() - 1) + (total > 0 ? "  " + done + "/" + total : ""));
+        v.setTextViewText(R.id.title, width < 200 ? "할 일" + (total > 0 ? " " + done + "/" + total : "") : now.getMonthValue() + "월 " + now.getDayOfMonth() + "일 " + "월화수목금토일".charAt(now.getDayOfWeek().getValue() - 1) + (total > 0 ? "  " + done + "/" + total : ""));
         v.setRemoteAdapter(R.id.list, rows.build());
         v.setViewVisibility(R.id.list, total > 0 ? View.VISIBLE : View.GONE);
         v.setViewVisibility(R.id.empty, total > 0 ? View.GONE : View.VISIBLE);
@@ -209,7 +209,7 @@ final class Widgets {
                 continue;
             }
             t.setTextAlign(Paint.Align.LEFT); t.setTextSize(9.5f);
-            int all = (rest ? 1 : 0) + count, show = all > lines ? lines - 1 : Math.min(lines, words.size());
+            int all = (rest ? 1 : 0) + count, show = Math.min(all > lines ? lines - 1 : lines, words.size());   // 서버는 제목을 몇 개만 준다
             for (int i = 0; i < show; i++) {
                 t.setColor(rest && i == 0 ? red : ink);
                 g.drawText(TextUtils.ellipsize(words.get(i), t, cw - 5, TextUtils.TruncateAt.END).toString(), x + 3, y + 26 + i * 12, t);

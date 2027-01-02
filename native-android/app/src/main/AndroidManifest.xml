@@ -17,7 +17,7 @@
     </queries>
 
     <!-- allowBackup=false: 연결 열쇠가 구글 백업으로 나가지 않게 -->
-    <application android:label="MyPlanner" android:icon="@mipmap/ic_launcher" android:allowBackup="false"
+    <application android:label="MyPlanner" android:icon="@mipmap/ic_launcher" android:allowBackup="false" android:dataExtractionRules="@xml/no_transfer"
         android:usesCleartextTraffic="false" android:resizeableActivity="true" android:supportsRtl="false" android:theme="@style/App">
         <meta-data android:name="asset_statements" android:resource="@string/asset_statements" />
 

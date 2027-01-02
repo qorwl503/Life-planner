@@ -44,6 +44,8 @@ jobs:
           api-level: 35
           arch: x86_64
           target: google_apis
+          profile: pixel_fold
+          ram-size: 4096M
           working-directory: native-android
           script: bash ./test.sh
 

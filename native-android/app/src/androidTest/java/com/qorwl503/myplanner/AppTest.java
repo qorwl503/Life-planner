@@ -2,6 +2,7 @@ package com.qorwl503.myplanner;
 
 import static org.junit.Assert.*;
 
+import android.appwidget.AppWidgetHostView;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
@@ -87,7 +88,7 @@ public class AppTest {
     @Test
     public void webPageLinksThePhone() throws Exception {
         String n = Store.newPair(c);
-        sh("am start -W -a android.intent.action.VIEW -c android.intent.category.BROWSABLE -d myplanner://link?n=" + n + "\\&u=" + UID + "\\&w=" + KEY + "\\&p=" + TOKEN + "\\&s=" + TOKEN + " " + c.getPackageName());
+        sh("am start -W -a android.intent.action.VIEW -c android.intent.category.BROWSABLE -d myplanner://link?n=" + n + "&u=" + UID + "&w=" + KEY + "&p=" + TOKEN + "&s=" + TOKEN + " " + c.getPackageName());
         for (int i = 0; i < 20 && !Store.linked(c); i++) Thread.sleep(500);
         assertTrue(Store.linked(c));
         shot("setup-linked");
@@ -127,7 +128,8 @@ public class AppTest {
         InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
             try {
                 for (int[] z : new int[][] { { 300, 220 }, { 600, 320 }, { 150, 150 } }) {
-                    View v = Widgets.todo(c, d, true).apply(c, new FrameLayout(c));
+                    InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+        View v = Widgets.todo(c, d, true, z[0]).apply(c, new AppWidgetHostView(c));
                     assertTrue(((TextView) v.findViewById(R.id.title)).getText().toString().endsWith("1/6"));
                     save(paint(v, z[0], z[1]), "todo-" + z[0]);
                     save(paint(Widgets.money(c, d, z[0]).apply(c, new FrameLayout(c)), z[0], 110), "money-" + z[0]);
@@ -137,8 +139,10 @@ public class AppTest {
                 save(Widgets.month(c, d, LocalDate.now(), 180, 180), "calendar-180");
             } catch (Exception e) { throw new AssertionError(e); }
         });
-        View v = Widgets.todo(c, d, false).apply(c, new FrameLayout(c));
+        InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+        View v = Widgets.todo(c, d, false, 300).apply(c, new AppWidgetHostView(c));
         assertEquals("어제 것을 오늘 것처럼 보이지 않는다", "새로 받는 중이에요", ((TextView) v.findViewById(R.id.empty)).getText().toString());
+        });
         Widgets.mark(c, "t2", true);
         assertTrue(Store.data(c).getJSONArray("todos").getJSONObject(2).getBoolean("done"));
         assertFalse("가짜 열쇠로는 체크되지 않는다", Widgets.send(c, Store.obj("op", "done", "id", "t2")));
@@ -173,6 +177,10 @@ public class AppTest {
         Store.put(c, "link", Store.obj("uid", UID, "widget", KEY, "pay", TOKEN, "workout", TOKEN));
         c.startActivity(new Intent(c, AddActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         shot("add");
+        sh("input keyevent KEYCODE_HOME");
+        c.startActivity(HomeActivity.planner(c, ""));
+        Thread.sleep(15000);
+        shot("planner");
         sh("input keyevent KEYCODE_HOME");
     }
 }
