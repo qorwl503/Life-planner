@@ -99,9 +99,9 @@ final class Widgets {
         RemoteViews v = new RemoteViews(c.getPackageName(), wide ? R.layout.widget_all_wide : R.layout.widget_all);
         todos(c, d, fresh, 300, v, R.layout.row_todo_small);
         cash(c, d, 300, v);
-        // 레이아웃의 비율과 같은 크기로 그려야 글자가 눌리지 않는다: 여백 24, 머리 44, 사이 8
+        // 레이아웃의 비율과 같은 크기로 그려야 글자가 눌리지 않는다: 여백 24, 머리 44, 사이 8, 달력 안쪽 12
         int iw = Math.max(160, w - 24), ih = Math.max(160, h - 24 - 44);
-        v.setImageViewBitmap(R.id.picture, month(c, d, LocalDate.now(), wide ? Math.round((iw - 10) * .56f) : iw, wide ? ih : Math.round((ih - 8) * .56f), true));
+        v.setImageViewBitmap(R.id.picture, month(c, d, LocalDate.now(), (wide ? Math.round((iw - 10) * .56f) : iw) - 12, (wide ? ih : Math.round((ih - 8) * .56f)) - 12, true));
         JSONArray dd = fresh ? d.optJSONArray("ddays") : null;
         JSONObject x = dd == null ? null : dd.optJSONObject(0);
         v.setViewVisibility(R.id.dday, x == null ? View.GONE : View.VISIBLE);
@@ -117,10 +117,12 @@ final class Widgets {
         JSONArray a = fresh ? d.optJSONArray("todos") : null;
         int total = a == null ? 0 : a.length(), done = 0;
         RemoteViews.RemoteCollectionItems.Builder rows = new RemoteViews.RemoteCollectionItems.Builder().setHasStableIds(true).setViewTypeCount(1);
-        for (int i = 0; i < total; i++) {
-            JSONObject t = a.optJSONObject(i);
+        boolean leftFirst = line == R.layout.row_todo_small;   // 자리가 좁은 한눈에는 남은 일부터
+        for (int k = 0; k < (leftFirst ? total * 2 : total); k++) {
+            JSONObject t = a.optJSONObject(k % total);
             if (t == null) continue;
             boolean on = t.optBoolean("done");
+            if (leftFirst && on != k >= total) continue;
             if (on) done++;
             RemoteViews r = new RemoteViews(c.getPackageName(), line);
             r.setImageViewResource(R.id.mark, on ? R.drawable.ic_check : R.drawable.ic_ring);
@@ -194,6 +196,12 @@ final class Widgets {
         return v;
     }
 
+    /** 좁은 칸에서는 앞의 그림과 시각을 빼고 제목만 */
+    static String bare(String s) {
+        String x = s.replaceFirst("^[^0-9A-Za-z가-힣]+", "").replaceFirst("^\\d{1,2}:\\d{2}\\s+", "");
+        return x.isEmpty() ? s : x;
+    }
+
     /** w·h 는 dp. tight = 다른 것과 함께 놓는 작은 달력 */
     static Bitmap month(Context c, JSONObject d, LocalDate today, int w, int h, boolean tight) {
         float s = Math.min(c.getResources().getDisplayMetrics().density, 1400f / Math.max(w, h));   // 위젯에 넣을 수 있는 그림 크기 한도
@@ -235,7 +243,7 @@ final class Widgets {
                 if (e == null || e.optInt("d") != n) continue;
                 moved = e.optBoolean("wo");
                 JSONArray a = e.optJSONArray("t");
-                for (int j = 0; a != null && j < a.length(); j++) words.add(a.optString(j));
+                for (int j = 0; a != null && j < a.length(); j++) words.add(tight ? bare(a.optString(j)) : a.optString(j));
                 count = Math.max(e.optInt("n"), a == null ? 0 : a.length());
             }
             if (moved) { fill.setColor(c.getColor(R.color.green)); g.drawCircle(x + cw / 2 + 11, y + 8, 2.4f, fill); }   // 운동한 날

@@ -158,6 +158,9 @@ public class AppTest {
         Widgets.mark(c, "t2", true);
         assertTrue(Store.data(c).getJSONArray("todos").getJSONObject(2).getBoolean("done"));
         assertFalse("가짜 열쇠로는 체크되지 않는다", Widgets.send(c, Store.obj("op", "done", "id", "t2")));
+        assertEquals("아침 운동", Widgets.bare("🏃 아침 운동"));
+        assertEquals("모임", Widgets.bare("18:30 모임"));
+        assertEquals("🎂", Widgets.bare("🎂"));
         assertEquals("1.23억", Widgets.won(123450000));
         assertEquals("-3,000원", Widgets.won(-3000));
     }

@@ -8,9 +8,9 @@
 <ImageView android:id="@+id/add" android:layout_width="40dp" android:layout_height="40dp" android:padding="8dp" android:src="@drawable/ic_plus" android:contentDescription="@string/add_todo" />
 </LinearLayout>
 <LinearLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
-<ImageView android:id="@+id/picture" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="56" android:scaleType="fitXY" android:contentDescription="@string/d_calendar" />
+<ImageView android:id="@+id/picture" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="56" android:scaleType="fitXY" android:background="@drawable/bg_part" android:padding="6dp" android:contentDescription="@string/d_calendar" />
 <LinearLayout android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="44" android:layout_marginStart="10dp" android:orientation="vertical">
-<FrameLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
+<FrameLayout android:background="@drawable/bg_part" android:paddingStart="9dp" android:paddingEnd="8dp" android:paddingTop="3dp" android:paddingBottom="3dp" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
 <ListView android:id="@+id/list" android:layout_width="match_parent" android:layout_height="match_parent" android:divider="@null" android:dividerHeight="0dp" />
 <TextView android:id="@+id/empty" android:layout_width="match_parent" android:layout_height="match_parent" android:gravity="center" android:textColor="@color/soft" android:textSize="13sp" />
 </FrameLayout>
