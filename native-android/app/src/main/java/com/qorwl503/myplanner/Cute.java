@@ -170,11 +170,11 @@ final class Cute {
     private void square(float x, float y, float S, int tint, String icon, String main, String sub) {
         pen.setColor(tint); pen.setStrokeWidth(2);
         g.drawRoundRect(x + 1, y + 1, x + S - 1, y + S - 1, 17, 17, pen);
-        float iw = S * .42f, all = iw * 28 / 32 + 2 + S * .215f * 1.2f + S * .16f * 1.2f, top = y + (S - all) / 2;
+        float iw = S * .39f, all = iw * 28 / 32 + 1 + S * .41f, top = y + (S - all) / 2;
         icon(icon, x + (S - iw) / 2, top, iw, tint);
-        top += iw * 28 / 32 + 2;
-        center(main, S * .215f, FG, x + S / 2, top + S * .129f, S - 8);
-        center(sub, S * .16f, SUB, x + S / 2, top + S * .258f + S * .096f, S - 13);
+        top += iw * 28 / 32 + 1;
+        center(main, S * .215f, FG, x + S / 2, top + S * .125f, S - 10);
+        center(sub, S * .16f, SUB, x + S / 2, top + S * .32f, S - 16);
         words.append(main).append(' ').append(sub).append(". ");
     }
 
@@ -279,7 +279,7 @@ final class Cute {
 
     // ── 돈
     private void money(float x, float y, float w, float h, boolean side) {
-        float bw = side ? (w - 21) / 2 : w, bh = side ? h : (h - 9) / 2;
+        float bw = side ? (w - 21) / 2 : w, bh = side ? h : (h - 15) / 2;
         JSONObject sp = d.optJSONObject("spend"), L = d.optJSONObject("living"), A = d.optJSONObject("asset");
         if (L != null && !(L.optDouble("total") > 0)) L = null;
         double spend = sp != null ? sp.optDouble("total") : d.optDouble("spent", 0);
@@ -295,8 +295,8 @@ final class Cute {
             block(x, y, bw, bh, "이달 지출", "", won(man(spend)), "", best == null ? "" : "많이 쓴 곳", SUB, best == null ? "" : best.optString(0).split("·")[0] + " " + man(best.optDouble(2)), FG, new float[0]);
         }
         fill.setColor(LINE);
-        if (side) g.drawRect(x + bw + 10, y, x + bw + 11, y + h, fill); else g.drawRect(x, y + bh + 1, x + w, y + bh + 2, fill);
-        float ax = side ? x + bw + 21 : x, ay = side ? y : y + bh + 9;
+        if (side) g.drawRect(x + bw + 10, y, x + bw + 11, y + h, fill); else g.drawRect(x, y + bh + 7, x + w, y + bh + 8, fill);
+        float ax = side ? x + bw + 21 : x, ay = side ? y : y + bh + 15;
         if (A == null) { block(ax, ay, bw, bh, "총자산", "", "–", "", "", SUB, "", SUB, new float[0]); return; }
         List<JSONArray> mix = new ArrayList<>();
         double sum = 0;
