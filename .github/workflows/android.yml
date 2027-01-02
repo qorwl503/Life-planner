@@ -1,6 +1,7 @@
 # 🤖 MyPlanner 안드로이드 앱 — 가상 폰에서 시험하고 시험용 앱 파일을 보관함에 남긴다
 #
-# 시험용 서명이라 빌드마다 서명이 달라진다. 실제로 쓸 앱은 고정 서명 열쇠로 따로 만든다.
+# build 는 시험용 서명이고 서명 열쇠를 볼 수 없다. release 만, 그것도 main 에서 시험이 통과한 뒤에만 열쇠를 쓴다.
+# 남이 만든 액션은 내용이 몰래 바뀌지 않게 커밋 번호로 고정한다.
 # 화면은 사이트를 그대로 불러오므로 native-android/ 나 이 파일이 바뀔 때만 돈다.
 name: 안드로이드 앱 빌드
 
@@ -20,12 +21,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3   # v4
         with:
           distribution: temurin
           java-version: 21
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a   # v4
         with:
           gradle-version: '8.13'
 
@@ -39,7 +40,7 @@ jobs:
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
 
       - name: 가상 폰에서 시험
-        uses: reactivecircus/android-emulator-runner@v2
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d   # v2
         with:
           api-level: 35
           arch: x86_64
@@ -51,10 +52,61 @@ jobs:
 
       - name: 시험 결과 보관
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02   # v4
         with:
           name: android-test
           path: |
             native-android/app/build/outputs/apk/debug/app-debug.apk
             native-android/app/build/reports
             native-android/shots
+
+  release:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: android-release   # 서명 열쇠는 이 환경에만 있고 main 에서만 열린다
+    permissions:
+      contents: write
+    concurrency: android-release
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3   # v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a   # v4
+        with:
+          gradle-version: '8.13'
+          cache-disabled: true   # 열쇠를 쓰는 빌드는 다른 빌드와 아무것도 나누지 않는다
+
+      - name: 정식 앱 만들기
+        working-directory: native-android
+        env:
+          P12: ${{ secrets.MYPLANNER_SIGN_P12 }}
+          MYPLANNER_SIGN_PASS: ${{ secrets.MYPLANNER_SIGN_PASS }}
+          MYPLANNER_SIGN_FILE: ${{ runner.temp }}/sign.p12
+        run: |
+          umask 077
+          trap 'rm -f "$MYPLANNER_SIGN_FILE"' EXIT
+          printf %s "$P12" | base64 -d > "$MYPLANNER_SIGN_FILE"
+          unset P12
+          gradle assembleRelease --no-daemon
+
+      - name: 서명 확인
+        run: |
+          cp native-android/app/build/outputs/apk/release/app-release.apk MyPlanner.apk
+          tool=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)
+          got=$("$tool/apksigner" verify --print-certs MyPlanner.apk | sed -n 's/.*certificate SHA-256 digest: //p' | head -1)
+          want=$(jq -r '.[0].target.sha256_cert_fingerprints[0]' .well-known/assetlinks.json | tr -d ':' | tr 'A-F' 'a-f')
+          echo "$got"; test -n "$got" && test "$got" = "$want"
+          ! "$tool/aapt2" dump badging MyPlanner.apk | grep -q application-debuggable
+
+      - name: 설치 파일 공개
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view android >/dev/null 2>&1 || gh release create android --title "MyPlanner 안드로이드" --notes "플래너의 [MyPlanner 앱 받기] 버튼이 여는 설치 파일이에요."
+          gh release upload android MyPlanner.apk --clobber

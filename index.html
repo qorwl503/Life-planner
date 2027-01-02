@@ -33953,6 +33953,18 @@ function openSettingsModal() {
         </div>
       </button>
 
+      <!-- 🔓 잃어버린 폰 -->
+      <button onclick="resetPhoneLinks()" style="width:100%; padding:14px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); border-radius:var(--radius-md); cursor:pointer; font-family:inherit; text-align:left; margin-bottom:10px;">
+        <div style="display:flex; align-items:center; gap:10px;">
+          <span style="font-size:20px;">🔓</span>
+          <div style="flex:1;">
+            <div style="font-size:13px; font-weight:600;">모든 폰 연결 끊기</div>
+            <div style="font-size:11px; color:var(--text-tertiary); margin-top:1px;">폰을 잃어버렸을 때 · 자동 기록과 위젯이 멈춰요</div>
+          </div>
+          <i class="ti ti-chevron-right" style="color:var(--text-tertiary);"></i>
+        </div>
+      </button>
+
       <!-- 📱 위젯 -->
       <button onclick="closeModal(); setTimeout(()=>openWidgetGuide(),100);" style="width:100%; padding:14px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); border-radius:var(--radius-md); cursor:pointer; font-family:inherit; text-align:left; margin-bottom:10px;">
         <div style="display:flex; align-items:center; gap:10px;">
@@ -36824,6 +36836,7 @@ async function prepareAndroidLink(n) {
       await ensureUploadKey(false);
       await ensurePayAddress();
       await ensureWorkoutAddress();
+      if (!settings.widgetUsed) { settings.widgetUsed = true; saveData(); }   // 이 표시가 있어야 위젯 내용과 열쇠가 서버로 간다
       if (!relayToken('expense') || !relayToken('workout') || !settings.uploadKey) why = '서버에서 열쇠를 받지 못했어요. 인터넷을 확인하고 앱에서 [연결]을 다시 눌러 주세요.';
       else { try { forcePlanPush('안드로이드 연결'); } catch (e) {} }   // 위젯이 읽을 내용을 올려 둔다
     }
@@ -36853,6 +36866,27 @@ function openAndroidGuide(what) {
     <button onclick="closeModal(); document.getElementById('workout-capture-input')?.click();" style="width:100%; margin-top:10px; padding:11px; border:0.5px solid var(--border-tertiary); background:var(--bg-primary); color:var(--text-secondary); border-radius:10px; font-size:12px; cursor:pointer; font-family:inherit;">운동 화면 사진으로 넣기</button>` : ''}
     ${what === 'widget' ? '' : '<button onclick="openSyncLog()" style="width:100%; margin-top:6px; padding:11px; border:none; background:transparent; color:var(--text-tertiary); font-size:12px; cursor:pointer; font-family:inherit;">지난 자동 기록 보기 ›</button>'}
     <div style="margin-top:10px; font-size:11.5px; color:var(--text-tertiary);">🔒 대화, 인증번호, 다른 앱 알림은 폰 밖으로 나가지 않아요. 건강 기록은 운동만 읽어요.</div>`);
+}
+// 🔓 폰을 잃어버렸을 때 — 열쇠를 모두 새로 만들어 옛 폰이 읽지도 적지도 못하게 한다. 다른 기기에서도 누를 수 있다
+async function resetPhoneLinks() {
+  if (!photosReady()) { showToast('먼저 로그인해주세요'); return; }
+  if (!confirm('모든 폰의 자동 기록과 위젯 연결을 끊을까요?\n\n안드로이드 앱, 아이폰 단축어, 위젯이 모두 멈춰요. 계속 쓸 폰은 다시 연결해야 해요.\n적힌 기록은 그대로예요.')) return;
+  showToast('연결을 끊는 중…');
+  try {
+    for (const purpose of ['expense', 'workout']) {
+      const res = await fetch(pushServerUrl().replace(/\/+$/, '') + '/keys/issue', { method: 'POST', headers: await pushAuthHeaders(), body: JSON.stringify({ purpose }) });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok || !d.token) throw new Error(d.error || res.status);
+      settings.relayTokens = Object.assign({}, settings.relayTokens || {}, { [purpose]: d.token });
+      saveData(true);
+    }
+    if (!(await ensureUploadKey(true))) throw new Error('위젯 열쇠');
+    settings.widgetUsed = true;
+    if (!(await pushSummaryToServer())) throw new Error('위젯 열쇠');
+    alert('모든 폰의 연결을 끊었어요.\n계속 쓸 폰은 MyPlanner 앱에서 [다시 연결]을 눌러 주세요.\n\n잃어버린 폰에 플래너가 로그인돼 있었다면 비밀번호도 바꿔 주세요.');
+  } catch (e) {
+    alert('아직 다 끊지 못했어요 (' + String((e && e.message) || e).slice(0, 60) + ').\n인터넷을 확인하고 다시 눌러 주세요.');
+  }
 }
 function openAndroidApp() { location.href = androidIntent('setup'); }
 

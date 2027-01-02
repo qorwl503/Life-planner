@@ -36,26 +36,34 @@ final class Store {
         return g.generateKey();
     }
 
-    static synchronized void put(Context c, String name, JSONObject value) throws Exception {
+    static synchronized String seal(String value) throws Exception {
         Cipher x = Cipher.getInstance("AES/GCM/NoPadding");
         x.init(Cipher.ENCRYPT_MODE, key());
-        byte[] body = x.doFinal(value.toString().getBytes(StandardCharsets.UTF_8)), iv = x.getIV();
+        byte[] body = x.doFinal(value.getBytes(StandardCharsets.UTF_8)), iv = x.getIV();
         byte[] all = Arrays.copyOf(iv, iv.length + body.length);
         System.arraycopy(body, 0, all, iv.length, body.length);
-        prefs(c).edit().putString(name, Base64.encodeToString(all, Base64.NO_WRAP)).commit();
+        return Base64.encodeToString(all, Base64.NO_WRAP);
     }
 
-    static synchronized JSONObject get(Context c, String name) {
-        String s = prefs(c).getString(name, null);
+    /** 풀지 못하면 null */
+    static synchronized String open(String s) {
         if (s == null) return null;
         try {
             byte[] all = Base64.decode(s, Base64.NO_WRAP);
             Cipher x = Cipher.getInstance("AES/GCM/NoPadding");
             x.init(Cipher.DECRYPT_MODE, key(), new GCMParameterSpec(128, all, 0, 12));
-            return new JSONObject(new String(x.doFinal(all, 12, all.length - 12), StandardCharsets.UTF_8));
+            return new String(x.doFinal(all, 12, all.length - 12), StandardCharsets.UTF_8);
         } catch (Exception e) {
             return null;
         }
+    }
+
+    static void put(Context c, String name, JSONObject value) throws Exception { prefs(c).edit().putString(name, seal(value.toString())).commit(); }
+
+    static JSONObject get(Context c, String name) {
+        String s = open(prefs(c).getString(name, null));
+        if (s == null) return null;
+        try { return new JSONObject(s); } catch (JSONException e) { return null; }
     }
 
     /** 연결 정보: uid, widget, pay, workout. 없으면 빈 글자 */
@@ -90,7 +98,11 @@ final class Store {
     }
     private static boolean ok(String s, String re) { return s != null && s.matches(re); }
 
-    static void unlink(Context c) { prefs(c).edit().clear().commit(); }
+    /** 아직 못 보낸 결제 알림도 함께 버린다 */
+    static void unlink(Context c) {
+        androidx.work.WorkManager.getInstance(c).cancelAllWork();
+        prefs(c).edit().clear().commit();
+    }
 
     /** 화면에 보여 줄 마지막 결과. 결제·운동 내용은 남기지 않는다. */
     static void note(Context c, String slot, String result) {

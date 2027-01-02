@@ -18,7 +18,7 @@ public class PaySender extends Worker {
     @Override
     public Result doWork() {
         Context c = getApplicationContext();
-        String token = Store.link(c, "pay"), text = getInputData().getString("text");
+        String token = Store.link(c, "pay"), text = Store.open(getInputData().getString("sealed"));
         if (token.isEmpty() || text == null) return Result.failure();
         // 늦게 보내면 서버가 오늘 결제로 적으므로 알림이 온 날짜를 붙인다
         SimpleDateFormat day = new SimpleDateFormat("yyyy-MM-dd", Locale.US);

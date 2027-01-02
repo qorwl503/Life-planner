@@ -67,11 +67,13 @@ public class AppTest {
         assertFalse(PayFilter.shouldSend(A, "Facebook 페이스북", "광고", "5,000원 결제"));
         assertFalse(PayFilter.shouldSend(A, "가나은행", "입금", "30,000원 입금"));
         assertFalse(PayFilter.shouldSend(A, "토스", "송금", "30,000원 받았어요"));
+        assertFalse(PayFilter.shouldSend(A, "토스", "otp 123456", "5,000원 결제"));
+        assertTrue("가게 이름 속 글자는 막지 않는다", PayFilter.shouldSend(A, "토스", "5,000원 결제", "HOTPOT"));
         assertEquals("토스\n4,500원 결제\n한빛상사", PayFilter.body("토스", "4,500원 결제", "한빛상사"));
     }
 
     @Test
-    public void linkNeedsOneTimeNumber() {
+    public void linkNeedsOneTimeNumber() throws Exception {
         assertFalse(Store.acceptLink(c, "", UID, KEY, TOKEN, TOKEN));
         String n = Store.newPair(c);
         assertFalse(Store.acceptLink(c, "다른번호", UID, KEY, TOKEN, TOKEN));
@@ -80,6 +82,10 @@ public class AppTest {
         assertFalse("한 번 쓴 번호는 다시 못 쓴다", Store.acceptLink(c, n, UID, KEY, TOKEN, TOKEN));
         assertEquals(TOKEN, Store.link(c, "pay"));
         assertFalse("열쇠가 그대로 적혀 있으면 안 된다", Store.prefs(c).getAll().toString().contains(TOKEN));
+        String sealed = Store.seal("토스 4,500원 결제");
+        assertFalse("보낼 글도 그대로 남지 않는다", sealed.contains("4,500"));
+        assertEquals("토스 4,500원 결제", Store.open(sealed));
+        assertEquals(null, Store.open("4,500원"));
         Store.newPair(c);
         Store.prefs(c).edit().putLong("pairAt", System.currentTimeMillis() - 11 * 60000).commit();
         assertFalse("10분이 지나면 못 쓴다", Store.acceptLink(c, Store.prefs(c).getString("pair", ""), UID, KEY, TOKEN, TOKEN));

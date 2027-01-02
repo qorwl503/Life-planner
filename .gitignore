@@ -15,3 +15,9 @@ share/
 mcp-test/
 staging-dist/
 tools/*.local.js
+
+# 서명 열쇠는 절대 올리지 않는다
+*.p12
+*.jks
+*.keystore
+*.dpapi

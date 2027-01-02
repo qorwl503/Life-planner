@@ -48,8 +48,10 @@ public class PayListener extends NotificationListenerService {
         seen.values().removeIf(at -> now - at > SAME_MS);
         if (seen.putIfAbsent(id, now) != null) return;
 
+        String sealed;   // 보낼 때까지 폰에 남는 글이라 암호화해서 둔다
+        try { sealed = Store.seal(PayFilter.body(label, title, body)); } catch (Exception e) { Store.note(this, "last", "알림을 보관하지 못했어요"); return; }
         WorkManager.getInstance(this).enqueue(new OneTimeWorkRequest.Builder(PaySender.class)
-            .setInputData(new Data.Builder().putString("text", PayFilter.body(label, title, body)).putLong("at", sbn.getPostTime()).build())
+            .setInputData(new Data.Builder().putString("sealed", sealed).putLong("at", sbn.getPostTime()).build())
             .setConstraints(new Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
             .setBackoffCriteria(BackoffPolicy.LINEAR, 30, TimeUnit.SECONDS).build());
     }

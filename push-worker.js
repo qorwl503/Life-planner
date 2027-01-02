@@ -69,7 +69,7 @@ export default {
       if (url.pathname.startsWith('/backup/') && request.method === 'POST') return await handleBackup(request, env, url);
       if (url.pathname === '/holidays') return json({ days: await getHolidays(env) });
       if (url.pathname === '/version') return json({ version: WORKER_VERSION, routes: ROUTE_LIST, relayReady: !!env.FIREBASE_SA });
-      if (url.pathname === '/widget' && request.method === 'GET') return await handleWidget(env, url);
+      if (url.pathname === '/widget' && request.method === 'GET') return await handleWidget(env, url, request);
       if (url.pathname === '/widget/todo' && request.method === 'POST') return await handleWidgetTodo(request, env, url);
       if (url.pathname === '/ai/key' && request.method === 'POST') return await handleAIKey(request, env);
       if (url.pathname === '/ai/status') return await handleAIStatus(request, env);
@@ -1292,9 +1292,10 @@ async function livePlan(env, uid, key, plan, date) {
 // 📱 홈 화면·잠금화면 위젯이 읽는 곳 (Scriptable 앱의 스크립트가 부른다).
 //   앱이 올려둔 '오늘 정리' 와 시간 일정을 짧게 내준다.
 //   웹 앱은 iOS 위젯을 직접 못 만들어서, 위젯 앱이 이 주소를 읽어 그린다.
-async function handleWidget(env, url) {
-  const uid = String(url.searchParams.get('uid') || '');
-  const key = String(url.searchParams.get('key') || '');
+async function handleWidget(env, url, request) {
+  // 안드로이드 앱은 열쇠를 머리말로 보낸다 (주소는 기록에 남을 수 있다). 주소에 넣는 옛 방식은 아이폰 위젯이 쓴다
+  const uid = String(request.headers.get('X-Widget-Uid') || url.searchParams.get('uid') || '');
+  const key = String(request.headers.get('X-Widget-Key') || url.searchParams.get('key') || '');
   if (!/^[A-Za-z0-9_-]{8,128}$/.test(uid) || !key) return json({ error: '주소가 올바르지 않아요' }, 400);
   if (!env.PUSH_KV) return json({ error: '서버 저장소가 없어요' }, 500);
 
@@ -1500,8 +1501,8 @@ function widgetView(plan, date) {
 //   그 사이에도 위젯에는 바로 보이도록 서버의 위젯 내용에 덧씌워 둔다.
 async function handleWidgetTodo(request, env, url) {
   const body = await request.json().catch(() => ({}));
-  const uid = String(url.searchParams.get('uid') || body.uid || '');
-  const key = String(url.searchParams.get('key') || body.key || '');
+  const uid = String(request.headers.get('X-Widget-Uid') || url.searchParams.get('uid') || body.uid || '');
+  const key = String(request.headers.get('X-Widget-Key') || url.searchParams.get('key') || body.key || '');
   if (!/^[A-Za-z0-9_-]{8,128}$/.test(uid) || !key) return json({ error: '주소가 올바르지 않아요' }, 400);
   if (!env.PUSH_KV) return json({ error: '서버 저장소가 없어요' }, 500);
   if (!env.FIREBASE_SA) return json({ error: '서버 준비가 아직 안 됐어요' }, 503);
