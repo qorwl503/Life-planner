@@ -99,15 +99,17 @@ final class Widgets {
         RemoteViews v = new RemoteViews(c.getPackageName(), wide ? R.layout.widget_all_wide : R.layout.widget_all);
         todos(c, d, fresh, 300, v, R.layout.row_todo_small);
         cash(c, d, 300, v);
-        // 레이아웃의 비율과 같은 크기로 그려야 글자가 눌리지 않는다: 여백 24, 머리 44, 사이 8, 달력 안쪽 12, 달력 제목 20
+        // 레이아웃의 비율과 같은 크기로 그려야 글자가 눌리지 않는다: 여백 24, 머리 44, 사이 8, 달력 안쪽 12, 달력 제목과 선 24
         int iw = Math.max(160, w - 24), ih = Math.max(160, h - 24 - 44);
-        v.setImageViewBitmap(R.id.picture, month(c, d, LocalDate.now(), (wide ? Math.round((iw - 10) * .56f) : iw) - 12, (wide ? ih : Math.round((ih - 8) * .56f)) - 32, true));
+        v.setImageViewBitmap(R.id.picture, month(c, d, LocalDate.now(), (wide ? Math.round((iw - 10) * .56f) : iw) - 12, (wide ? ih : Math.round((ih - 8) * .56f)) - 36, true));
         JSONObject wo = d.optJSONObject("workout"), as = d.optJSONObject("asset");
         v.setTextViewText(R.id.h_cal, LocalDate.now().getMonthValue() + "월 달력" + (wo != null && wo.optInt("mDone") > 0 ? "  ·  운동 " + wo.optInt("mDone") + "일" : ""));
         v.setTextViewText(R.id.l2, as != null && as.optDouble("debt", 0) > 0 ? "순자산" : "총자산");
         int more = !wide && h < 400 ? View.GONE : View.VISIBLE;   // 낮게 줄이면 제목과 금액만
         v.setViewVisibility(R.id.s1, more);
         v.setViewVisibility(R.id.s2, more);
+        v.setViewVisibility(R.id.ln1, more);
+        v.setViewVisibility(R.id.ln2, more);
         JSONArray dd = fresh ? d.optJSONArray("ddays") : null;
         JSONObject x = dd == null ? null : dd.optJSONObject(0);
         v.setViewVisibility(R.id.dday, x == null ? View.GONE : View.VISIBLE);
@@ -231,6 +233,10 @@ final class Widgets {
         JSONObject hol = d.optJSONObject("hol");
         float big = tight ? 12 : 13, small = tight ? 8.5f : 9.5f, from = tight ? 21 : 26, step = tight ? 10 : 12;
         int lines = Math.max(0, (int) ((ch - (tight ? 13 : 19)) / step));
+        if (tight) {   // 주와 주 사이 가는 선
+            fill.setColor(c.getColor(R.color.l_cal));
+            for (int i = 0; i < weeks; i++) g.drawRect(0, top + i * ch - 1.2f, w, top + i * ch - .6f, fill);
+        }
         for (int n = 1; n <= len; n++) {
             int k = lead + n - 1;
             float x = k % 7 * cw, y = top + k / 7 * ch;
