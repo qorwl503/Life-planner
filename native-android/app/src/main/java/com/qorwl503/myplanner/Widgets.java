@@ -122,7 +122,7 @@ final class Widgets {
             JSONObject t = a.optJSONObject(k % total);
             if (t == null) continue;
             boolean on = t.optBoolean("done");
-            if (leftFirst && on != k >= total) continue;
+            if (leftFirst && on != (k >= total)) continue;
             if (on) done++;
             RemoteViews r = new RemoteViews(c.getPackageName(), line);
             r.setImageViewResource(R.id.mark, on ? R.drawable.ic_check : R.drawable.ic_ring);
