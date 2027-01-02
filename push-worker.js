@@ -40,7 +40,7 @@
 // CORS 헤더를 만들 때 쓰려고 이번 요청의 env 를 잠깐 들고 있는다.
 // ALLOWED_ORIGIN 은 배포마다 고정된 값이라, 요청이 겹쳐도 결과가 달라지지 않는다.
 // 배포가 실제로 반영됐는지 주소창에서 확인하려고 둔다. 코드를 고칠 때마다 올린다.
-const WORKER_VERSION = '2027-01-02.4';
+const WORKER_VERSION = '2027-01-02.5';
 const ROUTE_LIST = ['/push/subscribe', '/push/unsubscribe', '/push/test', '/push/send',
   '/push/plan', '/push/status', '/relay/workout', '/relay/expense', '/relay/ping', '/widget', '/version', '/keys/status', '/keys/issue', '/keys/revoke', '/account/delete', '/widget/todo', '/holidays', '/backup/now', '/backup/list', '/backup/get', '/backup/restore', '/backup/status'];
 
@@ -72,7 +72,7 @@ export default {
       if (url.pathname === '/widget' && request.method === 'GET') return await handleWidget(env, url, request);
       if (url.pathname === '/widget/todo' && request.method === 'POST') return await handleWidgetTodo(request, env, url);
       if (url.pathname === '/ai/key' && request.method === 'POST') return await handleAIKey(request, env);
-      if ((url.pathname === '/youtube/search' || url.pathname === '/youtube/key') && request.method === 'POST') return await handleYoutube(request, env, url);
+      if (url.pathname === '/youtube/key' && request.method === 'POST') return await handleYoutubeKey(request, env);
       if (url.pathname === '/ai/status') return await handleAIStatus(request, env);
       if (url.pathname.startsWith('/ai/') && request.method === 'POST') return await handleAI(request, env, url);
       if (url.pathname === '/push/status') return await handleStatus(request, env, url);
@@ -181,34 +181,21 @@ async function handleAIKey(request, env) {
   await saveOwnerAIKey(env, key);
   return json({ ok: true, saved: true });
 }
-// 🎬 유튜브 검색 (주인만) — 키를 기기에만 두면 폰을 바꿀 때마다 끊긴다. 금고에 두고 서버가 대신 찾는다
-async function youtubeFind(key, q, max, order) {
-  const u = 'https://www.googleapis.com/youtube/v3/search?' + new URLSearchParams({ part: 'snippet', type: 'video', relevanceLanguage: 'ko', maxResults: String(max), order, q });
-  const r = await fetch(u, { headers: { 'X-Goog-Api-Key': key } });
-  const d = await r.json().catch(() => ({}));
-  if (r.ok) return { items: d.items || [] };
-  const why = (d.error && d.error.errors && d.error.errors[0] && d.error.errors[0].reason) || '';
-  return { error: /quota|rateLimit/i.test(why) ? '오늘 유튜브 검색 한도를 다 썼어요. 내일 다시 돼요' : '유튜브가 이 열쇠를 받아 주지 않아요', reason: String(why || r.status).slice(0, 40) };
-}
-async function handleYoutube(request, env, url) {
+// 🎬 유튜브 열쇠 금고 (주인 로그인만). 이 열쇠는 플래너 주소에서 쓸 때만 구글이 받아 주므로 서버가 대신 찾지 않는다.
+//    앱은 받아서 켜져 있는 동안만 쓰고 기기에 적어 두지 않는다 → 폰을 바꿔도 이어진다
+async function handleYoutubeKey(request, env) {
   const { err } = await requireOwnerToken(request, env);
   if (err) return err;
   const body = await request.json().catch(() => ({}));
-  if (url.pathname === '/youtube/key') {
-    if (body.remove === true) { await env.PUSH_KV.delete(YTKEY_KV); return json({ ok: true, removed: true }); }
-    const key = String(body.key || '').trim();
-    if (!/^AIza[A-Za-z0-9_-]{30,60}$/.test(key)) return json({ error: '키 모양이 이상해요' }, 400);
-    const t = await youtubeFind(key, '스트레칭', 1, 'relevance');   // 되는 열쇠만 넣는다
-    if (t.error) return json({ error: t.error, reason: t.reason }, 400);
-    await saveOwnerAIKey(env, key, YTKEY_KV);
-    return json({ ok: true, saved: true });
+  if (body.remove === true) { await env.PUSH_KV.delete(YTKEY_KV); return json({ ok: true, removed: true }); }
+  if (body.get === true) {
+    const saved = await loadOwnerAIKey(env, YTKEY_KV);
+    return saved ? json({ ok: true, key: saved }) : json({ error: '아직 옮겨 온 유튜브 열쇠가 없어요', noKey: true }, 404);
   }
-  const q = String(body.q || '').trim().slice(0, 100), order = ['relevance', 'date', 'viewCount', 'rating'].includes(body.order) ? body.order : 'relevance';
-  if (!q) return json({ error: '검색어가 없어요' }, 400);
-  const key = await loadOwnerAIKey(env, YTKEY_KV);
-  if (!key) return json({ error: '유튜브 열쇠를 한 번만 넣어 주세요', noKey: true }, 404);
-  const r = await youtubeFind(key, q, Math.max(1, Math.min(15, Number(body.max) || 8)), order);
-  return json(r, r.error ? 502 : 200);
+  const key = String(body.key || '').trim();
+  if (!/^AIza[A-Za-z0-9_-]{30,60}$/.test(key)) return json({ error: '키 모양이 이상해요' }, 400);
+  await saveOwnerAIKey(env, key, YTKEY_KV);
+  return json({ ok: true, saved: true });
 }
 async function handleAIStatus(request, env) {
   let who;

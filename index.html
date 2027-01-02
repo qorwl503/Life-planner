@@ -28494,11 +28494,20 @@ function ytVideos(items) {
   }));
 }
 
-// 유튜브 열쇠를 서버 금고에 넣는다. 들어간 걸 확인한 뒤에만 이 기기에서 지운다
-async function saveYoutubeKey(key) {
-  const r = await fetch(aiServerUrl() + '/youtube/key', { method: 'POST', headers: await pushAuthHeaders(), body: JSON.stringify({ key }) });
+// 유튜브 열쇠 금고. 받은 열쇠는 앱이 켜져 있는 동안만 들고 있고 기기에는 적지 않는다
+let ytKeyMem = '';
+async function ytVault(body) {
+  const r = await fetch(aiServerUrl() + '/youtube/key', { method: 'POST', headers: await pushAuthHeaders(), cache: 'no-store', body: JSON.stringify(body) });
   const d = await r.json().catch(() => ({}));
-  if (!r.ok || !d.ok) return d.error || '서버 응답이 없어요 (' + r.status + ')';
+  return r.ok && d.ok ? d : { error: d.error || '서버 응답이 없어요 (' + r.status + ')', noKey: !!d.noKey };
+}
+// 금고에서 똑같이 다시 꺼내지는 걸 확인한 뒤에만 이 기기에서 지운다
+async function saveYoutubeKey(key) {
+  const a = await ytVault({ key });
+  if (a.error) return a.error;
+  const b = await ytVault({ get: true });
+  if (b.key !== key) return b.error || '저장이 아직 확인되지 않았어요. 1분 뒤 다시 눌러 주세요';
+  ytKeyMem = key;
   localStorage.removeItem('youtube_api_key');
   return '';
 }
@@ -28521,15 +28530,12 @@ async function searchYoutube(query, maxResults = 8, order = 'relevance') {
   }
 
   try {
-    // 이 기기에 넣어 둔 열쇠가 없으면 서버 금고의 열쇠로 찾는다 → 폰을 바꿔도 이어진다
-    const apiKey = localStorage.getItem('youtube_api_key');
+    // 이 기기에 열쇠가 없으면 서버 금고에서 받아 쓴다 → 폰을 바꿔도 이어진다
+    let apiKey = localStorage.getItem('youtube_api_key') || ytKeyMem;
     if (!apiKey) {
-      const r = await fetch(aiServerUrl() + '/youtube/search', { method: 'POST', headers: await pushAuthHeaders(), body: JSON.stringify({ q: query, max: maxResults, order }) });
-      const d = await r.json().catch(() => ({}));
-      if (!r.ok || d.error) return { error: d.error || '서버 응답이 없어요 (' + r.status + ')', noKey: !!d.noKey };
-      const list = ytVideos(d.items);
-      ytCache[cacheKey] = { data: list, time: Date.now() };
-      return list;
+      const v = await ytVault({ get: true });
+      if (v.error) return { error: v.noKey ? '이전 폰의 플래너에서 [다른 기기에서도 유튜브 검색 쓰기]를 한 번 눌러 주세요' : v.error };
+      apiKey = ytKeyMem = v.key;
     }
 
     // order: relevance(관련성), date(최신순), viewCount(조회수순), rating(평점순)
@@ -28639,7 +28645,6 @@ async function loadVideosInto(containerId, query, maxResults = 8, order = 'relev
     </div>
     <div style="display:flex; gap:8px; margin-top:10px;">
       <button onclick="openExt('https://www.youtube.com/results?search_query=' + encodeURIComponent(${jsString(query)}))" style="flex:1; min-height:44px; border:none; border-radius:var(--radius-md); background:var(--bg-secondary); color:var(--text-primary); font-size:13px;">유튜브에서 바로 찾기</button>
-      ${result.noKey ? `<button onclick="openAIKeyModal()" style="flex:1; min-height:44px; border:none; border-radius:var(--radius-md); background:var(--bg-secondary); color:var(--text-primary); font-size:13px;">열쇠 넣기</button>` : ''}
     </div>`;
     return;
   }
@@ -32006,6 +32011,7 @@ async function saveAIKey() {
       try { ytErr = await saveYoutubeKey(ytKey); } catch (e) { ytErr = '인터넷을 확인해 주세요'; }
       Object.keys(ytCache).forEach(k => delete ytCache[k]);
       showToast(ytErr ? '유튜브 열쇠는 이 기기에만 저장했어요: ' + ytErr : '유튜브 열쇠를 저장했어요. 모든 기기에서 돼요');
+      if (!document.getElementById('ai-key-input').value.trim()) { closeModal(); render(); return; }   // 유튜브 열쇠만 넣은 것
       render();
     } else {
       localStorage.removeItem('youtube_api_key');   // 비우면 서버 금고의 열쇠를 쓴다
