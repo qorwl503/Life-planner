@@ -9,9 +9,12 @@
     <color name="red">#C0392B</color>
     <color name="blue">#2F6DB5</color>
     <color name="today">#E3DAF3</color>
+    <bool name="light">true</bool>
     <style name="App" parent="@android:style/Theme.DeviceDefault.DayNight">
         <item name="android:windowNoTitle">true</item>
         <item name="android:windowActionBar">false</item>
+        <item name="android:windowLightStatusBar">@bool/light</item>
+        <item name="android:windowLightNavigationBar">@bool/light</item>
         <item name="android:windowBackground">@color/page</item>
         <item name="android:colorAccent">@color/accent</item>
     </style>
