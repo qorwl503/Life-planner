@@ -180,6 +180,11 @@ public class AppTest {
     public void screensOpen() throws Exception {
         c.startActivity(new Intent(c, SetupActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         shot("setup");
+        android.graphics.drawable.Drawable icon = c.getPackageManager().getApplicationIcon(c.getPackageName());
+        Bitmap b = Bitmap.createBitmap(300, 300, Bitmap.Config.ARGB_8888);
+        icon.setBounds(0, 0, 300, 300);
+        icon.draw(new android.graphics.Canvas(b));
+        save(b, "icon");
         Store.put(c, "link", Store.obj("uid", UID, "widget", KEY, "pay", TOKEN, "workout", TOKEN));
         c.startActivity(new Intent(c, AddActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         shot("add");
