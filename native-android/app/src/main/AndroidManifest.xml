@@ -42,6 +42,10 @@
                 <data android:scheme="https" android:host="myplanner.pages.dev" />
             </intent-filter>
         </activity>
+        <!-- 없으면 플래너를 열 때 앱이 꺼진다 (라이브러리가 '저장 공간 관리' 바로가기를 켠다) -->
+        <activity android:name="com.google.androidbrowserhelper.trusted.ManageDataLauncherActivity" android:exported="false">
+            <meta-data android:name="android.support.customtabs.trusted.MANAGE_SPACE_URL" android:value="https://myplanner.pages.dev/" />
+        </activity>
         <activity android:name="com.google.androidbrowserhelper.trusted.NotificationPermissionRequestActivity" android:exported="false" />
         <service android:name="com.google.androidbrowserhelper.trusted.DelegationService" android:exported="true" android:enabled="true">
             <meta-data android:name="android.support.customtabs.trusted.SMALL_ICON" android:resource="@drawable/ic_check" />
