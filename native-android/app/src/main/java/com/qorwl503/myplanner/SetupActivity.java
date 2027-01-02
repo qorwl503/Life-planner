@@ -69,33 +69,38 @@ public class SetupActivity extends Activity {
                 .setPositiveButton("설정 열기", (d, w) -> openListener()).setNeutralButton("앱 정보", (d, w) -> openInfo()).show();
         });
 
-        boolean alerts = NotificationManagerCompat.from(this).areNotificationsEnabled();
-        step(alerts, "3. MyPlanner 알림 받기", "할 일 시각과 기록 결과를 알려줘요", alerts ? "설정" : "허용", v -> {
+        boolean alerts = Notice.on(this);
+        step(alerts, "3. 팝업과 할 일 알람", "결제·운동·수면을 적으면 팝업으로 알려주고, 할 일은 그 시각에 울려요", alerts ? "시험" : "허용", v -> {
             if (!alerts && Build.VERSION.SDK_INT >= 33 && !Store.prefs(this).getBoolean("askedAlerts", false)) {
                 Store.prefs(this).edit().putBoolean("askedAlerts", true).apply();
                 requestPermissions(new String[] { Manifest.permission.POST_NOTIFICATIONS }, 1);
-            } else open(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName()));
+            } else if (!alerts) open(Notice.settings(this));
+            else Alarms.ring(this, "test", Store.obj("at", new java.text.SimpleDateFormat("HH:mm", java.util.Locale.US).format(new java.util.Date()), "title", "팝업 시험", "note", "이렇게 떠요. 안 내려오면 알림 설정에서 팝업을 켜 주세요"), Alarms.loud(this));
         });
+        if (alerts) {
+            box.addView(check("할 일 시각에 알람 소리로 울리기 (진동·무음이어도)", "loud", true, () -> {}));
+            TextView more = text("알림 소리·팝업 설정 ›", 14, R.color.soft, false);
+            more.setMinHeight(dp(44));
+            more.setGravity(Gravity.CENTER_VERTICAL);
+            more.setPadding(dp(16), 0, 0, 0);
+            more.setOnClickListener(v -> open(Notice.settings(this)));
+            box.addView(more);
+        }
 
-        boolean health = Health.allowed(this), back = health && Health.has(this, Health.BACK);
-        step(health && back, "4. 갤럭시 워치 운동", !Health.supported() ? "안드로이드 14부터 쓸 수 있어요"
+        boolean health = Health.allowed(this), back = health && Health.has(this, Health.BACK), sleep = health && Health.has(this, Health.SLEEP), all = back && sleep;
+        step(all, "4. 갤럭시 워치 운동·수면", !Health.supported() ? "안드로이드 14부터 쓸 수 있어요"
             : health && !back ? "'백그라운드 접근'도 허용해야 앱을 안 열어도 적혀요"
-            : "먼저 삼성 헬스 → ⋮ → 설정 → 헬스 커넥트에서 운동 쓰기를 켜 주세요" + last("health"), health && back ? "지금 읽기" : "허용", v -> {
+            : health && !sleep ? "'수면'도 허용하면 수면 시간이 저절로 적혀요" + last("health")
+            : "먼저 삼성 헬스 → ⋮ → 설정 → 헬스 커넥트에서 운동과 수면 쓰기를 켜 주세요" + last("health"), all ? "지금 읽기" : "허용", v -> {
             if (!Health.supported()) return;
-            if (health && back) { SyncWorker.now(this); Toast.makeText(this, "새 운동을 찾고 있어요", Toast.LENGTH_SHORT).show(); box.postDelayed(this::draw, 6000); }
+            if (all) { SyncWorker.now(this); Toast.makeText(this, "새 운동과 수면을 찾고 있어요", Toast.LENGTH_SHORT).show(); box.postDelayed(this::draw, 6000); }
             else requestPermissions(Health.PERMISSIONS, 2);
         });
 
         step(false, "5. 홈 화면 위젯", "한 장에 다 보거나, 달력과 오늘로 나눠 놓을 수 있어요", "추가", v -> new AlertDialog.Builder(this).setTitle("어떤 위젯을 놓을까요?")
             .setItems(new String[] { "한눈에 — 달력과 오늘을 한 장에", "달력", "오늘 — 할 일·생활비·자산", "생활비·자산" }, (d, i) -> pin(new Class<?>[] { AllWidget.class, CalendarWidget.class, TodoWidget.class, MoneyWidget.class }[i])).show());
 
-        CheckBox hide = new CheckBox(this);
-        hide.setText("위젯에서 금액 가리기");
-        hide.setTextColor(getColor(R.color.ink));
-        hide.setMinHeight(dp(48));
-        hide.setChecked(Store.prefs(this).getBoolean("hideMoney", false));
-        hide.setOnCheckedChangeListener((v, on) -> { Store.prefs(this).edit().putBoolean("hideMoney", on).commit(); Widgets.draw(this); });
-        box.addView(hide);
+        box.addView(check("위젯에서 금액 가리기", "hideMoney", false, () -> Widgets.draw(this)));
 
         Button go = new Button(this);
         go.setText("플래너 열기");
@@ -111,6 +116,16 @@ public class SetupActivity extends Activity {
                 .setPositiveButton("끊기", (d, w) -> { Store.unlink(this); Widgets.draw(this); draw(); }).setNegativeButton("취소", null).show());
             box.addView(off);
         }
+    }
+
+    private CheckBox check(String label, String key, boolean first, Runnable then) {
+        CheckBox k = new CheckBox(this);
+        k.setText(label);
+        k.setTextColor(getColor(R.color.ink));
+        k.setMinHeight(dp(48));
+        k.setChecked(Store.prefs(this).getBoolean(key, first));
+        k.setOnCheckedChangeListener((v, on) -> { Store.prefs(this).edit().putBoolean(key, on).commit(); then.run(); });
+        return k;
     }
 
     private String last(String slot) {

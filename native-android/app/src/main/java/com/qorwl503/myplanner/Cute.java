@@ -31,8 +31,8 @@ final class Cute {
     static final int ALL = 0, MONTH = 1, TODAY = 2, MONEY = 3;
     private static final int WHITE = 0xFFFFFFFF;
     /** 밝은 화면은 미색, 어두운 화면은 먹색. 바탕(BG)은 배경 사진이 살짝 비친다 */
-    private final int BG, FG, SUB, LINE, TRACK, GREEN, RED, BLUE, PURPLE, PINK, LILAC;
-    private static final int[] HUE = { 0xFF2FBF83, 0xFF559DF5, 0xFF8A66E8, 0xFFF0A03C, 0xFFEE5A98 };
+    private final int BG, FG, SUB, LINE, TRACK, GREEN, RED, BLUE, PURPLE, PINK, LILAC, LEAF, BRICK;
+    private static final int[] HUE = { 0xFF6FA88B, 0xFF559DF5, 0xFF8A66E8, 0xFFF0A03C, 0xFFEE5A98 };
     private static final Map<String, String> HOL = Map.of("새해첫날", "신정", "부처님오신날", "석탄일", "크리스마스", "성탄절", "설날 연휴", "설 연휴", "국회의원선거일", "총선", "대통령 선거", "대선", "지방선거일", "지방선거", "크리스마스 이브", "이브", "국민주권의 날", "국민주권");
 
     /** 누르는 곳. id 가 있으면 할 일 체크, step 이 있으면 달 넘기기, 둘 다 없으면 할 일 추가 */
@@ -48,16 +48,18 @@ final class Cute {
     private final LocalDate now;
 
     /** w·h 는 dp, off 는 몇 달 뒤 달력인지 */
-    Cute(Context c, JSONObject d, boolean fresh, int kind, int w, int h, LocalDate now, int off, boolean dark) {
+    Cute(Context c, JSONObject d, boolean fresh, int kind, int w, int h, LocalDate now, int off, boolean dark, float room) {
         BG = dark ? 0xDB2B2A2F : 0xE0FAF4E6; FG = dark ? 0xFFF8F5F0 : 0xFF2F2A25; SUB = dark ? 0xFFB9B7BD : 0xFF6B645A;
         LINE = dark ? 0x52A5A3AB : 0x4D8A7F6E; TRACK = dark ? 0x59A5A3AB : 0x3D8A7F6E;
-        GREEN = dark ? 0xFF2FBF83 : 0xFF16875A; RED = dark ? 0xFFFF6A5C : 0xFFCF3F33; BLUE = dark ? 0xFF6AAAF8 : 0xFF2767BD;
+        GREEN = dark ? 0xFF8CBFA3 : 0xFF47755E; RED = dark ? 0xFFE29A90 : 0xFFAB5045;
+        LEAF = dark ? 0xFF4F836A : 0xFF5C8C74; BRICK = dark ? 0xFFAD6057 : 0xFFBC6A5F;   // 칠하는 색. 글씨색보다 한 단계 옅거나 짙다
+        BLUE = dark ? 0xFF6AAAF8 : 0xFF2767BD;
         PURPLE = dark ? 0xFF8A66E8 : 0xFF7751D9; PINK = dark ? 0xFFEE5A98 : 0xFFCF3877; LILAC = dark ? 0xFFB79CFF : 0xFF7751D9;
         this.d = d; this.fresh = fresh; this.now = now;
         linked = Store.linked(c);
         hide = Store.prefs(c).getBoolean("hideMoney", false);
         font(c);
-        float s = Math.min(c.getResources().getDisplayMetrics().density, (float) Math.sqrt(1700000f / (w * h)));   // 밝은 것·어두운 것 두 장이 위젯 그림 한도 안에 들게
+        float s = Math.min(c.getResources().getDisplayMetrics().density, (float) Math.sqrt(room / (w * h)));
         image = Bitmap.createBitmap(Math.round(w * s), Math.round(h * s), Bitmap.Config.ARGB_8888);
         g = new Canvas(image);
         g.scale(s, s);
@@ -72,8 +74,9 @@ final class Cute {
             today(cw + 8, 0, w - cw - 8, h);
         } else {
             float bh = Math.max(146, Math.min(230, Math.round(h * .31f)));
-            month(0, 0, w, h - bh - 8, off);
-            today(0, h - bh, w, bh);
+            float cw = Math.min(w, Math.max(300, Math.round(h * .68f))), x = (w - cw) / 2;   // 칸이 넓어도 뚱뚱해지지 않게 가운데에 그린다
+            month(x, 0, cw, h - bh - 8, off);
+            today(x, h - bh, cw, bh);
         }
     }
 
@@ -127,12 +130,12 @@ final class Cute {
             if (col == 0 || day == 1) { fill.setColor(LINE); g.drawRect(x, top, x + iw, top + .8f, fill); }
             JSONObject v = days.get(day), hd = hol == null ? null : hol.optJSONObject(first.withDayOfMonth(day).toString());
             boolean isToday = off == 0 && day == now.getDayOfMonth(), rest = hd != null && hd.optInt("h") == 1;
-            if (isToday) { fill.setColor(GREEN); g.drawCircle(cx, cy + .5f, B / 2, fill); }
+            if (isToday) { fill.setColor(LEAF); g.drawCircle(cx, cy + .5f, B / 2, fill); }
             center(String.valueOf(day), num, isToday ? WHITE : col == 0 || rest ? RED : col == 6 ? BLUE : FG, cx, cy + .5f, cw);
             if (v != null && v.optBoolean("wo") || isToday && didToday) { fill.setColor(GREEN); g.drawCircle(cx + (isToday ? B / 2 + 4 : day > 9 ? 12.5f : 9), cy - 1.7f, 2.7f, fill); }   // 운동한 날
             List<String> tags = new ArrayList<>();
             List<Integer> tone = new ArrayList<>();
-            if (rest) { tags.add(holiday(hd.optString("n"))); tone.add(RED); }
+            if (rest) { tags.add(holiday(hd.optString("n"))); tone.add(BRICK); }
             JSONArray t = v == null ? null : v.optJSONArray("t");
             String mark = v == null ? "" : v.optString("dd");
             for (int i = 0; t != null && i < t.length(); i++) {
@@ -246,7 +249,7 @@ final class Cute {
         float tw = text("오늘", 17, FG, x, y + 10, 0);
         text(count, 13, GREEN, x + tw + 7, y + 11, w - tw - 34);
         plus(x + w - 8, y + 10);
-        gauge(x, y + 25, w, 5, total > 0 ? new float[] { done.size() / (float) total } : new float[0], GREEN);
+        gauge(x, y + 25, w, 5, total > 0 ? new float[] { done.size() / (float) total } : new float[0], LEAF);
         words.append("오늘 할 일 ").append(count).append(". ");
         float top = y + 37, pitch = h > 170 ? 29 : 24;
         int room = Math.max(1, (int) ((h - 37 + 6) / pitch));
@@ -272,7 +275,7 @@ final class Cute {
     private void row(JSONObject t, boolean done, float x, float y, float w, float pitch, int more) {
         float cy = y + 8;
         if (done) {
-            fill.setColor(GREEN); g.drawCircle(x + 7.5f, cy, 7, fill);
+            fill.setColor(LEAF); g.drawCircle(x + 7.5f, cy, 7, fill);
             pen.setColor(WHITE); pen.setStrokeWidth(1.9f); lines(x + 4.2f, cy + .4f, x + 6.6f, cy + 2.8f, x + 10.8f, cy - 2.4f);
         } else { pen.setColor(SUB); pen.setStrokeWidth(1.7f); g.drawCircle(x + 7.5f, cy, 6.3f, pen); }
         String s = (t.optString("at").isEmpty() ? "" : t.optString("at") + " ") + t.optString("t");
@@ -293,7 +296,7 @@ final class Cute {
             double spent = L.optDouble("spent"), total = L.optDouble("total"), left = L.optDouble("left");
             boolean over = left < 0;
             block(x, y, bw, bh, "이달 생활비", sp != null && Math.abs(spend - spent) >= 10000 ? "전체 " + man(spend) : "", won(man(spent)), "목표 " + man(total), won(man(left)) + (over ? " 초과" : " 남음"), over ? RED : GREEN,
-                Math.round(spent / total * 100) + "%", over ? RED : GREEN, over ? new float[] { (float) (total / spent), (float) (1 - total / spent) } : new float[] { (float) (spent / total) }, GREEN, RED);
+                Math.round(spent / total * 100) + "%", over ? RED : GREEN, over ? new float[] { (float) (total / spent), (float) (1 - total / spent) } : new float[] { (float) (spent / total) }, LEAF, BRICK);
         } else {
             JSONArray cats = sp == null ? null : sp.optJSONArray("cats"), best = null;
             for (int i = 0; cats != null && i < cats.length(); i++) { JSONArray q = cats.optJSONArray(i); if (q != null && (best == null || q.optDouble(2) > best.optDouble(2))) best = q; }

@@ -73,7 +73,7 @@ test('알림: 안 함이면 지우고, 되돌리면 다시 예약', async () => 
   }
   const s = server([daily({ time: '09:00', alarmBefore: 0 })], [al(1, '약'), al(2, '약')]);
   await s.call('skip_todo', { todo_id: '1', date: day(1) }); assert.deepEqual(s.alerts(), [al(2, '약')], '그날 것만');
-  await s.call('skip_todo', { todo_id: '1', date: day(1), skip: false }); assert.deepEqual(s.alerts(), [al(1, '약'), al(2, '약')]);
+  await s.call('skip_todo', { todo_id: '1', date: day(1), skip: false }); assert.deepEqual(s.alerts(), [{ ...al(1, '약'), id: '1', day: day(1) }, al(2, '약')]);
 });
 test('그 사이 다른 기기가 바꾸면 덮어쓰지 않는다', async () => {
   const s = server([one()], [], (db) => { db.todos[0].title = '바뀜'; });

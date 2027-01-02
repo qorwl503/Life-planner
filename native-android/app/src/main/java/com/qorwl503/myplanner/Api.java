@@ -28,7 +28,7 @@ final class Api {
     static Reply relay(String path, String token, JSONObject body) throws IOException { return call(path, body, "X-Relay-Token", token); }
 
     static Reply widget(Context c, String path, JSONObject body) throws IOException {
-        return call(path, body, "X-Widget-Uid", Store.link(c, "uid"), "X-Widget-Key", Store.link(c, "widget"));   // 주소에 넣으면 기록에 남을 수 있다
+        return call(path, body, "X-Widget-Uid", Store.link(c, "uid"), "X-Widget-Key", Store.link(c, "widget"), "X-Native-Alarm", Notice.on(c) ? "1" : "0");   // 주소에 넣으면 기록에 남을 수 있다
     }
 
     private static Reply call(String path, JSONObject body, String... headers) throws IOException {

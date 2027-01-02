@@ -138,7 +138,7 @@ public class AppTest {
         JSONObject d = sample();
         Store.put(c, "link", Store.obj("uid", UID, "widget", KEY, "pay", TOKEN, "workout", TOKEN));
         Store.put(c, "data", d);
-        int[][] all = { { Cute.ALL, 340, 540 }, { Cute.ALL, 320, 430 }, { Cute.ALL, 380, 700 }, { Cute.ALL, 660, 430 }, { Cute.ALL, 250, 360 }, { Cute.MONTH, 340, 350 }, { Cute.MONTH, 660, 400 }, { Cute.MONTH, 200, 180 },
+        int[][] all = { { Cute.ALL, 340, 540 }, { Cute.ALL, 430, 540 }, { Cute.ALL, 320, 430 }, { Cute.ALL, 380, 700 }, { Cute.ALL, 660, 430 }, { Cute.ALL, 250, 360 }, { Cute.MONTH, 340, 350 }, { Cute.MONTH, 660, 400 }, { Cute.MONTH, 200, 180 },
             { Cute.TODAY, 340, 160 }, { Cute.TODAY, 340, 330 }, { Cute.TODAY, 150, 150 }, { Cute.MONEY, 340, 90 }, { Cute.MONEY, 160, 150 } };
         InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
             try {
@@ -150,6 +150,12 @@ public class AppTest {
                     int p = day.getPixel(day.getWidth() / 2, 8), n = dark.getPixel(day.getWidth() / 2, 8);
                     assertTrue("밝은 모드는 밝고 어두운 모드는 어두워야 한다", Color.luminance(p) > .8f && Color.luminance(n) < .05f);
                     assertTrue("바탕이 살짝 비쳐야 한다", Color.alpha(p) > 200 && Color.alpha(p) < 250 && Color.alpha(n) > 200 && Color.alpha(n) < 250);
+                    if (z[1] == 430) {   // 다섯 칸: 카드는 가운데, 양옆은 똑같이 빈다
+                        int y = day.getHeight() / 3, W = day.getWidth(), a = 0, b = W - 1;
+                        while (Color.alpha(day.getPixel(a, y)) == 0) a++;
+                        while (Color.alpha(day.getPixel(b, y)) == 0) b--;
+                        assertTrue("가운데여야 한다 " + a + " " + (W - 1 - b), a > 20 && Math.abs(a - (W - 1 - b)) <= 2);
+                    }
                     ViewGroup taps = v.findViewById(R.id.taps);
                     if (z[0] != Cute.MONEY) assertTrue("누를 곳이 있어야 한다", taps.getChildCount() >= 2);
                     for (int i = 0; i < taps.getChildCount(); i++) {
@@ -199,6 +205,52 @@ public class AppTest {
         Bitmap b = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888);
         v.draw(new android.graphics.Canvas(b));
         return b;
+    }
+
+    private android.app.Notification shown(String tag) {
+        for (android.service.notification.StatusBarNotification s : c.getSystemService(android.app.NotificationManager.class).getActiveNotifications())
+            if (s.getTag() != null && s.getTag().startsWith(tag)) return s.getNotification();
+        return null;
+    }
+    private boolean ringing() {
+        for (android.media.AudioPlaybackConfiguration a : c.getSystemService(android.media.AudioManager.class).getActivePlaybackConfigurations())
+            if (a.getAudioAttributes().getUsage() == android.media.AudioAttributes.USAGE_ALARM) return true;
+        return false;
+    }
+
+    /** 예약한 시각에 진짜로 팝업이 뜨고, 폰이 진동 모드여도 알람 소리가 나는지 */
+    @Test
+    public void alarmRingsOnTime() throws Exception {
+        sh("pm grant " + c.getPackageName() + " android.permission.POST_NOTIFICATIONS");
+        sh("input keyevent KEYCODE_HOME");
+        c.getSystemService(android.media.AudioManager.class).setRingerMode(android.media.AudioManager.RINGER_MODE_VIBRATE);
+        Store.put(c, "link", Store.obj("uid", UID, "widget", KEY, "pay", TOKEN, "workout", TOKEN));
+        java.time.ZonedDateTime at = java.time.ZonedDateTime.now(java.time.ZoneId.of("Asia/Seoul")).plusSeconds(75);
+        String day = at.toLocalDate().toString(), clock = at.toLocalTime().toString().substring(0, 5);
+        Store.put(c, "data", Store.obj("alerts", new JSONArray().put(Store.obj("on", day, "at", clock, "title", "한빛상사 전화하기", "note", "지어낸 메모", "id", "t1", "day", day))));
+        Alarms.schedule(c);
+        for (int i = 0; i < 100 && shown("todo") == null; i++) Thread.sleep(1000);
+        android.app.Notification n = shown("todo");
+        assertNotNull("시각이 되면 떠야 한다", n);
+        long late = System.currentTimeMillis() - Alarms.time(Store.data(c).getJSONArray("alerts").getJSONObject(0));
+        assertTrue("제때 울려야 한다: " + late, late >= 0 && late < 15000);
+        assertEquals(Notice.LOUD, n.getChannelId());
+        assertEquals(3, n.actions.length);
+        boolean rang = false;
+        for (int i = 0; i < 20 && !rang; i++) { rang = ringing(); Thread.sleep(250); }
+        save(InstrumentationRegistry.getInstrumentation().getUiAutomation().takeScreenshot(), "popup-alarm");
+        assertTrue("진동 모드여도 알람 소리가 나야 한다", rang);
+        n.actions[0].actionIntent.send();   // 끄기
+        for (int i = 0; i < 20 && (shown("todo") != null || ringing()); i++) Thread.sleep(500);
+        assertNull(shown("todo"));
+        assertFalse("끄면 조용해야 한다", ringing());
+        Thread.sleep(2000);
+        Notice.result(c, Store.obj("notice", Store.obj("title", "💳 가계부에 기록했어요", "body", "한빛상사 4,500원")));
+        Thread.sleep(1500);
+        save(InstrumentationRegistry.getInstrumentation().getUiAutomation().takeScreenshot(), "popup-pay");
+        assertEquals(android.app.NotificationManager.IMPORTANCE_HIGH, c.getSystemService(android.app.NotificationManager.class).getNotificationChannel(Notice.RECORD).getImportance());
+        assertNotNull(shown("r"));
+        c.getSystemService(android.app.NotificationManager.class).cancelAll();
     }
 
     /** 권한이 없으면 조용히 넘어가고, 허용하면 진짜 헬스 커넥트를 오류 없이 읽는다 */

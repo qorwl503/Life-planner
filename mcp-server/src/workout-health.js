@@ -45,3 +45,26 @@ export function putHealth(day, x, now) {
   }
   return { sessions: ss, filled: !!old };
 }
+
+// 😴 잠든 시간을 일어난 날(한국 시간)별로 모은다. 워치와 폰이 같은 밤을 각각 적으면 하나만 센다
+export function sleepDays(list, now) {
+  const rows = (Array.isArray(list) ? list : []).slice(0, 40).map((x) => {
+    const from = Number(x && x.from), to = Number(x && x.to), min = Number(x && x.minutes);
+    if (!(from > now - 8 * DAY) || !(to <= now + 300000) || to - from < 20 * 60000 || to - from > DAY || !(min >= 20)) return null;
+    return { from, to, minutes: Math.round(Math.min(min, (to - from) / 60000)) };
+  }).filter(Boolean).sort((a, b) => b.minutes - a.minutes);
+  const keep = [];
+  for (const x of rows) if (!keep.some((y) => Math.min(x.to, y.to) > Math.max(x.from, y.from))) keep.push(x);
+  const days = {}, k = (ms) => new Date(ms + 9 * 3600000).toISOString();
+  for (const x of keep.sort((a, b) => a.from - b.from)) {
+    const d = days[k(x.to).slice(0, 10)] ||= { minutes: 0, long: 0 };
+    d.minutes += x.minutes;
+    if (x.minutes > d.long) { d.long = x.minutes; d.from = k(x.from).slice(11, 16); d.to = k(x.to).slice(11, 16); }   // 낮잠이 아니라 긴 잠의 시각
+  }
+  return Object.keys(days).sort().map((date) => ({ date, minutes: days[date].minutes, hours: Math.min(16, Math.max(0.5, Math.round(days[date].minutes / 30) / 2)), from: days[date].from, to: days[date].to }));
+}
+// 넣어도 되나 — old: 지금 적힌 것, mine: 전에 워치가 적은 것
+export function putSleep(old, mine, hours) {
+  if (old === hours) return false;
+  return mine === undefined ? !old : old === mine;   // 처음이면 빈 날에만, 그다음은 워치가 적은 그대로일 때만(사용자가 고치거나 지우지 않음)
+}

@@ -27,9 +27,9 @@ import { readCash, matchCash, applyCash } from './cash.js';
 import { learnAutoBuy } from './autobuy.js';
 import { todoSport, sportsOf, todoToFinish, applyLink, autoLinked, setAuto, dayAfterTodo } from './workout-link.js';
 import { step, SIGNAL_SPORTS, already, kstDate, sessionsOf, isUnknown, fillKind, planAdd } from './workout-signal.js';
-import { cleanHealth, putHealth } from './workout-health.js';
+import { cleanHealth, putHealth, sleepDays, putSleep } from './workout-health.js';
 
-const VERSION = '2027-01-02.1';
+const VERSION = '2027-01-02.2';
 const enc = (s) => new TextEncoder().encode(s);
 const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';');
 
@@ -751,7 +751,8 @@ async function syncAlarm(env, uid, before, after, day) {
   const nw = after && (rep(after)
     ? !!day && repeatsOn(after, day) && !(after.doneDates && after.doneDates[day]) && alarmAt(after, day)
     : !after.done && !skippedOn(after) && alarmAt(after));
-  if (nw && nw.on >= kstToday()) list.push({ on: nw.on, at: nw.at, title: String(after.title || '할일').slice(0, 60), note: after.memo ? String(after.memo).slice(0, 80) : '' });
+  if (nw && nw.on >= kstToday()) list.push({ on: nw.on, at: nw.at, title: String(after.title || '할일').slice(0, 60), note: after.memo ? String(after.memo).slice(0, 80) : '',
+    id: String(after.id || ''), day: (rep(after) && day) || after.dateKey || '' });
   list.sort((x, y) => ((x.on + x.at) < (y.on + y.at) ? -1 : 1));
   plan.todoAlerts = list.slice(0, 300);
   await env.PUSH_KV.put(key, JSON.stringify(plan));
@@ -1831,8 +1832,33 @@ async function handleWorkoutHealth(request, env) {
   }
   for (const k of Object.keys(seen)) if (now - seen[k] > 60 * 86400000) delete seen[k];
   if (rows.length) await env.PUSH_KV.put(key, JSON.stringify(seen), { expirationTtl: 90 * 86400 });
+  // 😴 수면 — 일어난 날의 '수면 시간'에 넣는다. 손으로 적은 것과 지운 것은 건드리지 않는다
+  const sleep = []; let sleepOk = true;
+  const nights = sleepDays(body && body.sleep, now), skey = 'wsleep:' + uid;
+  if (nights.length) {
+    let mine = {};
+    try { mine = JSON.parse((await env.PUSH_KV.get(skey)) || '{}') || {}; } catch (e) {}
+    for (const x of nights) {
+      if (mine[x.date] === x.hours) continue;
+      const path = fpath('settings', 'condition', x.date, 'sleep');
+      let r;
+      try {
+        if (!token) { token = await userIdToken(env, uid, 'assistant'); cfg = await assertEnabled(env, token, uid); }
+        r = await writeChange(env, { uid, profile: 'assistant', app: '갤럭시 워치', token, cfg }, 'set_sleep', { date: x.date, hours: x.hours }, [path], (d) => {
+          const c = d.settings && d.settings.condition && d.settings.condition[x.date], old = c ? Number(c.sleep) || null : null;
+          if (!putSleep(old, mine[x.date], x.hours)) return { noop: true, summary: '' };
+          return { fields: { settings: { condition: { [x.date]: { sleep: x.hours } } } }, mask: [path], summary: `워치 수면 자동 기록: ${x.date} ${x.hours}시간`, target: { kind: 'sleep', date: x.date }, before: old, after: x.hours };
+        });
+      } catch (e) { r = {}; }
+      if (!r.ok && !r.noop && !r.pending) { sleepOk = false; continue; }
+      if (r.ok || r.pending) { if (mine[x.date] === undefined) sleep.push({ ...x, state: r.pending ? 'pending' : 'added' }); }
+      mine[x.date] = x.hours;
+    }
+    for (const k of Object.keys(mine)) if (Date.parse(k) < now - 40 * 86400000) delete mine[k];
+    await env.PUSH_KV.put(skey, JSON.stringify(mine), { expirationTtl: 90 * 86400 });
+  }
   if (rows.length && !done.length) return json({ error: '저장 실패' }, 503);
-  return json({ ok: true, done, items });
+  return json({ ok: true, done, items, sleep, sleepOk });
 }
 
 const AuthUi = {

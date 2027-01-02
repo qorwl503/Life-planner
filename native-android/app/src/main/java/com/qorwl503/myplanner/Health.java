@@ -14,6 +14,7 @@ import android.health.connect.datatypes.AggregationType;
 import android.health.connect.datatypes.DistanceRecord;
 import android.health.connect.datatypes.ExerciseSessionRecord;
 import android.health.connect.datatypes.ExerciseSessionType;
+import android.health.connect.datatypes.SleepSessionRecord;
 import android.health.connect.datatypes.TotalCaloriesBurnedRecord;
 import android.health.connect.datatypes.units.Energy;
 import android.health.connect.datatypes.units.Length;
@@ -32,10 +33,10 @@ import java.util.concurrent.TimeUnit;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-/** 갤럭시 워치 → 삼성 헬스 → 헬스 커넥트에 적힌 운동을 읽어 새것만 보낸다. 읽기만 한다. */
+/** 갤럭시 워치 → 삼성 헬스 → 헬스 커넥트에 적힌 운동과 수면을 읽어 새것만 보낸다. 읽기만 한다. */
 final class Health {
-    static final String READ = "android.permission.health.READ_EXERCISE", BACK = "android.permission.health.READ_HEALTH_DATA_IN_BACKGROUND";
-    static final String[] PERMISSIONS = { READ, "android.permission.health.READ_DISTANCE", "android.permission.health.READ_ACTIVE_CALORIES_BURNED", "android.permission.health.READ_TOTAL_CALORIES_BURNED", BACK };
+    static final String READ = "android.permission.health.READ_EXERCISE", BACK = "android.permission.health.READ_HEALTH_DATA_IN_BACKGROUND", SLEEP = "android.permission.health.READ_SLEEP";
+    static final String[] PERMISSIONS = { READ, "android.permission.health.READ_DISTANCE", "android.permission.health.READ_ACTIVE_CALORIES_BURNED", "android.permission.health.READ_TOTAL_CALORIES_BURNED", SLEEP, BACK };
 
     private Health() {}
 
@@ -47,15 +48,18 @@ final class Health {
     static int sync(Context c) throws IOException {
         if (Build.VERSION.SDK_INT < 34 || !allowed(c) || Store.link(c, "workout").isEmpty()) return 0;
         Set<String> sent = new HashSet<>(Store.prefs(c).getStringSet("sent", new HashSet<>()));
-        JSONArray rows;
+        JSONArray rows, sleep;
         try {
             rows = Api34.read(c, sent);
+            sleep = has(c, SLEEP) ? Api34.sleep(c) : new JSONArray();
         } catch (Exception e) {
             Store.note(c, "health", "헬스 커넥트를 읽지 못했어요");
             return 0;
         }
-        if (rows.length() == 0) return 0;
-        Api.Reply r = Api.relay("/relay/workout?ev=health", Store.link(c, "workout"), Store.obj("sessions", rows));
+        String nights = Integer.toHexString(sleep.toString().hashCode());   // 잔 시간은 폰에 남기지 않고 바뀌었는지만 본다
+        boolean slept = sleep.length() > 0 && !nights.equals(Store.prefs(c).getString("nights", ""));
+        if (rows.length() == 0 && !slept) return 0;
+        Api.Reply r = Api.relay("/relay/workout?ev=health", Store.link(c, "workout"), Store.obj("sessions", rows, "sleep", slept ? sleep : new JSONArray(), "native", Notice.on(c) ? 1 : 0));
         if (r.later()) throw new IOException("later");
         if (!r.ok()) {
             Store.note(c, "health", r.code == 401 ? "연결이 끊겼어요. 다시 연결해 주세요" : "서버가 받지 못했어요 (" + r.code + ")");
@@ -66,8 +70,10 @@ final class Health {
         for (int i = 0; done != null && i < done.length(); i++) sent.add(done.optString(i));
         if (sent.size() > 400) sent = new HashSet<>(ids(rows));
         Store.prefs(c).edit().putStringSet("sent", sent).apply();
-        int added = r.body.optInt("added");
-        Store.note(c, "health", added > 0 ? "운동 " + added + "건을 기록했어요" : "새 운동이 없어요");
+        if (slept && r.body.optBoolean("sleepOk")) Store.prefs(c).edit().putString("nights", nights).apply();
+        int added = r.body.optInt("added"), days = r.body.optInt("slept");
+        Store.note(c, "health", added > 0 ? "운동 " + added + "건을 기록했어요" : days > 0 ? "수면 " + days + "일치를 기록했어요" : "새 기록이 없어요");
+        Notice.result(c, r.body);
         return added;
     }
 
@@ -125,6 +131,27 @@ final class Health {
                 Length d = has(c, PERMISSIONS[1]) ? total(m, span, DistanceRecord.DISTANCE_TOTAL) : null;
                 out.put(new JSONObject().put("id", id).put("sport", sport(r.getExerciseType())).put("from", r.getStartTime().toEpochMilli()).put("to", r.getEndTime().toEpochMilli())
                     .put("kcal", e == null ? 0 : Math.round(e.getInCalories() / 1000)).put("meters", d == null ? 0 : Math.round(d.getInMeters())));
+            }
+            return out;
+        }
+
+        /** 지난 7일의 잠. 중간에 깬 시간은 뺀다 */
+        static JSONArray sleep(Context c) throws Exception {
+            HealthConnectManager m = c.getSystemService(HealthConnectManager.class);
+            Instant now = Instant.now();
+            CompletableFuture<ReadRecordsResponse<SleepSessionRecord>> f = new CompletableFuture<>();
+            m.readRecords(new ReadRecordsRequestUsingFilters.Builder<>(SleepSessionRecord.class)
+                .setTimeRangeFilter(new TimeInstantRangeFilter.Builder().setStartTime(now.minus(7, ChronoUnit.DAYS)).setEndTime(now).build())
+                .setAscending(true).build(), Runnable::run, into(f));
+            JSONArray out = new JSONArray();
+            for (SleepSessionRecord r : f.get(20, TimeUnit.SECONDS).getRecords()) {
+                long from = r.getStartTime().toEpochMilli(), to = r.getEndTime().toEpochMilli(), awake = 0;
+                for (SleepSessionRecord.Stage s : r.getStages()) {
+                    int t = s.getType();
+                    if (t == SleepSessionRecord.StageType.STAGE_TYPE_AWAKE || t == SleepSessionRecord.StageType.STAGE_TYPE_AWAKE_OUT_OF_BED || t == SleepSessionRecord.StageType.STAGE_TYPE_AWAKE_IN_BED)
+                        awake += s.getEndTime().toEpochMilli() - s.getStartTime().toEpochMilli();
+                }
+                if (out.length() < 40) out.put(new JSONObject().put("from", from).put("to", to).put("minutes", Math.round((to - from - awake) / 60000d)));
             }
             return out;
         }

@@ -9,9 +9,14 @@ import android.content.res.Configuration;
 import android.graphics.drawable.Icon;
 import android.net.Uri;
 import android.os.Bundle;
+import android.util.SizeF;
 import android.widget.RemoteViews;
 import java.io.IOException;
 import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -25,7 +30,9 @@ final class Widgets {
     static void fetch(Context c) throws IOException {
         Api.Reply r = Api.widget(c, "/widget", null);
         if (r.later()) throw new IOException("later");
-        if (r.ok()) save(c, r.body);
+        if (!r.ok()) return;
+        save(c, r.body);
+        Alarms.schedule(c);
     }
 
     /** 체크·추가. 서버가 돌려준 새 내용으로 바로 다시 그린다 */
@@ -64,18 +71,41 @@ final class Widgets {
     }
 
     static void draw(Context c, AppWidgetManager m, Class<?> kind, int id) {
-        Bundle o = m.getAppWidgetOptions(id);
-        boolean flat = c.getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;   // 세로 화면은 최소 너비·최대 높이가 실제 크기다
-        int w = o.getInt(flat ? AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH : AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 0), h = o.getInt(flat ? AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT : AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 0);
         int look = kind == AllWidget.class ? Cute.ALL : kind == CalendarWidget.class ? Cute.MONTH : kind == TodoWidget.class ? Cute.TODAY : Cute.MONEY;
-        m.updateAppWidget(id, view(c, Store.data(c), look, w > 0 ? w : 330, h > 0 ? h : look == Cute.ALL ? 520 : look == Cute.MONTH ? 350 : 170));
+        JSONObject d = Store.data(c);
+        List<SizeF> sizes = sizes(c, m.getAppWidgetOptions(id), look);
+        float room = Math.min(1700000f, 3400000f / sizes.size());   // 그림 크기 한도. 밝은 것·어두운 것 두 장씩 들어간다
+        try { m.updateAppWidget(id, views(c, d, look, sizes, room)); }
+        catch (IllegalArgumentException e) { m.updateAppWidget(id, views(c, d, look, sizes, 400000f)); }
     }
 
-    static RemoteViews view(Context c, JSONObject d, int look, int w, int h) {
+    /** 폴드는 접은 화면과 펼친 화면의 크기가 다르다. 둘 다 그려 두면 홈 화면이 맞는 것을 고른다 */
+    private static RemoteViews views(Context c, JSONObject d, int look, List<SizeF> sizes, float room) {
+        Map<SizeF, RemoteViews> all = new LinkedHashMap<>();
+        for (SizeF z : sizes) all.put(z, view(c, d, look, Math.round(z.getWidth()), Math.round(z.getHeight()), room));
+        return all.size() == 1 ? all.values().iterator().next() : new RemoteViews(all);
+    }
+
+    @SuppressWarnings("deprecation")
+    static List<SizeF> sizes(Context c, Bundle o, int look) {
+        List<SizeF> out = new ArrayList<>(), given = o.getParcelableArrayList(AppWidgetManager.OPTION_APPWIDGET_SIZES);
+        if (given != null) for (SizeF z : given) {
+            SizeF r = new SizeF(Math.round(z.getWidth()), Math.round(z.getHeight()));
+            if (r.getWidth() > 0 && r.getHeight() > 0 && !out.contains(r) && out.size() < 4) out.add(r);
+        }
+        if (!out.isEmpty()) return out;
+        boolean flat = c.getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;   // 세로 화면은 최소 너비·최대 높이가 실제 크기다
+        int w = o.getInt(flat ? AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH : AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 0), h = o.getInt(flat ? AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT : AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 0);
+        out.add(new SizeF(w > 0 ? w : 330, h > 0 ? h : look == Cute.ALL ? 520 : look == Cute.MONTH ? 350 : 170));
+        return out;
+    }
+
+    static RemoteViews view(Context c, JSONObject d, int look, int w, int h) { return view(c, d, look, w, h, 1700000f); }
+    static RemoteViews view(Context c, JSONObject d, int look, int w, int h, float room) {
         w = Math.max(110, w); h = Math.max(50, h);
         // 자정이 지났는데 아직 못 받았으면 어제 할 일을 오늘 것처럼 보이지 않는다
         boolean fresh = LocalDate.now().toString().equals(d.optString("date"));
-        Cute q = new Cute(c, d, fresh, look, w, h, LocalDate.now(), offset(c), false), night = new Cute(c, d, fresh, look, w, h, LocalDate.now(), offset(c), true);
+        Cute q = new Cute(c, d, fresh, look, w, h, LocalDate.now(), offset(c), false, room), night = new Cute(c, d, fresh, look, w, h, LocalDate.now(), offset(c), true, room);
         RemoteViews v = new RemoteViews(c.getPackageName(), R.layout.widget);
         v.setIcon(R.id.picture, "setImageIcon", Icon.createWithBitmap(q.image), Icon.createWithBitmap(night.image));   // 폰의 밝은·어두운 모드를 따라 저절로 바뀐다
         v.setContentDescription(R.id.picture, q.words);

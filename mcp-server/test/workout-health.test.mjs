@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cleanHealth, putHealth } from '../src/workout-health.js';
+import { cleanHealth, putHealth, sleepDays, putSleep } from '../src/workout-health.js';
 const NOW = Date.parse('2027-01-02T20:00:00+09:00'), M = 60000;
 const S = (id, sport, ago, min, x) => ({ id: 'session-' + id, sport, from: NOW - ago * M, to: NOW - (ago - min) * M, kcal: 0, meters: 0, ...x });
 
@@ -33,7 +33,7 @@ test('서버: 저장 → 다시 보내도 한 번, 지운 것은 안 돌아옴, 
   const src = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
   const i = src.indexOf('async function handleWorkoutHealth('), code = src.slice(i, src.indexOf('\n}\n', i) + 3);
   const db = { workoutLog: {} }, kv = new Map(), linked = []; let fail = false, uid = 'u';
-  const deps = { cleanHealth, putHealth, sessionsOf: wsig.sessionsOf, kstDate: wsig.kstDate, json: (x, s = 200) => ({ ...x, status: s }), str: (x, n) => String(x ?? '').slice(0, n), payUid: async () => uid, allowedUids: () => ['u'], rateOk: () => true,
+  const deps = { cleanHealth, putHealth, sleepDays, putSleep, sessionsOf: wsig.sessionsOf, kstDate: wsig.kstDate, json: (x, s = 200) => ({ ...x, status: s }), str: (x, n) => String(x ?? '').slice(0, n), payUid: async () => uid, allowedUids: () => ['u'], rateOk: () => true,
     userIdToken: async () => 't', assertEnabled: async () => ({}), fpath: (...p) => p.join('.'), linkWorkout: async (e, c, d) => { linked.push(d); },
     writeChange: async (e, c, tool, args, paths, make) => { if (fail) return { error: 'x' }; const r = make(structuredClone(db)); if (r.noop) return { noop: true }; Object.assign(db.workoutLog, r.fields.workoutLog); return { ok: true }; } };
   const run = new Function(...Object.keys(deps), code + 'return handleWorkoutHealth')(...Object.values(deps));
@@ -46,4 +46,17 @@ test('서버: 저장 → 다시 보내도 한 번, 지운 것은 안 돌아옴, 
   const b = await send([x]); assert.deepEqual([b.done, b.items], [['session-77'], []]); assert.equal(db.workoutLog[d].sessions.length, 1);
   db.workoutLog[d].sessions = []; await send([x]); assert.equal(db.workoutLog[d].sessions.length, 0);
   assert.equal((await send([x], { Origin: 'https://evil.example' })).status, 405); uid = ''; assert.equal((await send([x])).status, 401);
+});
+
+test('수면: 일어난 날별로, 겹친 기록은 한 번, 낮잠은 더함', () => {
+  const T = (s) => Date.parse(s + '+09:00'), Z = (f, t, minutes) => ({ from: T(f), to: T(t), minutes });
+  const d = sleepDays([Z('2027-01-01T23:40:00', '2027-01-02T07:00:00', 412), Z('2027-01-01T23:50:00', '2027-01-02T06:50:00', 400), Z('2027-01-02T14:00:00', '2027-01-02T14:40:00', 40),
+    Z('2026-12-31T23:00:00', '2027-01-01T06:00:00', 420), Z('2026-12-01T23:00:00', '2026-12-02T06:00:00', 420), Z('2027-01-02T10:00:00', '2027-01-02T10:05:00', 5), null, { from: 'x' }], NOW);
+  assert.deepEqual(d, [{ date: '2027-01-01', minutes: 420, hours: 7, from: '23:00', to: '06:00' }, { date: '2027-01-02', minutes: 452, hours: 7.5, from: '23:40', to: '07:00' }]);
+  assert.deepEqual(sleepDays(undefined, NOW), []);
+  assert.equal(putSleep(null, undefined, 7), true);    // 빈 날
+  assert.equal(putSleep(6, undefined, 7), false);      // 손으로 적은 것
+  assert.equal(putSleep(7, 7, 7.5), true);             // 워치가 적은 것을 늘림
+  assert.equal(putSleep(8, 7, 7.5), false);            // 사용자가 고침
+  assert.equal(putSleep(null, 7, 7.5), false);         // 사용자가 지움
 });

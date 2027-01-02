@@ -85,10 +85,11 @@ test('앱: 넘겨받은 취소를 대기에 넣고, 고르면 이어지고, 다�
 });
 test('알림 서버: 결과를 알리고, 대기 건은 읽은 값만 수신함에', async () => {
   const wrote = [], sent = [], notes = [];
-  const K = new Function('adminInboxWrite', 'noteRelay', 'sendToUser', 'json', 'cashNotice', 'tradeNotice', fnOf(push, 'keepCancel') + fnOf(push, 'cancelNotice') + fnOf(push, 'payNotice') + 'return { keepCancel, payNotice }')(
+  const K = new Function('adminInboxWrite', 'noteRelay', 'sendToUser', 'json', 'cashNotice', 'tradeNotice', fnOf(push, 'teller') + fnOf(push, 'keepCancel') + fnOf(push, 'cancelNotice') + fnOf(push, 'payNotice') + 'return { teller, keepCancel, payNotice }')(
     async (e, u, k, b) => { wrote.push([k, JSON.parse(b)]); return { ok: true }; }, async (...a) => notes.push(a), async (e, u, m) => { sent.push(m); return { sent: 1 }; }, (x) => x);
-  const r = await K.keepCancel({}, 'u', c); assert.deepEqual([r.ok, r.cancel], [true, 'wait']); assert.equal(wrote[0][0], 'expenseInbox'); assert.deepEqual(Object.keys(wrote[0][1].fields).sort(), ['at', 'cancel']);
+  const r = await K.keepCancel({}, 'u', c, K.teller({}, 'u', false)); assert.deepEqual([r.ok, r.cancel], [true, 'wait']); assert.equal(wrote[0][0], 'expenseInbox'); assert.deepEqual(Object.keys(wrote[0][1].fields).sort(), ['at', 'cancel']);
   assert.match(sent[0].title, /골라 주세요/); assert.match(sent[0].url, /open=cancel/);
+  const own = await K.keepCancel({}, 'u', c, K.teller({}, 'u', true)); assert.equal(sent.length, 1, '안드로이드 앱이 띄우면 웹 알림은 안 보낸다'); assert.match(own.notice.title, /골라 주세요/);
   const n = (state, late) => K.payNotice({ results: [], cancel: { amount: 12340, store: '한빛상사', state, late } });
   assert.match(n('added').title, /취소를 가계부에 반영했어요/); assert.match(n('added').body, /12,340원/); assert.equal(n('duplicate'), null); assert.match(n('duplicate', true).title, /이미 적은/); assert.match(n('pending').title, /승인/);
 });

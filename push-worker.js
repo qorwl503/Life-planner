@@ -40,7 +40,7 @@
 // CORS 헤더를 만들 때 쓰려고 이번 요청의 env 를 잠깐 들고 있는다.
 // ALLOWED_ORIGIN 은 배포마다 고정된 값이라, 요청이 겹쳐도 결과가 달라지지 않는다.
 // 배포가 실제로 반영됐는지 주소창에서 확인하려고 둔다. 코드를 고칠 때마다 올린다.
-const WORKER_VERSION = '2027-01-02.1';
+const WORKER_VERSION = '2027-01-02.2';
 const ROUTE_LIST = ['/push/subscribe', '/push/unsubscribe', '/push/test', '/push/send',
   '/push/plan', '/push/status', '/relay/workout', '/relay/expense', '/relay/ping', '/widget', '/version', '/keys/status', '/keys/issue', '/keys/revoke', '/account/delete', '/widget/todo', '/holidays', '/backup/now', '/backup/list', '/backup/get', '/backup/restore', '/backup/status'];
 
@@ -814,15 +814,24 @@ function cashNotice(x) {
   return n ? { title: n[0], body: n[1], tag: 'cash-' + Date.now() } : null;
 }
 // ↩️ 어느 결제의 취소인지 못 정한 것 — 읽은 값만 수신함에 넣는다 (알림 원문은 남기지 않는다). 앱이 '취소 확인 대기'로 옮긴다
-async function keepCancel(env, uid, c) {
+async function keepCancel(env, uid, c, tell) {
   const v = (x) => ({ stringValue: String(x || '').slice(0, 40) });
   const res = await adminInboxWrite(env, uid, 'expenseInbox', JSON.stringify({ fields: { at: { integerValue: String(Date.now()) },
     cancel: { mapValue: { fields: { amount: { integerValue: String(Math.round(Number(c.amount))) }, store: v(c.store), dateKey: v(c.dateKey), payClock: v(c.payClock) } } } } })).catch(() => null);
   const ok = !!(res && res.ok);
   await noteRelay(env, uid, 'expense', 'direct', ok, { cancel: ok ? 'wait' : 'failed' });
   let pushed = { sent: 0 };
-  try { pushed = await sendToUser(env, uid, cancelNotice({ ...c, state: ok ? 'wait' : 'failed' })); } catch (e) {}
-  return json({ ok, recorded: false, cancel: ok ? 'wait' : 'failed', push: pushed }, ok ? 200 : 502);
+  try { pushed = await tell(cancelNotice({ ...c, state: ok ? 'wait' : 'failed' })); } catch (e) {}
+  return json({ ok, recorded: false, cancel: ok ? 'wait' : 'failed', push: pushed, notice: tell.notice }, ok ? 200 : 502);
+}
+// 📲 안드로이드 앱이 보낸 것(native)은 앱이 직접 팝업을 띄운다 — 웹 알림까지 보내면 두 번 뜬다
+function teller(env, uid, native) {
+  const tell = async (msg) => {
+    if (!native) return sendToUser(env, uid, msg);
+    tell.notice = { title: msg.title, body: msg.body || '', url: msg.url || '' };
+    return { sent: 0, native: true };
+  };
+  return tell;
 }
 function cancelNotice(c) {
   const won = Number(c.amount).toLocaleString('ko-KR') + '원', shop = c.store || c.memo || '가맹점 모름', tag = 'cancel-' + Date.now();
@@ -863,11 +872,14 @@ async function handleRelayExpense(request, env, url) {
     viaToken = await resolveRelayToken(env, relayTok, 'expense');
     if (!viaToken) return json({ error: '이 주소는 폐기됐거나 틀렸어요. 앱의 문자 연동 설정에서 주소를 다시 복사해주세요' }, 401);
   }
+  const native = !!viaToken && !!(parsed && parsed.native === 1);
   const uidFromUrl = viaToken ? viaToken.uid : ((url && url.searchParams.get('uid')) || '');
   const keyFromUrl = viaToken ? 'relay' : ((url && url.searchParams.get('key')) || '');
   let uid = uidFromUrl || env.MY_UID || '';
   if (!uid) return json({ error: '주소에 uid 가 없어요. 앱에서 주소를 다시 복사해 넣어주세요' }, 400);
   const useAdmin = !!viaToken || (await legacyKeyOk(env, uid, keyFromUrl));
+
+  const tell = teller(env, uid, native);
 
   // 💳 Apple Pay — 아이폰 '거래' 자동화가 금액·가맹점을 따로 보낸다 ({ via:'wallet', amount, store })
   const wallet = !!(parsed && parsed.via === 'wallet');
@@ -893,22 +905,22 @@ async function handleRelayExpense(request, env, url) {
   //   못 적으면(취소·외화·못 읽음·서버 문제) 아래 예전 길로 수신함에 쌓아 앱이 처리한다.
   if (viaToken) {
     const done = await recordPayNow(env, relayTok, { via: wallet ? 'wallet' : (src || (noti ? 'noti' : 'sms')), text, amount: payAmount, store: payStore });
-    if (done && done.wait) return await keepCancel(env, uid, done.wait);
+    if (done && done.wait) return await keepCancel(env, uid, done.wait, tell);
     if (done) {
       await noteRelay(env, uid, 'expense', 'direct', true, done.trade ? { trade: done.trade.state } : done.cash ? { cash: done.cash.state } : done.cancel ? { cancel: done.cancel.state } : undefined);
       let pushed = { sent: 0 };
       const msg = payNotice(done);
-      if (msg) { try { pushed = await sendToUser(env, uid, msg); } catch (e) {} }
-      return json({ ok: true, recorded: true, skipped: done.skipped, results: done.results, push: pushed });
+      if (msg) { try { pushed = await tell(msg); } catch (e) {} }
+      return json({ ok: true, recorded: true, skipped: done.skipped, results: done.results, push: pushed, notice: tell.notice });
     }
   }
 
   // 📈 증권사 체결 알림은 수신함에 쌓지 않는다 — 계좌번호·이름이 들어 있고, 앱이 지출로 잘못 읽는다
   if (!src && /체결|모으기/.test(text) && /증권|한투|키움/.test(text)) {
     let pushed = { sent: 0 };
-    try { pushed = await sendToUser(env, uid, tradeNotice({ state: 'failed' })); } catch (e) {}
+    try { pushed = await tell(tradeNotice({ state: 'failed' })); } catch (e) {}
     await noteRelay(env, uid, 'expense', 'direct', false, { trade: 'failed' });
-    return json({ ok: false, recorded: false, push: pushed });
+    return json({ ok: false, recorded: false, push: pushed, notice: tell.notice });
   }
 
   // ⚠️ 규칙의 hasOnly 목록에 없는 항목을 넣으면 저장이 통째로 거부된다.
@@ -948,14 +960,14 @@ async function handleRelayExpense(request, env, url) {
   try {
     // 캡처는 화면 글자 전체라 알림에 그대로 띄우지 않는다 (다른 앱 알림 내용이 섞여 있을 수 있다)
     const amts = src ? (text.match(/[0-9][0-9,]{2,}\s*원/g) || []).slice(0, 3) : [];
-    pushed = await sendToUser(env, uid, {
+    pushed = await tell({
       title: '💳 카드 내역 도착',
       body: src ? (amts.length ? `캡처에서 ${amts.join(', ')} — 앱을 열면 가계부에 들어가요` : '캡처를 받았어요 — 앱을 열면 확인할게요') : text.slice(0, 80),
       tag: 'expense-' + kstNow().date,
     });
   } catch (e) {}
 
-  return json({ ok: true, chars: text.length, src: src || undefined, push: pushed });
+  return json({ ok: true, chars: text.length, src: src || undefined, push: pushed, notice: tell.notice });
 }
 
 // 📸 본문이 사진 파일 그대로면 꺼낸다 (단축어 'URL의 콘텐츠 가져오기 → 본문: 파일 → 사진').
@@ -1013,11 +1025,21 @@ async function handleWorkoutHealth(request, env) {
   } catch (e) {}
   if (!d) return json({ error: '지금은 기록하지 못했어요. 잠시 뒤 다시 해주세요' }, 503);
   const items = d.items || [], fresh = items.filter((x) => x.state !== 'filled');
-  const msg = healthNotice(fresh);
+  let native = false;
+  try { native = JSON.parse(raw).native === 1; } catch (e) {}
+  const tell = teller(env, who.uid, native), work = healthNotice(fresh), zzz = sleepNotice(d.sleep);
+  const msg = work && zzz ? { ...work, body: work.body + '\n' + zzz.title + ' ' + zzz.body } : work || zzz;
   let push = null;
-  if (msg) { try { push = await sendToUser(env, who.uid, { ...msg, tag: 'workout-' + Date.now() }); } catch (e) { push = { error: String(e && e.message || e).slice(0, 80) }; } }
+  if (msg) { try { push = await tell({ ...msg, tag: 'workout-' + Date.now() }); } catch (e) { push = { error: String(e && e.message || e).slice(0, 80) }; } }
   await noteRelay(env, who.uid, 'workout', 'health', true, { added: items.length, push });   // 내용은 안 남김
-  return json({ ok: true, done: d.done || [], added: fresh.length });
+  return json({ ok: true, done: d.done || [], added: fresh.length, slept: (d.sleep || []).length, sleepOk: !!d.sleepOk, notice: tell.notice });
+}
+// 😴 어젯밤 것만 알린다 — 처음 연결할 때 지난 며칠치가 한꺼번에 들어온다
+function sleepNotice(list) {
+  const x = (list || []).find((v) => v.date === kstNow().date);
+  if (!x) return null;
+  const h = Math.floor(x.minutes / 60), m = x.minutes % 60;
+  return { title: x.state === 'pending' ? '⏸️ 수면 기록 승인이 필요해요' : '😴 수면을 기록했어요', body: `${h}시간${m ? ' ' + m + '분' : ''} · ${x.from} ~ ${x.to}` };
 }
 function healthNotice(items) {
   if (!items.length) return null;
@@ -1308,6 +1330,14 @@ async function handleWidget(env, url, request) {
   if (!plan.widgetKey || !(await sameSecret(plan.widgetKey, key))) return json({ error: '열쇠가 맞지 않아요. 앱에서 위젯 스크립트를 다시 복사해주세요' }, 403);
 
   const now = kstNow();
+  // ⏰ 안드로이드 앱이 할 일 알람을 직접 맡고 있다는 표시. 하루 넘게 소식이 없으면 다시 웹 알림으로 보낸다
+  const alarm = request.headers.get('X-Native-Alarm');
+  if (alarm === '1') {
+    if (!(Number(await env.PUSH_KV.get('nalarm:' + uid)) > Date.now() - 3 * 3600000)) await env.PUSH_KV.put('nalarm:' + uid, String(Date.now()), { expirationTtl: 2 * 86400 });
+  } else if (alarm === '0' && await env.PUSH_KV.get('nalarm:' + uid)) await env.PUSH_KV.delete('nalarm:' + uid);
+  const soon = new Date(Date.parse(now.date + 'T00:00:00Z') + 7 * 86400000).toISOString().slice(0, 10);
+  const alerts = alarm !== '1' ? undefined : (plan.todoAlerts || []).filter((a) => a && a.on >= now.date && a.on <= soon).slice(0, 60)
+    .map((a) => ({ on: a.on, at: a.at, title: a.title, note: a.note || '', id: String(a.id || ''), day: String(a.day || '') }));
   const [live, hol] = await Promise.all([livePlan(env, uid, key, plan, now.date), getHolidays(env)]);
   plan = live;
   const forToday = (plan.days || []).find(d => d && d.builtFor === now.date);
@@ -1333,6 +1363,7 @@ async function handleWidget(env, url, request) {
     updated,
     ...widgetView(plan, now.date),
     hol,
+    alerts,
   });
 }
 
@@ -1903,6 +1934,7 @@ async function runTodoAlertsFor(env, uid) {
     due.push({ a, key });
   }
   if (due.length === 0) return;
+  if (Number(await env.PUSH_KV.get('nalarm:' + uid)) > Date.now() - 24 * 3600000) return;   // 안드로이드 앱이 직접 울린다
 
   for (const { a, key } of due) {
     await sendToUser(env, uid, {

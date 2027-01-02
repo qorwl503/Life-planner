@@ -25,14 +25,16 @@ public class PaySender extends Worker {
         String when = day.format(new Date(getInputData().getLong("at", System.currentTimeMillis())));
         if (!when.equals(day.format(new Date()))) text += "\n" + when;
         try {
-            Api.Reply r = Api.relay("/relay/expense", token, Store.obj("src", "noti", "text", text));
+            Api.Reply r = Api.relay("/relay/expense", token, Store.obj("src", "noti", "text", text, "native", Notice.on(c) ? 1 : 0));
             if (r.ok()) {
                 Store.note(c, "last", message(r.body));
+                Notice.result(c, r.body);
                 SyncWorker.now(c);   // 위젯의 남은 생활비도 바로 바뀌게
                 return Result.success();
             }
             if (!r.later()) {
                 Store.note(c, "last", r.code == 401 ? "연결이 끊겼어요. 다시 연결해 주세요" : "서버가 받지 못했어요 (" + r.code + ")");
+                failed(c);
                 return Result.failure();
             }
         } catch (IOException e) {
@@ -40,8 +42,11 @@ public class PaySender extends Worker {
         }
         if (getRunAttemptCount() < 8) return Result.retry();
         Store.note(c, "last", "서버에 보내지 못한 결제가 있어요");
+        failed(c);
         return Result.failure();
     }
+
+    private static void failed(Context c) { Notice.show(c, Notice.RECORD, "pay-failed", "⚠️ 결제를 기록하지 못했어요", "가계부에 직접 적어 주세요. 계속 이러면 앱에서 다시 연결해 주세요", ""); }
 
     static String message(JSONObject d) {
         if (!d.optString("skipped").isEmpty()) return "기록하지 않음: " + d.optString("skipped");
