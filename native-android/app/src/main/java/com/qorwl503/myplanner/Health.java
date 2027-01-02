@@ -45,7 +45,7 @@ final class Health {
 
     /** 새로 보낸 운동 수. 서버가 잠시 안 되면 IOException */
     static int sync(Context c) throws IOException {
-        if (!allowed(c) || Store.link(c, "workout").isEmpty()) return 0;
+        if (Build.VERSION.SDK_INT < 34 || !allowed(c) || Store.link(c, "workout").isEmpty()) return 0;
         Set<String> sent = new HashSet<>(Store.prefs(c).getStringSet("sent", new HashSet<>()));
         JSONArray rows;
         try {
