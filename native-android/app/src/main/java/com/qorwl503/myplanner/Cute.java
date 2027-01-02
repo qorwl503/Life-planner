@@ -8,6 +8,7 @@ import android.graphics.Path;
 import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.icu.text.BreakIterator;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -379,7 +380,10 @@ final class Cute {
         if (glyphs != null) return;
         Map<String, String> m = new HashMap<>();
         try (InputStream in = c.getAssets().open("widget-font.json")) {
-            JSONObject j = new JSONObject(new String(in.readAllBytes(), StandardCharsets.UTF_8)), q = j.getJSONObject("g");
+            ByteArrayOutputStream all = new ByteArrayOutputStream(900000);
+            byte[] part = new byte[65536];
+            for (int n; (n = in.read(part)) > 0;) all.write(part, 0, n);
+            JSONObject j = new JSONObject(new String(all.toByteArray(), StandardCharsets.UTF_8)), q = j.getJSONObject("g");
             em = (float) j.getDouble("em");
             for (Iterator<String> i = q.keys(); i.hasNext();) { String k = i.next(); m.put(k, q.getString(k)); }
         } catch (IOException | JSONException e) { m = Collections.emptyMap(); }   // 못 읽으면 폰 글씨체
